@@ -3,6 +3,7 @@ use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::renderer::camera::Camera;
 use std::sync::Arc;
+use glam::Vec3;
 
 pub struct RenderState {
     pub surface: Surface<'static>,

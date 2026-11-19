@@ -1,9 +1,3 @@
 pub mod gpu;
 pub mod cpu_fallback;
 pub mod camera;
-pub mod las_laz;
-pub mod e57;
-pub mod txt;
-pub mod dxf;
-pub mod dwg;
-pub mod format_detect;
