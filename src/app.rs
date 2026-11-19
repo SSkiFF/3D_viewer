@@ -6,6 +6,7 @@ use crate::loaders::format_detect::{self, PointCloudFormat};
 use crate::loaders::{las_laz, txt, e57, dxf, dwg};
 use crate::tools::wall_finder;
 use anyhow::Result;
+use crate::tools::exporter;
 
 pub struct App {
     pub clouds: Vec<PointCloud>,
@@ -127,6 +128,20 @@ impl App {
                     if ui.button("🧱 Найти стены").clicked() {
                         self.start_wall_detection();
                     }
+					if ui.button("💾 Экспорт стен в DXF").clicked() {
+    if self.walls.is_empty() {
+        self.status_message = "Нет стен для экспорта!".to_string();
+    } else if let Some(save_path) = rfd::FileDialog::new()
+        .set_file_name("walls_export.dxf")
+        .add_filter("DXF Files", &["dxf"])
+        .save_file() 
+    {
+        match exporter::export_walls_to_dxf(&self.walls, &save_path) {
+            Ok(_) => self.status_message = "Стены успешно сохранены в DXF!".to_string(),
+            Err(e) => self.status_message = format!("Ошибка экспорта: {}", e),
+        }
+    }
+}
                 });
                 
                 ui.separator();
