@@ -7,11 +7,11 @@ pub fn load_las_laz(path: &Path) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().unwrap().to_string_lossy().to_string());
     let mut reader = las::Reader::from_path(path)?;
     
-    // Используем методы, как подсказал компилятор
+    // В las 0.8.8 правильные методы: scales(), offsets(), number_of_points()
     let header = reader.header();
-    let scale = header.scale();       // Метод, а не поле
-    let offset = header.offset();     // Метод, а не поле
-    let count = header.number_of_points(); // Метод
+    let scale = header.scales();
+    let offset = header.offsets();
+    let count = header.number_of_points();
 
     let mut points = Vec::with_capacity(count as usize);
     
