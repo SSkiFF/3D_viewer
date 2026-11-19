@@ -208,23 +208,35 @@ impl RenderState {
         self.line_count = walls.len() as u32;
     }
 
-    pub fn render(
-        &mut self,
-        camera: &Camera,
-        textures_delta: egui::TexturesDelta,
-        pixels_per_point: f32,
-        paint_jobs: &[egui::ClippedPrimitive],
-    ) -> Result<(), wgpu::SurfaceError> {
-        let output = self.surface.get_current_texture()?;
-        let view = output.texture.create_view(&TextureViewDescriptor::default());
+   pub fn render(
+    &mut self,
+    camera: &Camera,
+    textures_delta: egui::TexturesDelta,
+    pixels_per_point: f32,
+    paint_jobs: &[egui::ClippedPrimitive],
+) -> Result<(), wgpu::SurfaceError> {
+    let output = self.surface.get_current_texture()?;
+    let view = output.texture.create_view(&TextureViewDescriptor::default());
 
-        let uniforms = Uniforms {
-            view_proj: camera.build_view_projection_matrix().to_cols_array_2d(),
-            model: glam::Mat4::IDENTITY.to_cols_array_2d(),
-            screen_size: [self.config.width as f32, self.config.height as f32],
-        };
-        self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+    let uniforms = Uniforms {
+        view_proj: camera.build_view_projection_matrix().to_cols_array_2d(),
+        model: glam::Mat4::IDENTITY.to_cols_array_2d(),
+        screen_size: [self.config.width as f32, self.config.height as f32],
+    };
+    self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
+    // Обновляем текстуры egui
+    for (id, delta) in &textures_delta.set {
+        self.egui_renderer.update_texture(&self.device, &self.queue, *id, delta);
+    }
+
+    let screen_descriptor = egui_wgpu::ScreenDescriptor {
+        size_in_pixels: [self.config.width, self.config.height],
+        pixels_per_point,
+    };
+
+    // Создаем command buffer внутри блока, чтобы все lifetime были корректны
+    let command_buffer = {
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: Some("Render Encoder") });
 
         // 1. Pass: 3D-сцена
@@ -253,46 +265,40 @@ impl RenderState {
                 render_pass.set_vertex_buffer(0, lb.slice(..));
                 render_pass.draw(0..2, 0..self.line_count);
             }
-        } // render_pass дропается здесь, освобождая encoder
-
-        // 2. Обновляем текстуры egui
-        for (id, delta) in &textures_delta.set {
-            self.egui_renderer.update_texture(&self.device, &self.queue, *id, delta);
         }
 
-        let screen_descriptor = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [self.config.width, self.config.height],
-            pixels_per_point,
-        };
-
-        // 3. Pass: egui интерфейс (в отдельной области видимости!)
+        // 2. Обновляем egui буферы
         if !paint_jobs.is_empty() {
             self.egui_renderer.update_buffers(&self.device, &self.queue, &mut encoder, paint_jobs, &screen_descriptor);
-            
-            {
-                let mut egui_pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                    label: Some("egui Pass"),
-                    color_attachments: &[Some(RenderPassColorAttachment {
-                        view: &view,
-                        resolve_target: None,
-                        ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
-                    })],
-                    depth_stencil_attachment: None,
-                    occlusion_query_set: None,
-                    timestamp_writes: None,
-                });
-                self.egui_renderer.render(&mut egui_pass, paint_jobs, &screen_descriptor);
-            } // egui_pass дропается здесь
         }
 
-        for id in &textures_delta.free {
-            self.egui_renderer.free_texture(id);
+        // 3. Pass: egui интерфейс
+        if !paint_jobs.is_empty() {
+            let mut egui_pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("egui Pass"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+            self.egui_renderer.render(&mut egui_pass, paint_jobs, &screen_descriptor);
         }
 
-        self.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
-        Ok(())
+        encoder.finish()
+    };
+
+    // Освобождаем текстуры
+    for id in &textures_delta.free {
+        self.egui_renderer.free_texture(id);
     }
+
+    self.queue.submit(std::iter::once(command_buffer));
+    output.present();
+    Ok(())
 }
 
 #[repr(C)]
