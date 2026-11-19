@@ -34,15 +34,29 @@ jobs:
     - name: Build Release
       run: cargo build --release --verbose
 
+    - name: Upload Artifact (viewer_3d.exe)
+      uses: actions/upload-artifact@v4
+      with:
+        name: viewer_3d-windows-x64
+        path: target/release/viewer_3d.exe
+        retention-days: 30
+        if-no-files-found: error
+
     - name: Get Version from Cargo.toml
       id: get_version
       run: |
         $VERSION = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches.Groups[1].Value
         echo "VERSION=$VERSION" >> $env:GITHUB_OUTPUT
 
-    - name: Create GitHub Release
+    - name: Create GitHub Release (только для тегов)
+      if: startsWith(github.ref, 'refs/tags/')
       uses: softprops/action-gh-release@v1
       with:
-        tag_name: v${{ steps.get_version.outputs.VERSION }}-${{ github.run_number }}
-        name: Build ${{ steps.get_version.outputs.VERSION }} (Run #${{ github.run_number }})
-        files: target/release/view
+        tag_name: v${{ steps.get_version.outputs.VERSION }}
+        name: Release v${{ steps.get_version.outputs.VERSION }}
+        files: target/release/viewer_3d.exe
+        draft: false
+        prerelease: false
+        generate_release_notes: true
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
