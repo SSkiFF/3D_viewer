@@ -32,6 +32,7 @@ impl App {
             let format = format_detect::detect_format(&path)?;
             let cloud = match format {
                 PointCloudFormat::Las | PointCloudFormat::Laz => las_laz::load_las_laz(&path)?,
+				PointCloudFormat::Txt => txt::load_txt(&path)?,
                 _ => {
                     self.status_message = format!("Формат {:?} пока не реализован", format);
                     return Ok(None);
