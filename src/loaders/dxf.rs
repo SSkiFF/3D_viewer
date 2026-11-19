@@ -8,11 +8,11 @@ pub fn load_dxf(path: &Path) -> Result<PointCloud> {
     
     let mut points = Vec::new();
 
-    // В dxf 0.6 доступ к сущностям через поле entities
-    for entity in &drawing.entities {
+    // entities() и vertices() — это методы
+    for entity in drawing.entities() {
         match &entity.specific {
             dxf::entities::EntityType::Polyline(pline) => {
-                for vertex in &pline.vertices {
+                for vertex in pline.vertices() {
                     points.push(Point {
                         position: [vertex.location.x as f32, vertex.location.y as f32, vertex.location.z as f32],
                         color: [1.0, 1.0, 0.0],
@@ -20,7 +20,6 @@ pub fn load_dxf(path: &Path) -> Result<PointCloud> {
                     });
                 }
             },
-            // PointCloud в dxf 0.6 может отсутствовать или быть другим, пока пропускаем
             _ => {}
         }
     }
