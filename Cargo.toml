@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 # Графика и окно
+fastrand = "2.1"
 pollster = "0.3"
 rfd = "0.15"
 wgpu = "22.1"

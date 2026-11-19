@@ -1,18 +1,29 @@
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use crate::data::point_cloud::PointCloud;
+use crate::data::wall::WallPolyline;
 use crate::loaders::format_detect::{self, PointCloudFormat};
 use crate::loaders::las_laz;
+use crate::tools::wall_finder;
 use anyhow::Result;
 
 pub struct App {
     pub clouds: Vec<PointCloud>,
+    pub walls: Vec<WallPolyline>,
     pub status_message: String,
     pub file_to_load: Option<PathBuf>,
+    pub is_processing: bool,
 }
 
 impl App {
     pub fn new() -> Self {
-        Self { clouds: Vec::new(), status_message: "Готов. Нажмите 'Открыть'.".to_string(), file_to_load: None }
+        Self { 
+            clouds: Vec::new(), 
+            walls: Vec::new(),
+            status_message: "Готов. Нажмите 'Открыть'.".to_string(), 
+            file_to_load: None,
+            is_processing: false,
+        }
     }
 
     pub fn process_loading(&mut self) -> Result<Option<PointCloud>> {
@@ -27,12 +38,73 @@ impl App {
                 }
             };
             self.status_message = format!("Загружено: {} точек", cloud.points.len());
+            self.walls.clear(); // Сброс стен при загрузке нового файла
             return Ok(Some(cloud));
         }
         Ok(None)
     }
 
+    pub fn start_wall_detection(&mut self) {
+        if self.clouds.is_empty() {
+            self.status_message = "Сначала загрузите облако точек!".to_string();
+            return;
+        }
+        if self.is_processing {
+            return;
+        }
+
+        self.is_processing = true;
+        self.status_message = "Анализ: поиск стен (это может занять несколько секунд)...".to_string();
+        
+        let points = self.clouds[0].points.clone();
+        // Используем Arc<Mutex> для безопасной передачи результата из фонового потока
+        let walls_ref = Arc::new(Mutex::new(Vec::new()));
+        let status_ref = Arc::new(Mutex::new(String::new()));
+        
+        let walls_clone = Arc::clone(&walls_ref);
+        let status_clone = Arc::clone(&status_ref);
+
+        std::thread::spawn(move || {
+            // Воксельный размер 0.1м (10 см) - оптимально для стен и скорости
+            let found_walls = wall_finder::find_walls(&points, 0.1);
+            
+            let mut w = walls_clone.lock().unwrap();
+            *w = found_walls;
+            
+            let mut s = status_clone.lock().unwrap();
+            *s = format!("Найдено стен: {}. Готово.", w.len());
+        });
+
+        // Сохраняем ссылки для проверки в главном цикле (упрощенно через флаги)
+        // В реальном приложении здесь был бы канал (mpsc), но для простоты:
+        // Мы будем проверять is_processing и обновлять состояние в ui()
+        self.temp_walls_ref = Some(walls_ref);
+        self.temp_status_ref = Some(status_ref);
+    }
+
+    // Временные поля для связи с потоком (добавь их в struct App выше)
+    pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
+    pub temp_status_ref: Option<Arc<Mutex<String>>>,
+
     pub fn ui(&mut self, ctx: &egui::Context) {
+        // Проверка завершения фонового потока
+        if self.is_processing {
+            if let (Some(w_ref), Some(s_ref)) = (&self.temp_walls_ref, &self.temp_status_ref) {
+                if let Ok(status) = s_ref.try_lock() {
+                    if !status.is_empty() && status.contains("Готово") {
+                        if let Ok(walls) = w_ref.try_lock() {
+                            self.walls = walls.clone();
+                        }
+                        self.status_message = status.clone();
+                        self.is_processing = false;
+                    } else if !status.is_empty() {
+                        self.status_message = status.clone();
+                    }
+                }
+            }
+            ctx.request_repaint(); // Продолжаем рисовать кадры во время обработки
+        }
+
         egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("📂 Открыть файл").clicked() {
@@ -40,16 +112,37 @@ impl App {
                         self.file_to_load = Some(path);
                     }
                 }
-                if ui.button("🧱 Найти стены").clicked() {
-                    self.status_message = "Поиск стен: в разработке (Шаг 5)".to_string();
-                }
+                
+                ui.add_enabled_ui(!self.is_processing && !self.clouds.is_empty(), |ui| {
+                    if ui.button("🧱 Найти стены").clicked() {
+                        self.start_wall_detection();
+                    }
+                });
+                
                 ui.separator();
                 ui.label(&self.status_message);
             });
         });
-        egui::SidePanel::left("left_panel").default_width(250.0).show(ctx, |ui| {
+
+        egui::SidePanel::left("left_panel").default_width(280.0).show(ctx, |ui| {
             ui.heading("Облака точек");
-            for cloud in &self.clouds { ui.label(format!("{} — {} pts", cloud.name, cloud.points.len())); }
+            for cloud in &self.clouds { 
+                ui.label(format!("{} — {} pts", cloud.name, cloud.points.len())); 
+            }
+            
+            ui.separator();
+            ui.heading("Найденные стены");
+            if self.walls.is_empty() {
+                ui.label("(не найдены или не запущен поиск)");
+            }
+            for (i, wall) in self.walls.iter().enumerate() {
+                ui.group(|ui| {
+                    ui.label(format!("Стена #{}", i + 1));
+                    ui.label(format!("Длина: {:.2} м", wall.length()));
+                    ui.label(format!("Отметка (Z): {:.3} м", wall.avg_z));
+                    ui.label(format!("Точек в стене: {}", wall.point_count));
+                });
+            }
         });
     }
 }
