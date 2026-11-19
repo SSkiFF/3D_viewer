@@ -7,13 +7,15 @@ mod ui;
 
 use winit::{
     application::ApplicationHandler,
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     window::{Window, WindowId},
 };
 use std::sync::Arc;
 use crate::renderer::gpu::RenderState;
 use crate::renderer::camera::Camera;
+// Импорт для поддержки Drag-and-Drop на Windows
+use winit::platform::windows::WindowAttributesExtWindows;
 
 struct State {
     window: Arc<Window>,
@@ -64,11 +66,12 @@ impl ApplicationHandler for State {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if *button == MouseButton::Left {
-                    self.camera.handle_mouse_input(*state, (0.0, 0.0));
+                    // Передаем состояние нажатия (Pressed/Released)
+                    self.camera.handle_mouse_input(state, (0.0, 0.0));
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                self.camera.handle_scroll(*delta);
+                self.camera.handle_scroll(delta);
                 self.window.request_redraw();
             }
 
@@ -85,31 +88,27 @@ impl ApplicationHandler for State {
             WindowEvent::RedrawRequested => {
                 // 1. Обработка загрузки файла (если есть новый файл)
                 if let Ok(Some(mut cloud)) = self.app.process_loading() {
-    cloud.build_octree(); // Строим дерево сразу после загрузки
-    
-    let center = cloud.center();
-    let size = cloud.size().length();
-    self.camera.target = center;
-    self.camera.distance = size * 1.5;
-    self.camera.update_eye();
-    
-    if let Some(rs) = &mut self.render_state {
-        rs.update_points_lod(&cloud, self.camera.eye); // Передаем позицию камеры
-    }
-    self.app.clouds.push(cloud);
-}
-
-// Также обновляем точки каждый кадр при движении камеры для динамического LOD
-if let Some(rs) = &mut self.render_state {
-    if !self.app.clouds.is_empty() {
-        rs.update_points_lod(&self.app.clouds[0], self.camera.eye);
-    }
-    rs.update_walls(&self.app.walls);
-    // ... остальной рендеринг
-}
+                    cloud.build_octree(); // Строим дерево сразу после загрузки
+                    
+                    // Центрируем камеру на новом облаке
+                    let center = cloud.center();
+                    let size = cloud.size().length();
+                    self.camera.target = center;
+                    self.camera.distance = size * 1.5;
+                    self.camera.update_eye(); // Обновляем позицию глаза
+                    
+                    if let Some(rs) = &mut self.render_state {
+                        rs.update_points_lod(&cloud, self.camera.eye);
+                    }
+                    self.app.clouds.push(cloud);
+                }
 
                 // 2. Обновление стен в рендерере (если алгоритм нашел новые)
                 if let Some(rs) = &mut self.render_state {
+                    // Обновляем точки с учетом текущей позиции камеры для LOD
+                    if !self.app.clouds.is_empty() {
+                        rs.update_points_lod(&self.app.clouds[0], self.camera.eye);
+                    }
                     rs.update_walls(&self.app.walls);
                 }
 
@@ -145,6 +144,8 @@ fn main() -> anyhow::Result<()> {
     env_logger::init();
     
     let event_loop = EventLoop::new()?;
+    
+    // Настройка атрибутов окна
     let window_attributes = Window::default_attributes()
         .with_title("3D Point Cloud Viewer - Optimized")
         .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0))
@@ -153,12 +154,15 @@ fn main() -> anyhow::Result<()> {
     let window = Arc::new(event_loop.create_window(window_attributes)?);
 
     let egui_context = egui::Context::default();
+    
+    // Инициализация состояния egui-winit (6 аргументов для версии 0.29)
     let egui_state = egui_winit::State::new(
         egui_context.clone(),
         egui::ViewportId::ROOT,
         &window,
         Some(window.scale_factor() as f32),
         None,
+        None, // Дополнительный параметр для максимальной ширины шрифта (опционально)
     );
 
     let mut state = State {
