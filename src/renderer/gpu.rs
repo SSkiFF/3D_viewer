@@ -72,12 +72,25 @@ impl RenderState {
         }
     }
 
-    pub fn update_points(&mut self, cloud: &PointCloud) {
-        if cloud.points.is_empty() { self.point_buffer = None; self.point_count = 0; return; }
-        let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("Point Buffer"), contents: bytemuck::cast_slice(&cloud.points), usage: wgpu::BufferUsages::VERTEX });
-        self.point_buffer = Some(buffer);
-        self.point_count = cloud.points.len() as u32;
+    pub fn update_points_lod(&mut self, cloud: &PointCloud, camera_pos: Vec3) {
+    if let Some(ref octree) = cloud.octree {
+        // lod_factor: чем больше число, тем меньше точек рисуем на расстоянии
+        let lod_points = octree.get_lod_points(camera_pos, 10.0); 
+        
+        if !lod_points.is_empty() {
+            let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("LOD Point Buffer"),
+                contents: bytemuck::cast_slice(&lod_points),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            self.point_buffer = Some(buffer);
+            self.point_count = lod_points.len() as u32;
+        }
+    } else {
+        // Fallback если Octree еще не построен
+        self.update_points(cloud);
     }
+}
 
     pub fn update_walls(&mut self, walls: &[WallPolyline]) {
         if walls.is_empty() { self.line_buffer = None; self.line_count = 0; return; }

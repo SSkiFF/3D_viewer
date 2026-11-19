@@ -84,19 +84,29 @@ impl ApplicationHandler for State {
             // --- RENDERING LOOP ---
             WindowEvent::RedrawRequested => {
                 // 1. Обработка загрузки файла (если есть новый файл)
-                if let Ok(Some(cloud)) = self.app.process_loading() {
-                    // Центрируем камеру на новом облаке
-                    let center = cloud.center();
-                    let size = cloud.size().length();
-                    self.camera.target = center;
-                    self.camera.distance = size * 1.5;
-                    self.camera.update_eye(); // Обновляем позицию глаза
-                    
-                    if let Some(rs) = &mut self.render_state {
-                        rs.update_points(&cloud);
-                    }
-                    self.app.clouds.push(cloud);
-                }
+                if let Ok(Some(mut cloud)) = self.app.process_loading() {
+    cloud.build_octree(); // Строим дерево сразу после загрузки
+    
+    let center = cloud.center();
+    let size = cloud.size().length();
+    self.camera.target = center;
+    self.camera.distance = size * 1.5;
+    self.camera.update_eye();
+    
+    if let Some(rs) = &mut self.render_state {
+        rs.update_points_lod(&cloud, self.camera.eye); // Передаем позицию камеры
+    }
+    self.app.clouds.push(cloud);
+}
+
+// Также обновляем точки каждый кадр при движении камеры для динамического LOD
+if let Some(rs) = &mut self.render_state {
+    if !self.app.clouds.is_empty() {
+        rs.update_points_lod(&self.app.clouds[0], self.camera.eye);
+    }
+    rs.update_walls(&self.app.walls);
+    // ... остальной рендеринг
+}
 
                 // 2. Обновление стен в рендерере (если алгоритм нашел новые)
                 if let Some(rs) = &mut self.render_state {
