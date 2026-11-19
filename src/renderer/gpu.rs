@@ -55,7 +55,7 @@ impl RenderState {
         surface.configure(&device, &config);
 
         // Рендерер egui для отрисовки интерфейса поверх 3D
-        let egui_renderer = egui_wgpu::Renderer::new(&device, surface_format, None, 1);
+        let egui_renderer = egui_wgpu::Renderer::new(&device, surface_format, None, 1, false);
 
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Main Shader"),
@@ -283,7 +283,7 @@ impl RenderState {
         }
 
         for id in &textures_delta.free {
-            self.egui_renderer.free_texture(*id);
+            self.egui_renderer.free_texture(id);
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
