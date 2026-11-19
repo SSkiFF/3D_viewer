@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use crate::data::point_cloud::PointCloud;
 use crate::data::wall::WallPolyline;
 use crate::loaders::format_detect::{self, PointCloudFormat};
-use crate::loaders::las_laz;
+use crate::loaders::{las_laz, txt, e57, dxf, dwg};
 use crate::tools::wall_finder;
 use anyhow::Result;
 
@@ -13,6 +13,10 @@ pub struct App {
     pub status_message: String,
     pub file_to_load: Option<PathBuf>,
     pub is_processing: bool,
+    
+    // Временные ссылки для связи с фономвым потоком поиска стен
+    pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
+    pub temp_status_ref: Option<Arc<Mutex<String>>>,
 }
 
 impl App {
@@ -20,31 +24,39 @@ impl App {
         Self { 
             clouds: Vec::new(), 
             walls: Vec::new(),
-            status_message: "Готов. Нажмите 'Открыть'.".to_string(), 
+            status_message: "Готов к работе. Перетащите файл или нажмите 'Открыть'.".to_string(), 
             file_to_load: None,
             is_processing: false,
+            temp_walls_ref: None,
+            temp_status_ref: None,
         }
     }
 
+    /// Обрабатывает загрузку файла в главном потоке
     pub fn process_loading(&mut self) -> Result<Option<PointCloud>> {
         if let Some(path) = self.file_to_load.take() {
-            self.status_message = format!("Загрузка: {}...", path.file_name().unwrap().to_string_lossy());
+            self.status_message = format!("Загрузка: {}...", path.file_name().unwrap_or_default().to_string_lossy());
+            
             let format = format_detect::detect_format(&path)?;
             let cloud = match format {
                 PointCloudFormat::Las | PointCloudFormat::Laz => las_laz::load_las_laz(&path)?,
-				PointCloudFormat::Txt => txt::load_txt(&path)?,
-                _ => {
-                    self.status_message = format!("Формат {:?} пока не реализован", format);
-                    return Ok(None);
+                PointCloudFormat::Txt => txt::load_txt(&path)?,
+                PointCloudFormat::E57 => e57::load_e57(&path)?,
+                PointCloudFormat::Dxf => dxf::load_dxf(&path)?,
+                PointCloudFormat::Dwg => dwg::load_dwg(&path)?,
+                PointCloudFormat::Unknown => {
+                    return Err(anyhow::anyhow!("Неизвестный формат файла"));
                 }
             };
+
             self.status_message = format!("Загружено: {} точек", cloud.points.len());
-            self.walls.clear(); // Сброс стен при загрузке нового файла
+            self.walls.clear(); // Сброс старых стен при загрузке нового файла
             return Ok(Some(cloud));
         }
         Ok(None)
     }
 
+    /// Запускает поиск стен в отдельном потоке (чтобы не зависал интерфейс)
     pub fn start_wall_detection(&mut self) {
         if self.clouds.is_empty() {
             self.status_message = "Сначала загрузите облако точек!".to_string();
@@ -58,7 +70,6 @@ impl App {
         self.status_message = "Анализ: поиск стен (это может занять несколько секунд)...".to_string();
         
         let points = self.clouds[0].points.clone();
-        // Используем Arc<Mutex> для безопасной передачи результата из фонового потока
         let walls_ref = Arc::new(Mutex::new(Vec::new()));
         let status_ref = Arc::new(Mutex::new(String::new()));
         
@@ -66,7 +77,7 @@ impl App {
         let status_clone = Arc::clone(&status_ref);
 
         std::thread::spawn(move || {
-            // Воксельный размер 0.1м (10 см) - оптимально для стен и скорости
+            // Воксельный размер 0.1м (10 см) - баланс между точностью и скоростью
             let found_walls = wall_finder::find_walls(&points, 0.1);
             
             let mut w = walls_clone.lock().unwrap();
@@ -76,19 +87,13 @@ impl App {
             *s = format!("Найдено стен: {}. Готово.", w.len());
         });
 
-        // Сохраняем ссылки для проверки в главном цикле (упрощенно через флаги)
-        // В реальном приложении здесь был бы канал (mpsc), но для простоты:
-        // Мы будем проверять is_processing и обновлять состояние в ui()
         self.temp_walls_ref = Some(walls_ref);
         self.temp_status_ref = Some(status_ref);
     }
 
-    // Временные поля для связи с потоком (добавь их в struct App выше)
-    pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
-    pub temp_status_ref: Option<Arc<Mutex<String>>>,
-
+    /// Основной цикл отрисовки интерфейса (egui)
     pub fn ui(&mut self, ctx: &egui::Context) {
-        // Проверка завершения фонового потока
+        // Проверка завершения фонового потока поиска стен
         if self.is_processing {
             if let (Some(w_ref), Some(s_ref)) = (&self.temp_walls_ref, &self.temp_status_ref) {
                 if let Ok(status) = s_ref.try_lock() {
@@ -103,13 +108,17 @@ impl App {
                     }
                 }
             }
-            ctx.request_repaint(); // Продолжаем рисовать кадры во время обработки
+            ctx.request_repaint(); // Продолжаем перерисовывать кадры во время обработки
         }
 
+        // Верхняя панель с кнопками
         egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("📂 Открыть файл").clicked() {
-                    if let Some(path) = rfd::FileDialog::new().add_filter("Point Cloud", &["las", "laz", "e57", "txt", "dxf", "dwg"]).pick_file() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Point Cloud & CAD", &["las", "laz", "e57", "txt", "dxf", "dwg"])
+                        .pick_file() 
+                    {
                         self.file_to_load = Some(path);
                     }
                 }
@@ -125,8 +134,12 @@ impl App {
             });
         });
 
+        // Левая панель со списком объектов
         egui::SidePanel::left("left_panel").default_width(280.0).show(ctx, |ui| {
             ui.heading("Облака точек");
+            if self.clouds.is_empty() {
+                ui.label("(пусто)");
+            }
             for cloud in &self.clouds { 
                 ui.label(format!("{} — {} pts", cloud.name, cloud.points.len())); 
             }
@@ -144,6 +157,11 @@ impl App {
                     ui.label(format!("Точек в стене: {}", wall.point_count));
                 });
             }
+        });
+
+        // Центральная область (Viewport)
+        egui::CentralPanel::default().show(ctx, |_ui| {
+            // Здесь будет рендеринг wgpu, который мы обрабатываем в main.rs
         });
     }
 }
