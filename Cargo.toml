@@ -1,0 +1,38 @@
+[package]
+name = "viewer_3d"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Графика и окно
+rfd = "0.15"
+wgpu = "22.1"
+winit = "0.30"
+egui = "0.29"
+egui-wgpu = "0.29"
+egui-winit = "0.29"
+
+# Математика и оптимизация
+glam = "0.29"
+rayon = "1.10"          # Многопоточность для CPU-рендера и обработки
+bytemuck = { version = "1.19", features = ["derive"] } # Для безопасного каста байт в вершины
+
+# Работа с файлами и памятью
+memmap2 = "0.9"         # Отображение файлов в память (экономия RAM для больших облаков)
+anyhow = "1.0"          # Удобная обработка ошибок
+
+# Форматы файлов
+las = { version = "0.8", features = ["laz"] } # LAS/LAZ поддержка
+e57 = "0.4"             # E57 (чистый Rust)
+dxf = "0.5"             # DXF
+dwg = "0.2"             # DWG (базовая поддержка)
+
+# Логирование
+log = "0.4"
+env_logger = "0.11"
+
+[profile.release]
+opt-level = 3
+lto = true              # Link Time Optimization для максимальной скорости
+codegen-units = 1
+strip = true            # Уменьшение размера бинарника
