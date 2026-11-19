@@ -74,7 +74,6 @@ impl ApplicationHandler for State {
             }
 
             WindowEvent::RedrawRequested => {
-                // 1. Проверяем фоновую загрузку (не блокирует)
                 if let Some(result) = self.app.poll_load() {
                     match result {
                         Ok(cloud) => {
@@ -84,7 +83,6 @@ impl ApplicationHandler for State {
                             self.camera.distance = size * 1.5;
                             self.camera.eye = center + glam::Vec3::new(0.0, 0.0, self.camera.distance);
 
-                            // Загружаем точки в GPU ОДИН раз
                             if let Some(rs) = &mut self.render_state {
                                 rs.update_points_lod(&cloud, self.camera.eye);
                             }
@@ -97,13 +95,11 @@ impl ApplicationHandler for State {
                     }
                 }
 
-                // 2. Стены обновляем только когда они изменились
                 if self.app.walls_dirty {
                     if let Some(rs) = &mut self.render_state { rs.update_walls(&self.app.walls); }
                     self.app.walls_dirty = false;
                 }
 
-                // 3. egui
                 let raw_input = self.egui_state.as_mut().unwrap().take_egui_input(&self.window);
                 let full_output = self.egui_context.run(raw_input, |ctx| { self.app.ui(ctx); });
                 let platform_output = full_output.platform_output;
@@ -113,7 +109,6 @@ impl ApplicationHandler for State {
                 self.egui_state.as_mut().unwrap().handle_platform_output(&self.window, platform_output);
                 let paint_jobs = self.egui_context.tessellate(shapes, pixels_per_point);
 
-                // 4. Рендер
                 if let Some(rs) = &mut self.render_state {
                     if let Err(e) = rs.render(&self.camera, textures_delta, pixels_per_point, &paint_jobs) {
                         if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) {
@@ -133,6 +128,16 @@ impl ApplicationHandler for State {
 }
 
 fn main() -> anyhow::Result<()> {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("PANIC: {}", info);
+        let _ = std::fs::write("viewer_crash.log", &msg);
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Ошибка просмотрщика")
+            .set_description(&msg)
+            .show();
+    }));
+
     let event_loop = EventLoop::new()?;
     let window_attributes = Window::default_attributes()
         .with_title("3D Point Cloud Viewer - Optimized")

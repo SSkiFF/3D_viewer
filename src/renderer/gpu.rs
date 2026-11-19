@@ -39,6 +39,13 @@ impl RenderState {
             memory_hints: MemoryHints::MemoryUsage,
         }, None).await.expect("Failed to create device");
 
+        device.on_uncaptured_error(Box::new(|e| {
+            let msg = format!("WGPU ERROR: {:?}\n", e);
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("viewer_wgpu.log") {
+                let _ = std::io::Write::write_all(&mut f, msg.as_bytes());
+            }
+        }));
+
         let surface_caps = surface.get_capabilities(&adapter);
         let surface_format = surface_caps.formats.iter().find(|f| f.is_srgb()).copied().unwrap_or(surface_caps.formats[0]);
 
@@ -222,6 +229,7 @@ impl RenderState {
             view_proj: camera.build_view_projection_matrix().to_cols_array_2d(),
             model: glam::Mat4::IDENTITY.to_cols_array_2d(),
             screen_size: [self.config.width as f32, self.config.height as f32],
+            _pad: [0.0, 0.0],
         };
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
@@ -293,7 +301,7 @@ impl RenderState {
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct Uniforms { view_proj: [[f32; 4]; 4], model: [[f32; 4]; 4], screen_size: [f32; 2] }
+struct Uniforms { view_proj: [[f32; 4]; 4], model: [[f32; 4]; 4], screen_size: [f32; 2], _pad: [f32; 2] }
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
