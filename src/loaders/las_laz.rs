@@ -7,24 +7,23 @@ pub fn load_las_laz(path: &Path) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().unwrap().to_string_lossy().to_string());
     let mut reader = las::Reader::from_path(path)?;
     
-    // В las 0.8.8 правильные методы: scales(), offsets(), number_of_points()
-    let header = reader.header();
-    let scale = header.scales();
-    let offset = header.offsets();
-    let count = header.number_of_points();
-
+    // Получаем количество точек для предварительного выделения памяти
+    let count = reader.header().number_of_points();
     let mut points = Vec::with_capacity(count as usize);
     
     for point_result in reader.points() {
         let point = point_result?;
-        let x = (point.x * scale.x + offset.x) as f32;
-        let y = (point.y * scale.y + offset.y) as f32;
-        let z = (point.z * scale.z + offset.z) as f32;
+        
+        // В las crate point.x, point.y, point.z уже являются f64 (применены scale и offset)
+        let x = point.x as f32;
+        let y = point.y as f32;
+        let z = point.z as f32;
 
+        // Обработка цвета (если он есть в формате LAS)
         let (r, g, b) = if let Some(color) = point.color {
             ((color.red as f32 / 65535.0), (color.green as f32 / 65535.0), (color.blue as f32 / 65535.0))
         } else {
-            (0.8, 0.8, 0.8)
+            (0.8, 0.8, 0.8) // Серый по умолчанию
         };
 
         points.push(Point { 
