@@ -65,7 +65,7 @@ impl ApplicationHandler for State {
                 self.window.request_redraw();
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if *button == MouseButton::Left {
+                if button == MouseButton::Left {
                     // Передаем состояние нажатия (Pressed/Released)
                     self.camera.handle_mouse_input(state, (0.0, 0.0));
                 }
@@ -95,7 +95,7 @@ impl ApplicationHandler for State {
                     let size = cloud.size().length();
                     self.camera.target = center;
                     self.camera.distance = size * 1.5;
-                    self.camera.update_eye(); // Обновляем позицию глаза
+                    self.camera.eye = self.camera.target + glam::Vec3::new(0.0, 0.0, self.camera.distance); // Обновляем позицию глаза
                     
                     if let Some(rs) = &mut self.render_state {
                         rs.update_points_lod(&cloud, self.camera.eye);

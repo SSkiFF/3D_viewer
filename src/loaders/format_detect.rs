@@ -50,7 +50,7 @@ pub fn detect_format(path: &Path) -> Result<PointCloudFormat> {
     // Реальный E57 — это XML + бинарные сегменты, начинается с определённых байт
     // Проверим по первым 15 байтам сигнатуры ASTME57
     if header.len() >= 15 {
-        let e57_sig: [u8; 15] = [
+        let _e57_sig: [u8; 15] = [
             0x70, 0x43, 0x7A, 0x00, 0x6F, 0x47, 0x5A, 0x00,
             0x6E, 0x49, 0x4A, 0x00, 0x63, 0x45, 0x53,
         ];
@@ -133,7 +133,7 @@ pub fn detect_txt_layout(path: &Path) -> Result<TxtLayout> {
         // Проверяем, является ли первая строка заголовком
         if parts.iter().any(|p| p.parse::<f64>().is_err()) {
             header_found = true;
-            fields = parts.iter().map(|s| s.trim().to_uppercase()).collect();
+            fields = parts.iter().map(|s| s.trim().to_uppercase()).collect::<Vec<String>>();
         }
         break;
     }

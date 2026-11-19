@@ -1,6 +1,7 @@
 use crate::data::point_cloud::{Point, PointCloud};
 use anyhow::Result;
 use std::path::Path;
+use las::Read; // Важно для доступа к header() и points()
 
 pub fn load_las_laz(path: &Path) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().unwrap().to_string_lossy().to_string());
@@ -19,7 +20,7 @@ pub fn load_las_laz(path: &Path) -> Result<PointCloud> {
         let (r, g, b) = if let Some(color) = point.color {
             ((color.red as f32 / 65535.0), (color.green as f32 / 65535.0), (color.blue as f32 / 65535.0))
         } else {
-            (0.8, 0.8, 0.8) // Серый по умолчанию
+            (0.8, 0.8, 0.8)
         };
 
         points.push(Point { position: [x, y, z], color: [r, g, b], intensity: point.intensity as f32 / 65535.0 });

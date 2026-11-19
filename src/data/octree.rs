@@ -1,7 +1,7 @@
 use crate::data::point_cloud::Point;
 use glam::Vec3;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct OctreeNode {
     pub center: Vec3,
     pub half_size: f32,
@@ -72,7 +72,7 @@ impl OctreeNode {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PointCloudOctree { pub root: OctreeNode }
 
 impl PointCloudOctree {
