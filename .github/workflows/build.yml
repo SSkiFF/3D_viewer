@@ -1,24 +1,23 @@
-name: Auto-Version Build and Release
+name: Build and Release
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  version-bump-and-build:
-    name: Bump Version and Build
+  build:
+    name: Build on Windows
     runs-on: windows-latest
     permissions:
       contents: write
     
     steps:
     - uses: actions/checkout@v4
-      with:
-        fetch-depth: 0 # Нужно для работы с тегами
 
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@stable
@@ -32,41 +31,18 @@ jobs:
           target
         key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-    - name: Bump version in Cargo.toml
-      id: bump_version
-      run: |
-        # Читаем текущую версию
-        $CURRENT_VERSION = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches.Groups[1].Value
-        $MAJOR, $MINOR, $PATCH = $CURRENT_VERSION.Split('.')
-        $NEW_PATCH = [int]$PATCH + 1
-        $NEW_VERSION = "$MAJOR.$MINOR.$NEW_PATCH"
-        
-        # Обновляем Cargo.toml
-        (Get-Content Cargo.toml) -replace '^version = ".*"', "version = `"$NEW_VERSION`"" | Set-Content Cargo.toml
-        
-        # Настраиваем Git
-        git config user.name "github-actions[bot]"
-        git config user.email "github-actions[bot]@users.noreply.github.com"
-        
-        # Коммит и тег
-        git add Cargo.toml
-        git commit -m "chore: bump version to $NEW_VERSION [skip ci]"
-        git tag "v$NEW_VERSION"
-        git push origin main
-        git push origin "v$NEW_VERSION"
-        
-        echo "NEW_VERSION=$NEW_VERSION" >> $env:GITHUB_OUTPUT
-
     - name: Build Release
       run: cargo build --release --verbose
+
+    - name: Get Version from Cargo.toml
+      id: get_version
+      run: |
+        $VERSION = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches.Groups[1].Value
+        echo "VERSION=$VERSION" >> $env:GITHUB_OUTPUT
 
     - name: Create GitHub Release
       uses: softprops/action-gh-release@v1
       with:
-        tag_name: v${{ steps.bump_version.outputs.NEW_VERSION }}
-        name: Release v${{ steps.bump_version.outputs.NEW_VERSION }}
-        files: target/release/viewer_3d.exe
-        draft: false
-        prerelease: false
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        tag_name: v${{ steps.get_version.outputs.VERSION }}-${{ github.run_number }}
+        name: Build ${{ steps.get_version.outputs.VERSION }} (Run #${{ github.run_number }})
+        files: target/release/view
