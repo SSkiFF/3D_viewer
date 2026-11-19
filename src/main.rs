@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"] // Убирает чёрное окно консоли при запуске
+#![windows_subsystem = "windows"]
 
 mod app;
 mod data;
@@ -37,28 +37,22 @@ impl ApplicationHandler for State {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if let Some(egui_state) = &mut self.egui_state {
             let response = egui_state.on_window_event(&self.window, &event);
-            if response.consumed {
-                return;
-            }
+            if response.consumed { return; }
         }
 
         match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
+            WindowEvent::CloseRequested => event_loop.exit(),
 
-            // --- DRAG AND DROP ---
             WindowEvent::HoveredFile(path) => {
-                self.app.status_message = format!("Перетащите файл: {}", path.file_name().unwrap_or_default().to_string_lossy());
+                self.app.status_message = format!("Отпустите файл: {}", path.file_name().unwrap_or_default().to_string_lossy());
             }
             WindowEvent::HoveredFileCancelled => {
                 self.app.status_message = "Отмена перетаскивания".to_string();
             }
             WindowEvent::DroppedFile(path) => {
-                self.app.file_to_load = Some(path);
+                self.app.request_load(path);
             }
 
-            // --- КАМЕРА ---
             WindowEvent::CursorMoved { position, .. } => {
                 self.camera.handle_mouse_move((position.x, position.y));
                 self.window.request_redraw();
@@ -73,53 +67,53 @@ impl ApplicationHandler for State {
                 self.window.request_redraw();
             }
 
-            // --- RESIZE ---
             WindowEvent::Resized(physical_size) => {
-                if let Some(rs) = &mut self.render_state {
-                    rs.resize(physical_size);
-                }
+                if let Some(rs) = &mut self.render_state { rs.resize(physical_size); }
                 self.camera.aspect = physical_size.width as f32 / physical_size.height.max(1) as f32;
                 self.window.request_redraw();
             }
 
-            // --- ГЛАВНЫЙ ЦИКЛ ОТРИСОВКИ ---
             WindowEvent::RedrawRequested => {
-                // 1. Загрузка файла
-                if let Ok(Some(mut cloud)) = self.app.process_loading() {
-                    cloud.build_octree();
-                    let center = cloud.center();
-                    let size = cloud.size().length();
-                    self.camera.target = center;
-                    self.camera.distance = size * 1.5;
-                    self.camera.eye = center + glam::Vec3::new(0.0, 0.0, self.camera.distance);
-                    if let Some(rs) = &mut self.render_state {
-                        rs.update_points_lod(&cloud, self.camera.eye);
+                // 1. Проверяем фоновую загрузку (не блокирует)
+                if let Some(result) = self.app.poll_load() {
+                    match result {
+                        Ok(cloud) => {
+                            let center = cloud.center();
+                            let size = cloud.size().length().max(1.0);
+                            self.camera.target = center;
+                            self.camera.distance = size * 1.5;
+                            self.camera.eye = center + glam::Vec3::new(0.0, 0.0, self.camera.distance);
+
+                            // Загружаем точки в GPU ОДИН раз
+                            if let Some(rs) = &mut self.render_state {
+                                rs.update_points_lod(&cloud, self.camera.eye);
+                            }
+                            self.app.status_message = format!("Загружено: {} точек", cloud.points.len());
+                            self.app.clouds.push(cloud);
+                        }
+                        Err(e) => {
+                            self.app.status_message = e;
+                        }
                     }
-                    self.app.clouds.push(cloud);
                 }
 
-                // 2. Обновление буферов сцены
-                if let Some(rs) = &mut self.render_state {
-                    if !self.app.clouds.is_empty() {
-                        rs.update_points_lod(&self.app.clouds[0], self.camera.eye);
-                    }
-                    rs.update_walls(&self.app.walls);
+                // 2. Стены обновляем только когда они изменились
+                if self.app.walls_dirty {
+                    if let Some(rs) = &mut self.render_state { rs.update_walls(&self.app.walls); }
+                    self.app.walls_dirty = false;
                 }
 
-                // 3. egui: собираем интерфейс и превращаем его в примитивы отрисовки
+                // 3. egui
                 let raw_input = self.egui_state.as_mut().unwrap().take_egui_input(&self.window);
-                let full_output = self.egui_context.run(raw_input, |ctx| {
-                    self.app.ui(ctx);
-                });
+                let full_output = self.egui_context.run(raw_input, |ctx| { self.app.ui(ctx); });
                 let platform_output = full_output.platform_output;
                 let shapes = full_output.shapes;
                 let textures_delta = full_output.textures_delta;
                 let pixels_per_point = full_output.pixels_per_point;
-
                 self.egui_state.as_mut().unwrap().handle_platform_output(&self.window, platform_output);
                 let paint_jobs = self.egui_context.tessellate(shapes, pixels_per_point);
 
-                // 4. Рендеринг: сначала 3D-сцена, затем интерфейс поверх
+                // 4. Рендер
                 if let Some(rs) = &mut self.render_state {
                     if let Err(e) = rs.render(&self.camera, textures_delta, pixels_per_point, &paint_jobs) {
                         if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) {
@@ -127,7 +121,6 @@ impl ApplicationHandler for State {
                         }
                     }
                 }
-
                 self.window.request_redraw();
             }
             _ => {}
@@ -147,7 +140,7 @@ fn main() -> anyhow::Result<()> {
         .with_drag_and_drop(true);
 
     #[allow(deprecated)]
-let window = Arc::new(event_loop.create_window(window_attributes)?);
+    let window = Arc::new(event_loop.create_window(window_attributes)?);
 
     let egui_context = egui::Context::default();
     let egui_state = egui_winit::State::new(
