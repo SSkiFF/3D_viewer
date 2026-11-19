@@ -146,7 +146,7 @@ fn main() -> anyhow::Result<()> {
         .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0))
         .with_drag_and_drop(true);
 
-    let window = Arc::new(event_loop.create_window(window_attributes)?);
+    let window = Arc::new(event_loop.active_event_loop().unwrap().create_window(window_attributes)?);
 
     let egui_context = egui::Context::default();
     let egui_state = egui_winit::State::new(

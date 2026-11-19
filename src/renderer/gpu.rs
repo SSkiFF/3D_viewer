@@ -19,7 +19,7 @@ pub struct RenderState {
     pub point_count: u32,
     pub line_buffer: Option<Buffer>,
     pub line_count: u32,
-    pub egui_renderer: egui_wgpu::Renderer, // Рендерер интерфейса
+    pub egui_renderer: egui_wgpu::Renderer,
 }
 
 impl RenderState {
@@ -54,7 +54,6 @@ impl RenderState {
         };
         surface.configure(&device, &config);
 
-        // Рендерер egui для отрисовки интерфейса поверх 3D
         let egui_renderer = egui_wgpu::Renderer::new(&device, surface_format, None, 1, false);
 
         let shader = device.create_shader_module(ShaderModuleDescriptor {
@@ -228,7 +227,7 @@ impl RenderState {
 
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: Some("Render Encoder") });
 
-        // 1. Pass: 3D-сцена (точки и линии), фон очищается
+        // 1. Pass: 3D-сцена
         {
             let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("3D Pass"),
@@ -254,9 +253,9 @@ impl RenderState {
                 render_pass.set_vertex_buffer(0, lb.slice(..));
                 render_pass.draw(0..2, 0..self.line_count);
             }
-        }
+        } // render_pass дропается здесь, освобождая encoder
 
-        // 2. Pass: интерфейс egui поверх 3D-сцены
+        // 2. Обновляем текстуры egui
         for (id, delta) in &textures_delta.set {
             self.egui_renderer.update_texture(&self.device, &self.queue, *id, delta);
         }
@@ -266,20 +265,24 @@ impl RenderState {
             pixels_per_point,
         };
 
+        // 3. Pass: egui интерфейс (в отдельной области видимости!)
         if !paint_jobs.is_empty() {
             self.egui_renderer.update_buffers(&self.device, &self.queue, &mut encoder, paint_jobs, &screen_descriptor);
-            let mut egui_pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("egui Pass"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: Operations { load: LoadOp::Load, store: StoreOp::Store }, // НЕ очищаем — сохраняем 3D-сцену
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-            });
-            self.egui_renderer.render(&mut egui_pass, paint_jobs, &screen_descriptor);
+            
+            {
+                let mut egui_pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("egui Pass"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                });
+                self.egui_renderer.render(&mut egui_pass, paint_jobs, &screen_descriptor);
+            } // egui_pass дропается здесь
         }
 
         for id in &textures_delta.free {
