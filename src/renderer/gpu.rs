@@ -14,7 +14,8 @@ pub struct RenderState {
     pub line_pipeline: RenderPipeline,
     pub uniform_buffer: Buffer,
     pub uniform_bind_group: BindGroup,
-    pub cloud_buffers: Vec<(Buffer, u32)>,
+    /// на каждое облако — 3 уровня LOD: [обзор, средний, полный]
+    pub cloud_buffers: Vec<Vec<(Buffer, u32)>>,
     pub line_buffer: Option<Buffer>,
     pub line_count: u32,
     pub egui_renderer: egui_wgpu::Renderer,
@@ -171,15 +172,25 @@ impl RenderState {
         }
     }
 
-    /// Добавляет облако как отдельный GPU-буфер (загрузка один раз)
+    /// Строит 3 уровня LOD и загружает их в GPU один раз
     pub fn add_cloud(&mut self, cloud: &PointCloud) {
         if cloud.points.is_empty() { return; }
-        let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Cloud Buffer"),
-            contents: bytemuck::cast_slice(&cloud.points),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        self.cloud_buffers.push((buffer, cloud.points.len() as u32));
+        let strides = [16usize, 4, 1];
+        let mut levels = Vec::with_capacity(3);
+        for s in strides {
+            let pts: Vec<Point> = if s == 1 {
+                cloud.points.clone()
+            } else {
+                cloud.points.iter().step_by(s).copied().collect()
+            };
+            let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Cloud LOD Buffer"),
+                contents: bytemuck::cast_slice(&pts),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            levels.push((buffer, pts.len() as u32));
+        }
+        self.cloud_buffers.push(levels);
     }
 
     pub fn update_walls(&mut self, walls: &[WallPolyline]) {
@@ -206,6 +217,7 @@ impl RenderState {
         paint_jobs: &[egui::ClippedPrimitive],
         visible_clouds: &[bool],
         show_walls: bool,
+        lod_level: usize,
     ) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
@@ -244,8 +256,9 @@ impl RenderState {
 
             render_pass.set_pipeline(&self.point_pipeline);
             render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-            for (i, (buf, count)) in self.cloud_buffers.iter().enumerate() {
+            for (i, levels) in self.cloud_buffers.iter().enumerate() {
                 if visible_clouds.get(i).copied().unwrap_or(true) {
+                    let (buf, count) = &levels[lod_level.min(levels.len() - 1)];
                     render_pass.set_vertex_buffer(0, buf.slice(..));
                     render_pass.draw(0..*count, 0..1);
                 }

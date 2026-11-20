@@ -122,6 +122,12 @@ impl ApplicationHandler for State {
                     self.app.walls_dirty = false;
                 }
 
+                // Уровень LOD по расстоянию камеры к активному облаку
+                let active_size = self.app.clouds.get(self.app.active)
+                    .map(|c| c.size().length().max(1.0)).unwrap_or(1.0);
+                let ratio = self.camera.distance / active_size;
+                let lod_level = if ratio > 1.0 { 0 } else if ratio > 0.35 { 1 } else { 2 };
+
                 let raw_input = self.egui_state.as_mut().unwrap().take_egui_input(&self.window);
                 let full_output = self.egui_context.run(raw_input, |ctx| { self.app.ui(ctx); });
                 let platform_output = full_output.platform_output;
@@ -132,7 +138,7 @@ impl ApplicationHandler for State {
                 let paint_jobs = self.egui_context.tessellate(shapes, pixels_per_point);
 
                 if let Some(rs) = &mut self.render_state {
-                    if let Err(e) = rs.render(&self.camera, textures_delta, pixels_per_point, &paint_jobs, &self.app.visible, self.app.walls_visible) {
+                    if let Err(e) = rs.render(&self.camera, textures_delta, pixels_per_point, &paint_jobs, &self.app.visible, self.app.walls_visible, lod_level) {
                         if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) {
                             rs.resize(self.window.inner_size());
                         }

@@ -4,7 +4,7 @@ use std::path::Path;
 use las::Read;
 
 /// Максимум точек в памяти/на GPU. Большие файлы прореживаются.
-const MAX_DISPLAY_POINTS: usize = 2_000_000;
+const MAX_DISPLAY_POINTS: usize = 20_000_000;
 
 struct Sample {
     pos: [f64; 3],
