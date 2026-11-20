@@ -12,12 +12,48 @@ struct Sample {
     intensity: f32,
 }
 
+/// Читает диапазон [a, b) в отдельном потоке, оставляя каждую stride-ю точку.
+fn read_range(path: &Path, a: usize, b: usize, stride: usize) -> Result<(Vec<Sample>, [f64; 3], [f64; 3])> {
+    let mut reader = las::Reader::from_path(path)?;
+    reader.seek(a as u64)?;
+
+    let mut out = Vec::new();
+    let mut mn = [f64::MAX; 3];
+    let mut mx = [f64::MIN; 3];
+
+    let mut i = a;
+    for pr in reader.points() {
+        if i >= b { break; }
+        if i % stride == 0 {
+            let p = pr?;
+            let pos = [p.x, p.y, p.z]; // уже мировые координаты
+            for k in 0..3 {
+                if pos[k] < mn[k] { mn[k] = pos[k]; }
+                if pos[k] > mx[k] { mx[k] = pos[k]; }
+            }
+            let color = if let Some(c) = p.color {
+                [c.red as f32 / 65535.0, c.green as f32 / 65535.0, c.blue as f32 / 65535.0]
+            } else {
+                [0.8, 0.8, 0.8]
+            };
+            out.push(Sample { pos, color, intensity: p.intensity as f32 / 65535.0 });
+        }
+        i += 1;
+    }
+    Ok((out, mn, mx))
+}
+
 pub fn load_las_laz(path: &Path) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().unwrap().to_string_lossy().to_string());
-    let mut reader = las::Reader::from_path(path)?;
 
-    let total = reader.header().number_of_points() as usize;
-    let compressed = reader.header().point_format().is_compressed;
+    let total = {
+        let r = las::Reader::from_path(path)?;
+        r.header().number_of_points() as usize
+    };
+    if total == 0 {
+        cloud.recalc_bounds();
+        return Ok(cloud);
+    }
 
     let stride = if total > MAX_DISPLAY_POINTS {
         (total + MAX_DISPLAY_POINTS - 1) / MAX_DISPLAY_POINTS
@@ -25,48 +61,47 @@ pub fn load_las_laz(path: &Path) -> Result<PointCloud> {
         1
     };
 
-    let mut samples: Vec<Sample> = Vec::with_capacity((total / stride).min(MAX_DISPLAY_POINTS) + 1);
-    let mut min = [f64::MAX; 3];
-    let mut max = [f64::MIN; 3];
+    // Используем ВСЕ ядра системы
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(1);
+    let per = (total + threads - 1) / threads;
 
-    let mut push_sample = |p: las::Point, samples: &mut Vec<Sample>, min: &mut [f64; 3], max: &mut [f64; 3]| {
-        let pos = [p.x, p.y, p.z]; // уже мировые координаты (scale/offset применены читателем)
-        for k in 0..3 {
-            if pos[k] < min[k] { min[k] = pos[k]; }
-            if pos[k] > max[k] { max[k] = pos[k]; }
+    let mut parts: Vec<(Vec<Sample>, [f64; 3], [f64; 3])> = Vec::new();
+    std::thread::scope(|s| {
+        let mut handles = Vec::new();
+        let mut t = 0;
+        while t * per < total {
+            let a = t * per;
+            let b = (a + per).min(total);
+            handles.push(s.spawn(move || read_range(path, a, b, stride)));
+            t += 1;
         }
-        let color = if let Some(c) = p.color {
-            [c.red as f32 / 65535.0, c.green as f32 / 65535.0, c.blue as f32 / 65535.0]
-        } else {
-            [0.8, 0.8, 0.8]
-        };
-        samples.push(Sample { pos, color, intensity: p.intensity as f32 / 65535.0 });
-    };
-
-    if !compressed && stride > 1 {
-        // Несжатый LAS: прыгаем seek'ом, декодируем только нужные точки (очень быстро)
-        let mut i: u64 = 0;
-        let total_u = total as u64;
-        while i < total_u {
-            reader.seek(i)?;
-            if let Some(pr) = reader.read() {
-                push_sample(pr?, &mut samples, &mut min, &mut max);
+        for h in handles {
+            match h.join() {
+                Ok(Ok(part)) => parts.push(part),
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Err(anyhow::anyhow!("Поток чтения завершился с ошибкой")),
             }
-            i += stride as u64;
         }
-    } else {
-        // LAZ или маленький файл: последовательное чтение с прореживанием
-        for (i, pr) in reader.points().enumerate() {
-            if i % stride != 0 { continue; }
-            push_sample(pr?, &mut samples, &mut min, &mut max);
+        Ok::<_, anyhow::Error>(())
+    })?;
+
+    // Слияние + глобальные границы
+    let mut mn = [f64::MAX; 3];
+    let mut mx = [f64::MIN; 3];
+    let mut samples: Vec<Sample> = Vec::new();
+    for (mut v, a, b) in parts {
+        for k in 0..3 {
+            if a[k] < mn[k] { mn[k] = a[k]; }
+            if b[k] > mx[k] { mx[k] = b[k]; }
         }
+        samples.append(&mut v);
     }
 
-    // Центр в f64, чтобы не потерять точность на больших (UTM) координатах
+    // Центр в f64 → нет потери точности на UTM-координатах
     let origin = [
-        (min[0] + max[0]) * 0.5,
-        (min[1] + max[1]) * 0.5,
-        (min[2] + max[2]) * 0.5,
+        (mn[0] + mx[0]) * 0.5,
+        (mn[1] + mx[1]) * 0.5,
+        (mn[2] + mx[2]) * 0.5,
     ];
 
     let mut points = Vec::with_capacity(samples.len());
