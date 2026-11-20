@@ -31,6 +31,12 @@ pub struct App {
     pub measure_dirty: bool,
     pub cloud_dirty: bool,
     pub rect: Option<((f32, f32), (f32, f32))>,
+    pub show_state: bool,
+    pub shown_points: u64,
+    pub cpu_usage: f32,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub cursor_world: Option<[f64; 3]>,
     load_rx: Option<Receiver<Result<PointCloud, String>>>,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
     pub temp_status_ref: Option<Arc<Mutex<String>>>,
@@ -56,7 +62,8 @@ impl App {
             status_message: "Готов.".to_string(), is_loading: false, is_processing: false,
             view_cmd: None, tool: Tool::Navigate, picks: Vec::new(), measurements: Vec::new(),
             selection: Vec::new(), selection_dirty: false, measure_dirty: false, cloud_dirty: false,
-            rect: None, load_rx: None, temp_walls_ref: None, temp_status_ref: None,
+            rect: None, show_state: false, shown_points: 0, cpu_usage: 0.0, mem_used: 0, mem_total: 0,
+            cursor_world: None, load_rx: None, temp_walls_ref: None, temp_status_ref: None,
         }
     }
 
@@ -203,6 +210,8 @@ impl App {
                 if ui.button("Спереди").clicked() { self.view_cmd = Some(ViewCmd::Front); }
                 if ui.button("Изо").clicked() { self.view_cmd = Some(ViewCmd::Iso); }
                 ui.separator();
+                if ui.button("📊 Состояние").clicked() { self.show_state = !self.show_state; }
+                ui.separator();
                 ui.label(&self.status_message);
             });
         });
@@ -232,7 +241,28 @@ impl App {
             }
         });
 
-        egui::Area::new(egui::Id::new("legend")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+        if self.show_state {
+            egui::SidePanel::right("state").default_width(260.0).show(ctx, |ui| {
+                ui.heading("Состояние");
+                ui.separator();
+                let total: u64 = self.clouds.iter().map(|c| c.points.len() as u64).sum();
+                ui.label(format!("Загружено всего: {}", total));
+                ui.label(format!("Показано сейчас: {}", self.shown_points));
+                ui.label(format!("Недорисовано: {}", total.saturating_sub(self.shown_points)));
+                ui.separator();
+                ui.label(format!("CPU: {:.1}%", self.cpu_usage));
+                let gb = 1024.0 * 1024.0 * 1024.0;
+                ui.label(format!("RAM: {:.2} / {:.2} ГБ", self.mem_used as f64 / gb, self.mem_total as f64 / gb));
+                ui.separator();
+                ui.label("По облакам:");
+                for (i, c) in self.clouds.iter().enumerate() {
+                    let hid = if self.visible.get(i).copied().unwrap_or(true) { "" } else { " (скрыто)" };
+                    ui.label(format!("{}: {} pts{}", c.name, c.points.len(), hid));
+                }
+            });
+        }
+
+        egui::Area::new(egui::Id::new("legend")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 12.0)).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(&ctx.style()).show(ui, |ui| {
                 ui.set_width(230.0);
                 ui.label(egui::RichText::new("Легенда").strong());
@@ -242,6 +272,18 @@ impl App {
                 Self::legend_row(ui, egui::Color32::from_rgb(255, 0, 255), "Измерения");
                 if let Some(c) = self.clouds.get(self.active) {
                     ui.label(format!("Активное: {} ({} pts)", c.name, c.points.len()));
+                }
+            });
+        });
+
+        egui::Area::new(egui::Id::new("coords")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::popup(&ctx.style()).show(ui, |ui| {
+                if let Some([x, y, z]) = self.cursor_world {
+                    ui.label(format!("X: {:.3}", x));
+                    ui.label(format!("Y: {:.3}", y));
+                    ui.label(format!("Z: {:.3}", z));
+                } else {
+                    ui.label("Курсор вне облака");
                 }
             });
         });

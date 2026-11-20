@@ -31,6 +31,9 @@ struct State {
     egui_context: egui::Context,
     last_middle: Option<Instant>,
     last_cursor: (f64, f64),
+    sys: sysinfo::System,
+    last_stats: Instant,
+    last_cursor_pick: Instant,
 }
 
 impl ApplicationHandler for State {
@@ -59,6 +62,28 @@ impl ApplicationHandler for State {
                 } else if self.camera.is_dragging() || !egui_wants {
                     self.camera.handle_move(self.last_cursor);
                     self.window.request_redraw();
+                }
+                if self.last_cursor_pick.elapsed().as_millis() > 100 {
+                    self.last_cursor_pick = Instant::now();
+                    if let Some(c) = self.app.clouds.get(self.app.active) {
+                        let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, position.x, position.y);
+                        let mut best: Option<(f32, [f32; 3])> = None;
+                        for p in c.points.iter().step_by(64) {
+                            let v = Vec3::from(p.position) - o;
+                            let t = v.dot(d);
+                            if t <= 0.0 { continue; }
+                            let perp = (v - d * t).length();
+                            let thr = (t * 0.01).max(0.05);
+                            if perp < thr && best.map(|(b, _)| perp < b).unwrap_or(true) {
+                                best = Some((perp, p.position));
+                            }
+                        }
+                        self.app.cursor_world = best.map(|(_, p)| [
+                            p[0] as f64 + c.origin[0],
+                            p[1] as f64 + c.origin[1],
+                            p[2] as f64 + c.origin[2],
+                        ]);
+                    }
                 }
             }
 
@@ -117,6 +142,15 @@ impl ApplicationHandler for State {
             }
 
             WindowEvent::RedrawRequested => {
+                if self.last_stats.elapsed().as_millis() > 500 {
+                    self.last_stats = Instant::now();
+                    self.sys.refresh_cpu_usage();
+                    self.sys.refresh_memory();
+                    self.app.cpu_usage = self.sys.global_cpu_usage();
+                    self.app.mem_used = self.sys.used_memory();
+                    self.app.mem_total = self.sys.total_memory();
+                }
+
                 if let Some(cmd) = self.app.view_cmd.take() {
                     match cmd {
                         ViewCmd::Fit => { if let Some((c, s)) = self.app.center_active() { self.camera.fit(c, s); } }
@@ -171,6 +205,7 @@ impl ApplicationHandler for State {
                     if let Err(e) = rs.render(&self.camera, td, ppp, &jobs, &self.app.visible, self.app.walls_visible) {
                         if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) { rs.resize(self.window.inner_size()); }
                     }
+                    self.app.shown_points = rs.last_shown;
                 }
                 self.window.request_redraw();
             }
@@ -193,7 +228,11 @@ fn main() -> anyhow::Result<()> {
     let window = Arc::new(event_loop.create_window(attrs)?);
     let egui_context = egui::Context::default();
     let egui_state = egui_winit::State::new(egui_context.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, None);
-    let mut state = State { window, app: app::App::new(), render_state: None, camera: Camera::new(), egui_state: Some(egui_state), egui_context, last_middle: None, last_cursor: (0.0, 0.0) };
+    let mut state = State {
+        window, app: app::App::new(), render_state: None, camera: Camera::new(),
+        egui_state: Some(egui_state), egui_context, last_middle: None, last_cursor: (0.0, 0.0),
+        sys: sysinfo::System::new(), last_stats: Instant::now(), last_cursor_pick: Instant::now(),
+    };
     event_loop.run_app(&mut state)?;
     Ok(())
 }
