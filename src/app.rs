@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc::{self, Receiver}};
 use glam::Vec3;
-use crate::data::point_cloud::PointCloud;
+use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::loaders::format_detect::{self, PointCloudFormat};
 use crate::loaders::{las_laz, txt, e57, dxf, dwg};
@@ -9,6 +9,8 @@ use crate::tools::{wall_finder, exporter};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ViewCmd { Fit, Top, Front, Iso }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tool { Navigate, Measure, Select }
 
 pub struct App {
     pub clouds: Vec<PointCloud>,
@@ -21,6 +23,14 @@ pub struct App {
     pub is_loading: bool,
     pub is_processing: bool,
     pub view_cmd: Option<ViewCmd>,
+    pub tool: Tool,
+    pub picks: Vec<Vec3>,
+    pub measurements: Vec<(Vec3, Vec3)>,
+    pub selection: Vec<usize>,
+    pub selection_dirty: bool,
+    pub measure_dirty: bool,
+    pub cloud_dirty: bool,
+    pub rect: Option<((f32, f32), (f32, f32))>,
     load_rx: Option<Receiver<Result<PointCloud, String>>>,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
     pub temp_status_ref: Option<Arc<Mutex<String>>>,
@@ -28,15 +38,14 @@ pub struct App {
 
 fn load_cloud(path: &Path) -> Result<PointCloud, String> {
     let format = format_detect::detect_format(path).map_err(|e| e.to_string())?;
-    let cloud = match format {
+    match format {
         PointCloudFormat::Las | PointCloudFormat::Laz => las_laz::load_las_laz(path),
         PointCloudFormat::Txt => txt::load_txt(path),
         PointCloudFormat::E57 => e57::load_e57(path),
         PointCloudFormat::Dxf => dxf::load_dxf(path),
         PointCloudFormat::Dwg => dwg::load_dwg(path),
-        PointCloudFormat::Unknown => return Err("Неизвестный формат файла".to_string()),
-    }.map_err(|e| format!("Ошибка загрузки: {}", e))?;
-    Ok(cloud)
+        PointCloudFormat::Unknown => Err(anyhow::anyhow!("Неизвестный формат")),
+    }.map_err(|e| format!("Ошибка загрузки: {}", e))
 }
 
 impl App {
@@ -44,16 +53,17 @@ impl App {
         Self {
             clouds: Vec::new(), visible: Vec::new(), active: 0,
             walls: Vec::new(), walls_visible: true, walls_dirty: false,
-            status_message: "Готов. Перетащите файл или нажмите 'Открыть'.".to_string(),
-            is_loading: false, is_processing: false, view_cmd: None,
-            load_rx: None, temp_walls_ref: None, temp_status_ref: None,
+            status_message: "Готов.".to_string(), is_loading: false, is_processing: false,
+            view_cmd: None, tool: Tool::Navigate, picks: Vec::new(), measurements: Vec::new(),
+            selection: Vec::new(), selection_dirty: false, measure_dirty: false, cloud_dirty: false,
+            rect: None, load_rx: None, temp_walls_ref: None, temp_status_ref: None,
         }
     }
 
     pub fn request_load(&mut self, path: PathBuf) {
-        if self.is_loading { self.status_message = "Дождитесь окончания загрузки...".to_string(); return; }
+        if self.is_loading { self.status_message = "Дождитесь загрузки...".to_string(); return; }
         self.is_loading = true;
-        self.status_message = format!("Загрузка (в фоне): {}...", path.file_name().unwrap_or_default().to_string_lossy());
+        self.status_message = format!("Загрузка: {}...", path.file_name().unwrap_or_default().to_string_lossy());
         let (tx, rx) = mpsc::channel();
         self.load_rx = Some(rx);
         std::thread::spawn(move || { let _ = tx.send(load_cloud(&path)); });
@@ -64,21 +74,15 @@ impl App {
             match rx.try_recv() {
                 Ok(r) => { self.load_rx = None; self.is_loading = false; Some(r) }
                 Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.load_rx = None; self.is_loading = false;
-                    Some(Err("Поток загрузки завершился без результата".to_string()))
-                }
+                Err(mpsc::TryRecvError::Disconnected) => { self.load_rx = None; self.is_loading = false; Some(Err("Поток завершился".to_string())) }
             }
         } else { None }
     }
 
     pub fn add_cloud(&mut self, cloud: PointCloud) -> (Vec3, f32) {
-        let center = cloud.center();
-        let size = cloud.size().length().max(1.0);
-        self.clouds.push(cloud);
-        self.visible.push(true);
-        self.active = self.clouds.len() - 1;
-        (center, size)
+        let c = cloud.center(); let s = cloud.size().length().max(1.0);
+        self.clouds.push(cloud); self.visible.push(true); self.active = self.clouds.len() - 1;
+        (c, s)
     }
 
     pub fn center_active(&self) -> Option<(Vec3, f32)> {
@@ -86,30 +90,73 @@ impl App {
         Some((c.center(), c.size().length().max(1.0)))
     }
 
+    pub fn add_pick(&mut self, p: Vec3) {
+        self.picks.push(p);
+        if self.picks.len() == 2 {
+            let d = (self.picks[0] - self.picks[1]).length();
+            self.measurements.push((self.picks[0], self.picks[1]));
+            self.picks.clear();
+            self.measure_dirty = true;
+            self.status_message = format!("Расстояние: {:.3} м", d);
+        } else {
+            self.status_message = "Выберите вторую точку...".to_string();
+        }
+    }
+
+    pub fn finish_select(&mut self, idx: Vec<usize>) {
+        self.selection = idx;
+        self.selection_dirty = true;
+        self.status_message = format!("Выделено: {} точек", self.selection.len());
+    }
+
+    pub fn selected_points(&self) -> Vec<Point> {
+        let c = match self.clouds.get(self.active) { Some(c) => c, None => return Vec::new() };
+        self.selection.iter().filter_map(|&i| c.points.get(i).map(|p| Point { position: p.position, color: [0.0, 1.0, 1.0], intensity: p.intensity })).collect()
+    }
+
+    pub fn crop_keep(&mut self) {
+        if self.selection.is_empty() { return; }
+        let c = &mut self.clouds[self.active];
+        let new: Vec<Point> = self.selection.iter().filter_map(|&i| c.points.get(i).copied()).collect();
+        c.points = new; c.recalc_bounds();
+        self.selection.clear(); self.selection_dirty = true; self.cloud_dirty = true;
+        self.status_message = "Обрезано: оставлено выделенное".to_string();
+    }
+
+    pub fn crop_remove(&mut self) {
+        if self.selection.is_empty() { return; }
+        let c = &mut self.clouds[self.active];
+        let mut mask = vec![false; c.points.len()];
+        for &i in &self.selection { if i < mask.len() { mask[i] = true; } }
+        let mut k = 0;
+        c.points.retain(|_| { let keep = !mask[k]; k += 1; keep });
+        c.recalc_bounds();
+        self.selection.clear(); self.selection_dirty = true; self.cloud_dirty = true;
+        self.status_message = "Обрезано: удалено выделенное".to_string();
+    }
+
     pub fn start_wall_detection(&mut self) {
         if self.clouds.is_empty() { self.status_message = "Сначала загрузите облако!".to_string(); return; }
         if self.is_processing { return; }
         self.is_processing = true;
-        self.status_message = "Анализ: поиск стен...".to_string();
+        self.status_message = "Поиск стен...".to_string();
         let points = self.clouds[self.active].points.clone();
-        let walls_ref = Arc::new(Mutex::new(Vec::new()));
-        let status_ref = Arc::new(Mutex::new(String::new()));
-        let wc = Arc::clone(&walls_ref);
-        let sc = Arc::clone(&status_ref);
+        let wr = Arc::new(Mutex::new(Vec::new()));
+        let sr = Arc::new(Mutex::new(String::new()));
+        let wc = Arc::clone(&wr); let sc = Arc::clone(&sr);
         std::thread::spawn(move || {
-            let found = wall_finder::find_walls(&points, 0.1);
-            let n = found.len();
-            *wc.lock().unwrap() = found;
+            let f = wall_finder::find_walls(&points, 0.1);
+            let n = f.len();
+            *wc.lock().unwrap() = f;
             *sc.lock().unwrap() = format!("Найдено стен: {}. Готово.", n);
         });
-        self.temp_walls_ref = Some(walls_ref);
-        self.temp_status_ref = Some(status_ref);
+        self.temp_walls_ref = Some(wr); self.temp_status_ref = Some(sr);
     }
 
     fn legend_row(ui: &mut egui::Ui, color: egui::Color32, label: &str) {
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-            ui.painter().rect_filled(rect, 2.0, color);
+            let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, 2.0, color);
             ui.label(label);
         });
     }
@@ -120,8 +167,7 @@ impl App {
                 if let Ok(st) = s.try_lock() {
                     if st.contains("Готово") {
                         if let Ok(wl) = w.try_lock() { self.walls = wl.clone(); self.walls_dirty = true; }
-                        self.status_message = st.clone();
-                        self.is_processing = false;
+                        self.status_message = st.clone(); self.is_processing = false;
                     }
                 }
             }
@@ -129,30 +175,33 @@ impl App {
         }
         if self.is_loading { ctx.request_repaint(); }
 
-        egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
+        egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("📂 Открыть").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("Cloud/CAD", &["las","laz","e57","txt","dxf","dwg"]).pick_file() {
-                        self.request_load(p);
-                    }
+                    if let Some(p) = rfd::FileDialog::new().add_filter("Cloud/CAD", &["las","laz","e57","txt","dxf","dwg"]).pick_file() { self.request_load(p); }
                 }
                 ui.add_enabled_ui(!self.is_processing && !self.clouds.is_empty(), |ui| {
-                    if ui.button("🧱 Найти стены").clicked() { self.start_wall_detection(); }
+                    if ui.button("🧱 Стены").clicked() { self.start_wall_detection(); }
                 });
                 if ui.button("💾 DXF").clicked() {
                     if self.walls.is_empty() { self.status_message = "Нет стен!".to_string(); }
                     else if let Some(sp) = rfd::FileDialog::new().set_file_name("walls.dxf").add_filter("DXF", &["dxf"]).save_file() {
-                        match exporter::export_walls_to_dxf(&self.walls, &sp) {
-                            Ok(_) => self.status_message = "Сохранено в DXF!".to_string(),
-                            Err(e) => self.status_message = format!("Ошибка: {}", e),
-                        }
+                        match exporter::export_walls_to_dxf(&self.walls, &sp) { Ok(_) => self.status_message = "DXF сохранён".to_string(), Err(e) => self.status_message = format!("Ошибка: {}", e) }
                     }
                 }
+                ui.separator();
+                ui.selectable_value(&mut self.tool, Tool::Navigate, "🖱 Навигация");
+                ui.selectable_value(&mut self.tool, Tool::Measure, "📏 Измерить");
+                ui.selectable_value(&mut self.tool, Tool::Select, "⬚ Выделить");
+                ui.add_enabled_ui(!self.selection.is_empty(), |ui| {
+                    if ui.button("✂ Оставить").clicked() { self.crop_keep(); }
+                    if ui.button("🗑 Удалить").clicked() { self.crop_remove(); }
+                });
                 ui.separator();
                 if ui.button("Вписать").clicked() { self.view_cmd = Some(ViewCmd::Fit); }
                 if ui.button("Сверху").clicked() { self.view_cmd = Some(ViewCmd::Top); }
                 if ui.button("Спереди").clicked() { self.view_cmd = Some(ViewCmd::Front); }
-                if ui.button("Изометрия").clicked() { self.view_cmd = Some(ViewCmd::Iso); }
+                if ui.button("Изо").clicked() { self.view_cmd = Some(ViewCmd::Iso); }
                 ui.separator();
                 ui.label(&self.status_message);
             });
@@ -166,54 +215,49 @@ impl App {
             for i in 0..self.clouds.len() {
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.visible[i], "");
-                    let name = format!("{} ({} pts)", self.clouds[i].name, self.clouds[i].points.len());
-                    if ui.selectable_label(self.active == i, name).clicked() { self.active = i; }
+                    let n = format!("{} ({} pts)", self.clouds[i].name, self.clouds[i].points.len());
+                    if ui.selectable_label(self.active == i, n).clicked() { self.active = i; }
                 });
             }
             ui.separator();
             ui.checkbox(&mut self.walls_visible, "Стены (линии)");
-            if self.walls.is_empty() { ui.label("(не найдены)"); }
             for (i, w) in self.walls.iter().enumerate() {
-                ui.group(|ui| {
-                    ui.label(format!("Стена #{}", i + 1));
-                    ui.label(format!("L={:.2} м  Z={:.3}", w.length(), w.avg_z));
-                });
+                ui.label(format!("Стена #{}: L={:.2} Z={:.3}", i + 1, w.length(), w.avg_z));
+            }
+            ui.separator();
+            ui.label(format!("Выделено: {}", self.selection.len()));
+            ui.label("Измерения:");
+            for (i, (a, b)) in self.measurements.iter().enumerate() {
+                ui.label(format("#{}: {:.3} м", i + 1, (*a - *b).length()));
             }
         });
 
-        // ЛЕГЕНДА (правый нижний угол)
-        egui::Area::new(egui::Id::new("legend"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                egui::Frame::popup(&ctx.style()).show(ui, |ui| {
-                    ui.set_width(230.0);
-                    ui.label(egui::RichText::new("Легенда").strong());
-                    Self::legend_row(ui, egui::Color32::from_rgb(200, 200, 200), "Облако точек (RGB)");
-                    Self::legend_row(ui, egui::Color32::from_rgb(255, 204, 0), "Стены (полилинии)");
-                    ui.separator();
-                    if let Some(c) = self.clouds.get(self.active) {
-                        ui.label(format!("Активное: {}", c.name));
-                        ui.label(format!("Точек: {}", c.points.len()));
-                        ui.label(format!("Z: {:.2} … {:.2} м", c.bounds_min.z, c.bounds_max.z));
-                    }
-                    ui.label(format!("Стен: {}", self.walls.len()));
-                });
+        egui::Area::new(egui::Id::new("legend")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::popup(&ctx.style()).show(ui, |ui| {
+                ui.set_width(230.0);
+                ui.label(egui::RichText::new("Легенда").strong());
+                Self::legend_row(ui, egui::Color32::from_rgb(200, 200, 200), "Облако (RGB)");
+                Self::legend_row(ui, egui::Color32::from_rgb(255, 204, 0), "Стены");
+                Self::legend_row(ui, egui::Color32::CYAN, "Выделение");
+                Self::legend_row(ui, egui::Color32::MAGENTA, "Измерения");
+                if let Some(c) = self.clouds.get(self.active) {
+                    ui.label(format!("Активное: {} ({} pts)", c.name, c.points.len()));
+                }
             });
+        });
 
-        // ПОДСКАЗКИ УПРАВЛЕНИЯ (левый нижний угол)
-        egui::Area::new(egui::Id::new("hints"))
-            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                egui::Frame::popup(&ctx.style()).show(ui, |ui| {
-                    ui.label("ЛКМ — вращение");
-                    ui.label("ПКМ / СКМ — панорама");
-                    ui.label("Колесо — зум");
-                    ui.label("2×СКМ — вписать активное");
-                });
+        egui::Area::new(egui::Id::new("hints")).anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::popup(&ctx.style()).show(ui, |ui| {
+                ui.label("ЛКМ — вращение / инструмент");
+                ui.label("ПКМ/СКМ — панорама");
+                ui.label("Колесо — зум (LOD)");
+                ui.label("2×СКМ — вписать");
             });
+        });
 
-        // Центральную панель НЕ создаём — viewport свободен для мыши
+        if let Some(((x0, y0), (x1, y1))) = self.rect {
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("rect")));
+            painter.rect_stroke(egui::Rect::from_two_pos(egui::pos2(x0, y0), egui::pos2(x1, y1)), 0.0, egui::Stroke::new(1.5, egui::Color32::CYAN));
+        }
     }
 }
