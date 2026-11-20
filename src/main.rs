@@ -14,6 +14,7 @@ use winit::{
     window::{Window, WindowId},
 };
 use std::sync::Arc;
+use std::time::Instant;
 use crate::renderer::gpu::RenderState;
 use crate::renderer::camera::Camera;
 use winit::platform::windows::WindowAttributesExtWindows;
@@ -25,6 +26,7 @@ struct State {
     camera: Camera,
     egui_state: Option<egui_winit::State>,
     egui_context: egui::Context,
+    last_middle: Option<Instant>,
 }
 
 impl ApplicationHandler for State {
@@ -46,12 +48,8 @@ impl ApplicationHandler for State {
             WindowEvent::HoveredFile(path) => {
                 self.app.status_message = format!("Отпустите файл: {}", path.file_name().unwrap_or_default().to_string_lossy());
             }
-            WindowEvent::HoveredFileCancelled => {
-                self.app.status_message = "Отмена перетаскивания".to_string();
-            }
-            WindowEvent::DroppedFile(path) => {
-                self.app.request_load(path);
-            }
+            WindowEvent::HoveredFileCancelled => { self.app.status_message = "Отмена".to_string(); }
+            WindowEvent::DroppedFile(path) => { self.app.request_load(path); }
 
             WindowEvent::CursorMoved { position, .. } => {
                 self.camera.handle_mouse_move((position.x, position.y));
@@ -60,6 +58,20 @@ impl ApplicationHandler for State {
             WindowEvent::MouseInput { state, button, .. } => {
                 if button == MouseButton::Left {
                     self.camera.handle_mouse_input(state, (0.0, 0.0));
+                } else if button == MouseButton::Middle && state == winit::event::ElementState::Pressed {
+                    let now = Instant::now();
+                    let is_double = self.last_middle.map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
+                    if is_double {
+                        if let Some((c, s)) = self.app.center_active() {
+                            self.camera.target = c;
+                            self.camera.distance = s * 1.5;
+                            self.camera.eye = c + glam::Vec3::new(0.0, 0.0, s * 1.5);
+                        }
+                        self.last_middle = None;
+                    } else {
+                        self.last_middle = Some(now);
+                    }
+                    self.window.request_redraw();
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -77,21 +89,16 @@ impl ApplicationHandler for State {
                 if let Some(result) = self.app.poll_load() {
                     match result {
                         Ok(cloud) => {
-                            let center = cloud.center();
-                            let size = cloud.size().length().max(1.0);
+                            let (center, size) = self.app.add_cloud(cloud);
+                            if let Some(rs) = &mut self.render_state {
+                                rs.add_cloud(&self.app.clouds[self.app.active]);
+                            }
                             self.camera.target = center;
                             self.camera.distance = size * 1.5;
-                            self.camera.eye = center + glam::Vec3::new(0.0, 0.0, self.camera.distance);
-
-                            if let Some(rs) = &mut self.render_state {
-                                rs.update_points_lod(&cloud, self.camera.eye);
-                            }
-                            self.app.status_message = format!("Загружено: {} точек", cloud.points.len());
-                            self.app.clouds.push(cloud);
+                            self.camera.eye = center + glam::Vec3::new(0.0, 0.0, size * 1.5);
+                            self.app.status_message = format!("Загружено: {} точек", self.app.clouds[self.app.active].points.len());
                         }
-                        Err(e) => {
-                            self.app.status_message = e;
-                        }
+                        Err(e) => { self.app.status_message = e; }
                     }
                 }
 
@@ -110,7 +117,7 @@ impl ApplicationHandler for State {
                 let paint_jobs = self.egui_context.tessellate(shapes, pixels_per_point);
 
                 if let Some(rs) = &mut self.render_state {
-                    if let Err(e) = rs.render(&self.camera, textures_delta, pixels_per_point, &paint_jobs) {
+                    if let Err(e) = rs.render(&self.camera, textures_delta, pixels_per_point, &paint_jobs, &self.app.visible, self.app.walls_visible) {
                         if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) {
                             rs.resize(self.window.inner_size());
                         }
@@ -131,16 +138,12 @@ fn main() -> anyhow::Result<()> {
     std::panic::set_hook(Box::new(|info| {
         let msg = format!("PANIC: {}", info);
         let _ = std::fs::write("viewer_crash.log", &msg);
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title("Ошибка просмотрщика")
-            .set_description(&msg)
-            .show();
+        rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Ошибка").set_description(&msg).show();
     }));
 
     let event_loop = EventLoop::new()?;
     let window_attributes = Window::default_attributes()
-        .with_title("3D Point Cloud Viewer - Optimized")
+        .with_title("3D Point Cloud Viewer")
         .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0))
         .with_drag_and_drop(true);
 
@@ -148,22 +151,11 @@ fn main() -> anyhow::Result<()> {
     let window = Arc::new(event_loop.create_window(window_attributes)?);
 
     let egui_context = egui::Context::default();
-    let egui_state = egui_winit::State::new(
-        egui_context.clone(),
-        egui::ViewportId::ROOT,
-        &window,
-        Some(window.scale_factor() as f32),
-        None,
-        None,
-    );
+    let egui_state = egui_winit::State::new(egui_context.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, None);
 
     let mut state = State {
-        window,
-        app: app::App::new(),
-        render_state: None,
-        camera: Camera::new(),
-        egui_state: Some(egui_state),
-        egui_context,
+        window, app: app::App::new(), render_state: None, camera: Camera::new(),
+        egui_state: Some(egui_state), egui_context, last_middle: None,
     };
 
     event_loop.run_app(&mut state)?;

@@ -3,7 +3,6 @@ use wgpu::util::DeviceExt;
 use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::renderer::camera::Camera;
-use glam::Vec3;
 use std::sync::Arc;
 
 pub struct RenderState {
@@ -15,8 +14,7 @@ pub struct RenderState {
     pub line_pipeline: RenderPipeline,
     pub uniform_buffer: Buffer,
     pub uniform_bind_group: BindGroup,
-    pub point_buffer: Option<Buffer>,
-    pub point_count: u32,
+    pub cloud_buffers: Vec<(Buffer, u32)>,
     pub line_buffer: Option<Buffer>,
     pub line_count: u32,
     pub egui_renderer: egui_wgpu::Renderer,
@@ -159,7 +157,7 @@ impl RenderState {
         Self {
             surface, device, queue, config, point_pipeline, line_pipeline,
             uniform_buffer, uniform_bind_group,
-            point_buffer: None, point_count: 0,
+            cloud_buffers: Vec::new(),
             line_buffer: None, line_count: 0,
             egui_renderer,
         }
@@ -173,30 +171,15 @@ impl RenderState {
         }
     }
 
-    pub fn update_points_lod(&mut self, cloud: &PointCloud, camera_pos: Vec3) {
-        if let Some(ref octree) = cloud.octree {
-            let lod_points = octree.get_lod_points(camera_pos, 10.0);
-            if !lod_points.is_empty() {
-                let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("LOD Point Buffer"),
-                    contents: bytemuck::cast_slice(&lod_points),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                self.point_buffer = Some(buffer);
-                self.point_count = lod_points.len() as u32;
-            }
-        } else if !cloud.points.is_empty() {
-            let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Full Point Buffer"),
-                contents: bytemuck::cast_slice(&cloud.points),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            self.point_buffer = Some(buffer);
-            self.point_count = cloud.points.len() as u32;
-        } else {
-            self.point_buffer = None;
-            self.point_count = 0;
-        }
+    /// Добавляет облако как отдельный GPU-буфер (загрузка один раз)
+    pub fn add_cloud(&mut self, cloud: &PointCloud) {
+        if cloud.points.is_empty() { return; }
+        let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Cloud Buffer"),
+            contents: bytemuck::cast_slice(&cloud.points),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        self.cloud_buffers.push((buffer, cloud.points.len() as u32));
     }
 
     pub fn update_walls(&mut self, walls: &[WallPolyline]) {
@@ -221,6 +204,8 @@ impl RenderState {
         textures_delta: egui::TexturesDelta,
         pixels_per_point: f32,
         paint_jobs: &[egui::ClippedPrimitive],
+        visible_clouds: &[bool],
+        show_walls: bool,
     ) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
@@ -250,7 +235,7 @@ impl RenderState {
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
-                    ops: Operations { load: LoadOp::Clear(wgpu::Color { r: 0.12, g: 0.12, b: 0.14, a: 1.0 }), store: StoreOp::Store },
+                    ops: Operations { load: LoadOp::Clear(wgpu::Color { r: 0.10, g: 0.10, b: 0.12, a: 1.0 }), store: StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
                 occlusion_query_set: None,
@@ -259,21 +244,24 @@ impl RenderState {
 
             render_pass.set_pipeline(&self.point_pipeline);
             render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-            if let Some(ref pb) = self.point_buffer {
-                render_pass.set_vertex_buffer(0, pb.slice(..));
-                render_pass.draw(0..self.point_count, 0..1);
+            for (i, (buf, count)) in self.cloud_buffers.iter().enumerate() {
+                if visible_clouds.get(i).copied().unwrap_or(true) {
+                    render_pass.set_vertex_buffer(0, buf.slice(..));
+                    render_pass.draw(0..*count, 0..1);
+                }
             }
 
-            render_pass.set_pipeline(&self.line_pipeline);
-            if let Some(ref lb) = self.line_buffer {
-                render_pass.set_vertex_buffer(0, lb.slice(..));
-                render_pass.draw(0..2, 0..self.line_count);
+            if show_walls {
+                render_pass.set_pipeline(&self.line_pipeline);
+                if let Some(ref lb) = self.line_buffer {
+                    render_pass.set_vertex_buffer(0, lb.slice(..));
+                    render_pass.draw(0..2, 0..self.line_count);
+                }
             }
         }
 
         if !paint_jobs.is_empty() {
             let _ = self.egui_renderer.update_buffers(&self.device, &self.queue, &mut encoder, paint_jobs, &screen_descriptor);
-
             let mut egui_pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("egui Pass"),
                 color_attachments: &[Some(RenderPassColorAttachment {
@@ -285,7 +273,6 @@ impl RenderState {
                 occlusion_query_set: None,
                 timestamp_writes: None,
             }).forget_lifetime();
-
             self.egui_renderer.render(&mut egui_pass, paint_jobs, &screen_descriptor);
         }
 
