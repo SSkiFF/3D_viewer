@@ -13,7 +13,7 @@ pub fn find_walls(points: &[Point], voxel_size: f32) -> Vec<WallPolyline> {
     let downsampled = downsample_voxel(points, voxel_size);
     
     let mut walls = Vec::new();
-    let mut remaining_points = downsampled;
+    let remaining_points = downsampled;
     let max_walls_to_find = 5; // Ограничиваем поиск для производительности
 
     for _ in 0..max_walls_to_find {
@@ -41,7 +41,7 @@ pub fn find_walls(points: &[Point], voxel_size: f32) -> Vec<WallPolyline> {
 
             let v1 = p2 - p1;
             let v2 = p3 - p1;
-            let mut normal = v1.cross(v2).normalize_or_zero();
+            let normal = v1.cross(v2).normalize_or_zero();
 
             if normal.length() < 0.01 { continue; }
 

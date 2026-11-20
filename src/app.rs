@@ -228,7 +228,7 @@ impl App {
             ui.label(format!("Выделено: {}", self.selection.len()));
             ui.label("Измерения:");
             for (i, (a, b)) in self.measurements.iter().enumerate() {
-                ui.label(format("#{}: {:.3} м", i + 1, (*a - *b).length()));
+                ui.label(format!("#{}: {:.3} м", i + 1, (*a - *b).length()));
             }
         });
 
@@ -238,8 +238,8 @@ impl App {
                 ui.label(egui::RichText::new("Легенда").strong());
                 Self::legend_row(ui, egui::Color32::from_rgb(200, 200, 200), "Облако (RGB)");
                 Self::legend_row(ui, egui::Color32::from_rgb(255, 204, 0), "Стены");
-                Self::legend_row(ui, egui::Color32::CYAN, "Выделение");
-                Self::legend_row(ui, egui::Color32::MAGENTA, "Измерения");
+                Self::legend_row(ui, egui::Color32::from_rgb(0, 255, 255), "Выделение");
+                Self::legend_row(ui, egui::Color32::from_rgb(255, 0, 255), "Измерения");
                 if let Some(c) = self.clouds.get(self.active) {
                     ui.label(format!("Активное: {} ({} pts)", c.name, c.points.len()));
                 }
@@ -257,7 +257,7 @@ impl App {
 
         if let Some(((x0, y0), (x1, y1))) = self.rect {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("rect")));
-            painter.rect_stroke(egui::Rect::from_two_pos(egui::pos2(x0, y0), egui::pos2(x1, y1)), 0.0, egui::Stroke::new(1.5, egui::Color32::CYAN));
+            painter.rect_stroke(egui::Rect::from_two_pos(egui::pos2(x0, y0), egui::pos2(x1, y1)), 0.0, egui::Stroke::new(1.5, egui::Color32::from_rgb(0, 255, 255)));
         }
     }
 }
