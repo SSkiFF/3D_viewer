@@ -7,6 +7,8 @@ use glam::Vec3;
 use std::sync::Arc;
 
 const STRIDES: [usize; 3] = [16, 4, 1];
+/// Максимум точек в одном GPU-буфере (~112 МБ) — ниже лимита wgpu 256 МБ
+const CHUNK_POINTS: usize = 4_000_000;
 
 pub struct RenderState {
     pub surface: Surface<'static>,
@@ -17,9 +19,10 @@ pub struct RenderState {
     pub line_pipeline: RenderPipeline,
     pub uniform_buffer: Buffer,
     pub uniform_bind_group: BindGroup,
-    cloud_buffers: Vec<(Buffer, u32)>,
+    /// на облако — список чанков активного LOD-уровня
+    cloud_chunks: Vec<Vec<(Buffer, u32)>>,
     cloud_levels: Vec<usize>,
-    selection: Option<(Buffer, u32)>,
+    selection_chunks: Vec<(Buffer, u32)>,
     wall_line: Option<(Buffer, u32)>,
     measure_line: Option<(Buffer, u32)>,
     pub egui_renderer: egui_wgpu::Renderer,
@@ -118,8 +121,8 @@ impl RenderState {
         Self {
             surface, device, queue, config, point_pipeline, line_pipeline,
             uniform_buffer, uniform_bind_group,
-            cloud_buffers: Vec::new(), cloud_levels: Vec::new(),
-            selection: None, wall_line: None, measure_line: None, egui_renderer,
+            cloud_chunks: Vec::new(), cloud_levels: Vec::new(),
+            selection_chunks: Vec::new(), wall_line: None, measure_line: None, egui_renderer,
         }
     }
 
@@ -130,45 +133,64 @@ impl RenderState {
         }
     }
 
-    fn build_level(&self, cloud: &PointCloud, lod: usize) -> (Buffer, u32) {
-        let s = STRIDES[lod.min(2)];
-        let pts: Vec<Point> = if s == 1 { cloud.points.clone() } else { cloud.points.iter().step_by(s).copied().collect() };
+    fn make_buf(&self, pts: &[Point]) -> (Buffer, u32) {
         let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("cloud"), contents: bytemuck::cast_slice(&pts), usage: wgpu::BufferUsages::VERTEX,
+            label: Some("chunk"), contents: bytemuck::cast_slice(pts), usage: wgpu::BufferUsages::VERTEX,
         });
         (b, pts.len() as u32)
     }
 
+    /// Режет точки уровня LOD на чанки ≤ CHUNK_POINTS
+    fn build_chunks(&self, cloud: &PointCloud, lod: usize) -> Vec<(Buffer, u32)> {
+        let s = STRIDES[lod.min(2)];
+        let mut chunks = Vec::new();
+        let mut tmp: Vec<Point> = Vec::with_capacity(CHUNK_POINTS.min(cloud.points.len()));
+        for p in cloud.points.iter().step_by(s) {
+            tmp.push(*p);
+            if tmp.len() >= CHUNK_POINTS {
+                chunks.push(self.make_buf(&tmp));
+                tmp.clear();
+            }
+        }
+        if !tmp.is_empty() { chunks.push(self.make_buf(&tmp)); }
+        chunks
+    }
+
+    fn build_chunks_slice(&self, pts: &[Point]) -> Vec<(Buffer, u32)> {
+        let mut chunks = Vec::new();
+        let mut start = 0;
+        while start < pts.len() {
+            let end = (start + CHUNK_POINTS).min(pts.len());
+            chunks.push(self.make_buf(&pts[start..end]));
+            start = end;
+        }
+        chunks
+    }
+
     pub fn add_cloud(&mut self, cloud: &PointCloud) {
         if cloud.points.is_empty() { return; }
-        let b = self.build_level(cloud, 0);
-        self.cloud_buffers.push(b);
+        self.cloud_chunks.push(self.build_chunks(cloud, 0));
         self.cloud_levels.push(0);
     }
 
-    /// Ленивый LOD: пересоздаём буфер только при смене уровня
     pub fn ensure_lod(&mut self, clouds: &[PointCloud], lod: usize) {
-        for i in 0..clouds.len().min(self.cloud_buffers.len()) {
+        for i in 0..clouds.len().min(self.cloud_chunks.len()) {
             if self.cloud_levels[i] != lod {
-                self.cloud_buffers[i] = self.build_level(&clouds[i], lod);
+                self.cloud_chunks[i] = self.build_chunks(&clouds[i], lod);
                 self.cloud_levels[i] = lod;
             }
         }
     }
 
     pub fn replace_cloud(&mut self, i: usize, cloud: &PointCloud) {
-        if i < self.cloud_buffers.len() {
+        if i < self.cloud_chunks.len() {
             let lod = self.cloud_levels[i];
-            self.cloud_buffers[i] = self.build_level(cloud, lod);
+            self.cloud_chunks[i] = self.build_chunks(cloud, lod);
         }
     }
 
     pub fn update_selection(&mut self, pts: &[Point]) {
-        if pts.is_empty() { self.selection = None; return; }
-        let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("sel"), contents: bytemuck::cast_slice(pts), usage: wgpu::BufferUsages::VERTEX,
-        });
-        self.selection = Some((b, pts.len() as u32));
+        self.selection_chunks = self.build_chunks_slice(pts);
     }
 
     pub fn update_walls(&mut self, walls: &[WallPolyline]) {
@@ -206,10 +228,12 @@ impl RenderState {
             });
             rp.set_pipeline(&self.point_pipeline);
             rp.set_bind_group(0, &self.uniform_bind_group, &[]);
-            for (i, (b, c)) in self.cloud_buffers.iter().enumerate() {
-                if visible.get(i).copied().unwrap_or(true) { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); }
+            for (i, chunks) in self.cloud_chunks.iter().enumerate() {
+                if visible.get(i).copied().unwrap_or(true) {
+                    for (b, c) in chunks { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); }
+                }
             }
-            if let Some((b, c)) = &self.selection { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); }
+            for (b, c) in &self.selection_chunks { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); }
             rp.set_pipeline(&self.line_pipeline);
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
             if let Some((b, c)) = &self.measure_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
