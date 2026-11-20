@@ -9,7 +9,7 @@ mod ui;
 
 use winit::{
     application::ApplicationHandler,
-    event::{MouseButton, WindowEvent},
+    event::{ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     window::{Window, WindowId},
 };
@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use crate::renderer::gpu::RenderState;
 use crate::renderer::camera::Camera;
+use crate::app::ViewCmd;
 use winit::platform::windows::WindowAttributesExtWindows;
 
 struct State {
@@ -27,6 +28,7 @@ struct State {
     egui_state: Option<egui_winit::State>,
     egui_context: egui::Context,
     last_middle: Option<Instant>,
+    last_cursor: (f64, f64),
 }
 
 impl ApplicationHandler for State {
@@ -38,9 +40,9 @@ impl ApplicationHandler for State {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if let Some(egui_state) = &mut self.egui_state {
-            let response = egui_state.on_window_event(&self.window, &event);
-            if response.consumed { return; }
+            egui_state.on_window_event(&self.window, &event);
         }
+        let egui_wants = self.egui_context.wants_pointer_input();
 
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -52,31 +54,37 @@ impl ApplicationHandler for State {
             WindowEvent::DroppedFile(path) => { self.app.request_load(path); }
 
             WindowEvent::CursorMoved { position, .. } => {
-                self.camera.handle_mouse_move((position.x, position.y));
-                self.window.request_redraw();
-            }
-            WindowEvent::MouseInput { state, button, .. } => {
-                if button == MouseButton::Left {
-                    self.camera.handle_mouse_input(state, (0.0, 0.0));
-                } else if button == MouseButton::Middle && state == winit::event::ElementState::Pressed {
-                    let now = Instant::now();
-                    let is_double = self.last_middle.map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
-                    if is_double {
-                        if let Some((c, s)) = self.app.center_active() {
-                            self.camera.target = c;
-                            self.camera.distance = s * 1.5;
-                            self.camera.eye = c + glam::Vec3::new(0.0, 0.0, s * 1.5);
-                        }
-                        self.last_middle = None;
-                    } else {
-                        self.last_middle = Some(now);
-                    }
+                self.last_cursor = (position.x, position.y);
+                if self.camera.is_dragging() || !egui_wants {
+                    self.camera.handle_move(self.last_cursor);
                     self.window.request_redraw();
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                self.camera.handle_scroll(delta);
+            WindowEvent::MouseInput { state, button, .. } => {
+                if state == ElementState::Pressed {
+                    if !egui_wants {
+                        self.camera.handle_button(button, state, self.last_cursor);
+                    }
+                    if button == MouseButton::Middle {
+                        let now = Instant::now();
+                        let double = self.last_middle.map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
+                        if double {
+                            if let Some((c, s)) = self.app.center_active() { self.camera.fit(c, s); }
+                            self.last_middle = None;
+                        } else {
+                            self.last_middle = Some(now);
+                        }
+                    }
+                } else {
+                    self.camera.handle_button(button, state, self.last_cursor);
+                }
                 self.window.request_redraw();
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if !egui_wants {
+                    self.camera.handle_scroll(delta);
+                    self.window.request_redraw();
+                }
             }
 
             WindowEvent::Resized(physical_size) => {
@@ -86,6 +94,15 @@ impl ApplicationHandler for State {
             }
 
             WindowEvent::RedrawRequested => {
+                if let Some(cmd) = self.app.view_cmd.take() {
+                    match cmd {
+                        ViewCmd::Fit => { if let Some((c, s)) = self.app.center_active() { self.camera.fit(c, s); } }
+                        ViewCmd::Top => self.camera.set_orientation(0.0, 89.0),
+                        ViewCmd::Front => self.camera.set_orientation(-90.0, 0.0),
+                        ViewCmd::Iso => self.camera.set_orientation(45.0, 35.0),
+                    }
+                }
+
                 if let Some(result) = self.app.poll_load() {
                     match result {
                         Ok(cloud) => {
@@ -93,9 +110,7 @@ impl ApplicationHandler for State {
                             if let Some(rs) = &mut self.render_state {
                                 rs.add_cloud(&self.app.clouds[self.app.active]);
                             }
-                            self.camera.target = center;
-                            self.camera.distance = size * 1.5;
-                            self.camera.eye = center + glam::Vec3::new(0.0, 0.0, size * 1.5);
+                            self.camera.fit(center, size);
                             self.app.status_message = format!("Загружено: {} точек", self.app.clouds[self.app.active].points.len());
                         }
                         Err(e) => { self.app.status_message = e; }
@@ -155,7 +170,7 @@ fn main() -> anyhow::Result<()> {
 
     let mut state = State {
         window, app: app::App::new(), render_state: None, camera: Camera::new(),
-        egui_state: Some(egui_state), egui_context, last_middle: None,
+        egui_state: Some(egui_state), egui_context, last_middle: None, last_cursor: (0.0, 0.0),
     };
 
     event_loop.run_app(&mut state)?;

@@ -1,82 +1,118 @@
 use glam::{Mat4, Vec3};
-use winit::event::{MouseScrollDelta, ElementState};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DragMode { None, Orbit, Pan }
 
 pub struct Camera {
     pub eye: Vec3,
     pub target: Vec3,
-    pub up: Vec3,
+    pub distance: f32,
+    pub yaw: f32,
+    pub pitch: f32,
     pub aspect: f32,
     pub fovy: f32,
     pub znear: f32,
     pub zfar: f32,
-    pub is_dragging: bool,
-    pub last_mouse: (f64, f64),
-    pub distance: f32,
-    pub yaw: f32,
-    pub pitch: f32,
+    mode: DragMode,
+    last: (f64, f64),
 }
 
 impl Camera {
     pub fn new() -> Self {
-        Self {
+        let mut c = Self {
             eye: Vec3::new(0.0, 0.0, 10.0),
             target: Vec3::ZERO,
-            up: Vec3::Y,
-            aspect: 1.0,
-            fovy: 45.0f32.to_radians(),
-            znear: 0.1,
-            zfar: 100000.0,
-            is_dragging: false,
-            last_mouse: (0.0, 0.0),
             distance: 10.0,
-            yaw: 0.0,
-            pitch: 0.0,
-        }
+            yaw: 0.7,
+            pitch: 0.5,
+            aspect: 1.0,
+            fovy: 45f32.to_radians(),
+            znear: 0.01,
+            zfar: 1e7,
+            mode: DragMode::None,
+            last: (0.0, 0.0),
+        };
+        c.update_eye();
+        c
     }
 
-    pub fn handle_mouse_input(&mut self, state: ElementState, position: (f64, f64)) {
-        match state {
-            ElementState::Pressed => {
-                self.is_dragging = true;
-                self.last_mouse = position;
-            }
-            ElementState::Released => self.is_dragging = false,
-        }
-    }
-
-    pub fn handle_mouse_move(&mut self, position: (f64, f64)) {
-        if self.is_dragging {
-            let dx = (position.0 - self.last_mouse.0) * 0.005;
-            let dy = (position.1 - self.last_mouse.1) * 0.005;
-            
-            self.yaw -= dx as f32;
-            self.pitch -= dy as f32;
-            self.pitch = self.pitch.clamp(-1.5, 1.5); // Ограничение по вертикали
-            
-            self.update_eye();
-            self.last_mouse = position;
-        }
-    }
-
-    pub fn handle_scroll(&mut self, delta: MouseScrollDelta) {
-        let scroll_speed = 0.5;
-        match delta {
-            MouseScrollDelta::LineDelta(_, y) => self.distance -= y * scroll_speed,
-            MouseScrollDelta::PixelDelta(pos) => self.distance -= pos.y as f32 * 0.005,
-        }
-        self.distance = self.distance.max(0.1);
-        self.update_eye();
-    }
-
-    fn update_eye(&mut self) {
-        self.eye.x = self.target.x + self.distance * self.yaw.cos() * self.pitch.cos();
-        self.eye.y = self.target.y + self.distance * self.pitch.sin();
-        self.eye.z = self.target.z + self.distance * self.yaw.sin() * self.pitch.cos();
+    /// Z-up орбита (как в CloudCompare)
+    pub fn update_eye(&mut self) {
+        let cp = self.pitch.cos();
+        self.eye = self.target + Vec3::new(
+            self.distance * cp * self.yaw.cos(),
+            self.distance * cp * self.yaw.sin(),
+            self.distance * self.pitch.sin(),
+        );
     }
 
     pub fn build_view_projection_matrix(&self) -> Mat4 {
-        let view = Mat4::look_at_rh(self.eye, self.target, Vec3::Y);
-        let proj = Mat4::perspective_rh(self.fovy, self.aspect, self.znear, self.zfar);
+        let view = Mat4::look_at_rh(self.eye, self.target, Vec3::Z);
+        let proj = Mat4::perspective_rh(self.fovy, self.aspect.max(0.01), self.znear, self.zfar);
         proj * view
+    }
+
+    pub fn is_dragging(&self) -> bool { self.mode != DragMode::None }
+
+    pub fn handle_button(&mut self, button: MouseButton, state: ElementState, pos: (f64, f64)) {
+        match state {
+            ElementState::Pressed => {
+                self.mode = match button {
+                    MouseButton::Left => DragMode::Orbit,
+                    MouseButton::Right | MouseButton::Middle => DragMode::Pan,
+                    _ => DragMode::None,
+                };
+                self.last = pos;
+            }
+            ElementState::Released => { self.mode = DragMode::None; }
+        }
+    }
+
+    pub fn handle_move(&mut self, pos: (f64, f64)) {
+        if self.mode == DragMode::None { return; }
+        let dx = pos.0 - self.last.0;
+        let dy = pos.1 - self.last.1;
+        self.last = pos;
+        match self.mode {
+            DragMode::Orbit => {
+                self.yaw -= dx as f32 * 0.005;
+                self.pitch = (self.pitch + dy as f32 * 0.005).clamp(-1.55, 1.55);
+                self.update_eye();
+            }
+            DragMode::Pan => {
+                let forward = (self.target - self.eye).normalize_or_zero();
+                let right = forward.cross(Vec3::Z).normalize_or_zero();
+                let up = right.cross(forward).normalize_or_zero();
+                let s = self.distance * 0.0016;
+                self.target -= right * (dx as f32) * s;
+                self.target += up * (dy as f32) * s;
+                self.update_eye();
+            }
+            DragMode::None => {}
+        }
+    }
+
+    /// Плавный мультипликативный зум (колесо)
+    pub fn handle_scroll(&mut self, delta: MouseScrollDelta) {
+        let y = match delta {
+            MouseScrollDelta::LineDelta(_, y) => y as f64,
+            MouseScrollDelta::PixelDelta(p) => p.y / 120.0,
+        };
+        let factor = (-y * 0.15).exp() as f32;
+        self.distance = (self.distance * factor).clamp(0.05, 1e6);
+        self.update_eye();
+    }
+
+    pub fn fit(&mut self, center: Vec3, size: f32) {
+        self.target = center;
+        self.distance = (size * 1.2).max(0.1);
+        self.update_eye();
+    }
+
+    pub fn set_orientation(&mut self, yaw_deg: f32, pitch_deg: f32) {
+        self.yaw = yaw_deg.to_radians();
+        self.pitch = pitch_deg.to_radians();
+        self.update_eye();
     }
 }

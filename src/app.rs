@@ -7,6 +7,9 @@ use crate::loaders::format_detect::{self, PointCloudFormat};
 use crate::loaders::{las_laz, txt, e57, dxf, dwg};
 use crate::tools::{wall_finder, exporter};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ViewCmd { Fit, Top, Front, Iso }
+
 pub struct App {
     pub clouds: Vec<PointCloud>,
     pub visible: Vec<bool>,
@@ -17,6 +20,7 @@ pub struct App {
     pub status_message: String,
     pub is_loading: bool,
     pub is_processing: bool,
+    pub view_cmd: Option<ViewCmd>,
     load_rx: Option<Receiver<Result<PointCloud, String>>>,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
     pub temp_status_ref: Option<Arc<Mutex<String>>>,
@@ -38,33 +42,21 @@ fn load_cloud(path: &Path) -> Result<PointCloud, String> {
 impl App {
     pub fn new() -> Self {
         Self {
-            clouds: Vec::new(),
-            visible: Vec::new(),
-            active: 0,
-            walls: Vec::new(),
-            walls_visible: true,
-            walls_dirty: false,
+            clouds: Vec::new(), visible: Vec::new(), active: 0,
+            walls: Vec::new(), walls_visible: true, walls_dirty: false,
             status_message: "Готов. Перетащите файл или нажмите 'Открыть'.".to_string(),
-            is_loading: false,
-            is_processing: false,
-            load_rx: None,
-            temp_walls_ref: None,
-            temp_status_ref: None,
+            is_loading: false, is_processing: false, view_cmd: None,
+            load_rx: None, temp_walls_ref: None, temp_status_ref: None,
         }
     }
 
     pub fn request_load(&mut self, path: PathBuf) {
-        if self.is_loading {
-            self.status_message = "Дождитесь окончания текущей загрузки...".to_string();
-            return;
-        }
+        if self.is_loading { self.status_message = "Дождитесь окончания загрузки...".to_string(); return; }
         self.is_loading = true;
         self.status_message = format!("Загрузка (в фоне): {}...", path.file_name().unwrap_or_default().to_string_lossy());
         let (tx, rx) = mpsc::channel();
         self.load_rx = Some(rx);
-        std::thread::spawn(move || {
-            let _ = tx.send(load_cloud(&path));
-        });
+        std::thread::spawn(move || { let _ = tx.send(load_cloud(&path)); });
     }
 
     pub fn poll_load(&mut self) -> Option<Result<PointCloud, String>> {
@@ -80,7 +72,6 @@ impl App {
         } else { None }
     }
 
-    /// Добавляет облако в проект (drag&drop = добавление к текущим)
     pub fn add_cloud(&mut self, cloud: PointCloud) -> (Vec3, f32) {
         let center = cloud.center();
         let size = cloud.size().length().max(1.0);
@@ -113,6 +104,14 @@ impl App {
         });
         self.temp_walls_ref = Some(walls_ref);
         self.temp_status_ref = Some(status_ref);
+    }
+
+    fn legend_row(ui: &mut egui::Ui, color: egui::Color32, label: &str) {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 2.0, color);
+            ui.label(label);
+        });
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {
@@ -150,11 +149,15 @@ impl App {
                     }
                 }
                 ui.separator();
+                if ui.button("Вписать").clicked() { self.view_cmd = Some(ViewCmd::Fit); }
+                if ui.button("Сверху").clicked() { self.view_cmd = Some(ViewCmd::Top); }
+                if ui.button("Спереди").clicked() { self.view_cmd = Some(ViewCmd::Front); }
+                if ui.button("Изометрия").clicked() { self.view_cmd = Some(ViewCmd::Iso); }
+                ui.separator();
                 ui.label(&self.status_message);
             });
         });
 
-        // ДЕРЕВО ПРОЕКТА
         egui::SidePanel::left("tree").default_width(280.0).show(ctx, |ui| {
             ui.heading("Проект");
             ui.separator();
@@ -164,9 +167,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.visible[i], "");
                     let name = format!("{} ({} pts)", self.clouds[i].name, self.clouds[i].points.len());
-                    if ui.selectable_label(self.active == i, name).clicked() {
-                        self.active = i;
-                    }
+                    if ui.selectable_label(self.active == i, name).clicked() { self.active = i; }
                 });
             }
             ui.separator();
@@ -178,11 +179,41 @@ impl App {
                     ui.label(format!("L={:.2} м  Z={:.3}", w.length(), w.avg_z));
                 });
             }
-            ui.separator();
-            ui.label("Двойной клик колёсиком — центрировать активное облако.");
         });
 
-        // ПРОЗРАЧНАЯ центральная панель — чтобы 3D было видно!
-        egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |_ui| {});
+        // ЛЕГЕНДА (правый нижний угол)
+        egui::Area::new(egui::Id::new("legend"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(&ctx.style()).show(ui, |ui| {
+                    ui.set_width(230.0);
+                    ui.label(egui::RichText::new("Легенда").strong());
+                    Self::legend_row(ui, egui::Color32::from_rgb(200, 200, 200), "Облако точек (RGB)");
+                    Self::legend_row(ui, egui::Color32::from_rgb(255, 204, 0), "Стены (полилинии)");
+                    ui.separator();
+                    if let Some(c) = self.clouds.get(self.active) {
+                        ui.label(format!("Активное: {}", c.name));
+                        ui.label(format!("Точек: {}", c.points.len()));
+                        ui.label(format!("Z: {:.2} … {:.2} м", c.bounds_min.z, c.bounds_max.z));
+                    }
+                    ui.label(format!("Стен: {}", self.walls.len()));
+                });
+            });
+
+        // ПОДСКАЗКИ УПРАВЛЕНИЯ (левый нижний угол)
+        egui::Area::new(egui::Id::new("hints"))
+            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(&ctx.style()).show(ui, |ui| {
+                    ui.label("ЛКМ — вращение");
+                    ui.label("ПКМ / СКМ — панорама");
+                    ui.label("Колесо — зум");
+                    ui.label("2×СКМ — вписать активное");
+                });
+            });
+
+        // Центральную панель НЕ создаём — viewport свободен для мыши
     }
 }
