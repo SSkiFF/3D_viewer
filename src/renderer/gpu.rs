@@ -7,7 +7,6 @@ use glam::Vec3;
 use std::sync::Arc;
 
 const STRIDES: [usize; 3] = [16, 4, 1];
-/// Максимум точек в одном GPU-буфере (~112 МБ) — ниже лимита wgpu 256 МБ
 const CHUNK_POINTS: usize = 4_000_000;
 
 pub struct RenderState {
@@ -19,12 +18,12 @@ pub struct RenderState {
     pub line_pipeline: RenderPipeline,
     pub uniform_buffer: Buffer,
     pub uniform_bind_group: BindGroup,
-    /// на облако — список чанков активного LOD-уровня
     cloud_chunks: Vec<Vec<(Buffer, u32)>>,
     cloud_levels: Vec<usize>,
     selection_chunks: Vec<(Buffer, u32)>,
     wall_line: Option<(Buffer, u32)>,
     measure_line: Option<(Buffer, u32)>,
+    pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
 }
 
@@ -122,7 +121,8 @@ impl RenderState {
             surface, device, queue, config, point_pipeline, line_pipeline,
             uniform_buffer, uniform_bind_group,
             cloud_chunks: Vec::new(), cloud_levels: Vec::new(),
-            selection_chunks: Vec::new(), wall_line: None, measure_line: None, egui_renderer,
+            selection_chunks: Vec::new(), wall_line: None, measure_line: None,
+            last_shown: 0, egui_renderer,
         }
     }
 
@@ -140,17 +140,13 @@ impl RenderState {
         (b, pts.len() as u32)
     }
 
-    /// Режет точки уровня LOD на чанки ≤ CHUNK_POINTS
     fn build_chunks(&self, cloud: &PointCloud, lod: usize) -> Vec<(Buffer, u32)> {
         let s = STRIDES[lod.min(2)];
         let mut chunks = Vec::new();
         let mut tmp: Vec<Point> = Vec::with_capacity(CHUNK_POINTS.min(cloud.points.len()));
         for p in cloud.points.iter().step_by(s) {
             tmp.push(*p);
-            if tmp.len() >= CHUNK_POINTS {
-                chunks.push(self.make_buf(&tmp));
-                tmp.clear();
-            }
+            if tmp.len() >= CHUNK_POINTS { chunks.push(self.make_buf(&tmp)); tmp.clear(); }
         }
         if !tmp.is_empty() { chunks.push(self.make_buf(&tmp)); }
         chunks
@@ -220,6 +216,7 @@ impl RenderState {
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }
         let sd = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point: ppp };
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: Some("enc") });
+        let mut shown: u64 = 0;
         {
             let mut rp = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("3d"),
@@ -230,7 +227,7 @@ impl RenderState {
             rp.set_bind_group(0, &self.uniform_bind_group, &[]);
             for (i, chunks) in self.cloud_chunks.iter().enumerate() {
                 if visible.get(i).copied().unwrap_or(true) {
-                    for (b, c) in chunks { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); }
+                    for (b, c) in chunks { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); shown += *c as u64; }
                 }
             }
             for (b, c) in &self.selection_chunks { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); }
@@ -238,6 +235,7 @@ impl RenderState {
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
             if let Some((b, c)) = &self.measure_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
         }
+        self.last_shown = shown;
         if !paint_jobs.is_empty() {
             let _ = self.egui_renderer.update_buffers(&self.device, &self.queue, &mut encoder, paint_jobs, &sd);
             let mut ep = encoder.begin_render_pass(&RenderPassDescriptor {

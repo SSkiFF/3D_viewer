@@ -13,6 +13,7 @@ winit = "0.30"
 egui = "0.29"
 egui-wgpu = "0.29"
 egui-winit = "0.29"
+sysinfo = "0.30"
 
 # Математика и оптимизация
 glam = "0.29"

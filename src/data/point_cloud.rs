@@ -15,12 +15,21 @@ pub struct PointCloud {
     pub points: Vec<Point>,
     pub bounds_min: Vec3,
     pub bounds_max: Vec3,
+    /// реальный мировой центр (для перевода локальных координат обратно в проектные)
+    pub origin: [f64; 3],
     pub octree: Option<PointCloudOctree>,
 }
 
 impl PointCloud {
     pub fn new(name: String) -> Self {
-        Self { name, points: Vec::new(), bounds_min: Vec3::splat(f32::MAX), bounds_max: Vec3::splat(f32::MIN), octree: None }
+        Self {
+            name,
+            points: Vec::new(),
+            bounds_min: Vec3::splat(f32::MAX),
+            bounds_max: Vec3::splat(f32::MIN),
+            origin: [0.0; 3],
+            octree: None,
+        }
     }
     pub fn recalc_bounds(&mut self) {
         if self.points.is_empty() { return; }
