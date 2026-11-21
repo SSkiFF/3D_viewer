@@ -243,7 +243,7 @@ impl RenderState {
         self.pivot_line = self.lines_buf(&v);
     }
 
-    pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool) -> Result<(), wgpu::SurfaceError> {
+        pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool, win_w: u32, win_h: u32) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
         let uniforms = Uniforms {
@@ -254,7 +254,8 @@ impl RenderState {
         };
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }
-        let sd = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point: ppp };
+        let eff_ppp = ppp * (self.config.width as f32 / win_w.max(1) as f32);
+        let sd = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point: eff_ppp };
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: Some("enc") });
         let mut shown: u64 = 0;
         {

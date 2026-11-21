@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc::{self, Receiver}};
-use glam::Vec3;
+use std::io::{BufWriter, Write};
+use glam::{Mat4, Vec3};
 use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::loaders::format_detect::{self, PointCloudFormat};
@@ -44,6 +45,9 @@ pub struct App {
     pub classes: Vec<u8>,
     pub class_counts: [u64; 8],
     pub class_visible: [bool; 8],
+    pub view_yaw: f32,
+    pub view_pitch: f32,
+    pub pending_removals: Vec<usize>,
     classify_rx: Option<Receiver<Vec<u8>>>,
     load_rx: Option<Receiver<Result<PointCloud, String>>>,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
@@ -73,8 +77,9 @@ impl App {
             rect: None, show_state: false, show_legend: true, shown_points: 0,
             cpu_usage: 0.0, mem_used: 0, mem_total: 0, cursor_world: None,
             is_classifying: false, classified: false, classes: Vec::new(),
-            class_counts: [0; 8], class_visible: [true; 8], classify_rx: None,
-            load_rx: None, temp_walls_ref: None, temp_status_ref: None,
+            class_counts: [0; 8], class_visible: [true; 8],
+            view_yaw: 0.7, view_pitch: 0.5, pending_removals: Vec::new(),
+            classify_rx: None, load_rx: None, temp_walls_ref: None, temp_status_ref: None,
         }
     }
 
@@ -113,7 +118,6 @@ impl App {
         Some((c.center(), c.size().length().max(1.0)))
     }
 
-    /// Пересобирает отображаемое облако из полного, учитывая видимость классов и раскраску.
     fn rebuild_display(&mut self) {
         let idx = self.active;
         if idx >= self.full.len() { return; }
@@ -132,6 +136,48 @@ impl App {
         d.origin = src.origin;
         d.recalc_bounds();
         self.cloud_dirty = true;
+    }
+
+    pub fn remove_cloud(&mut self, i: usize) {
+        if i >= self.clouds.len() { return; }
+        self.pending_removals.push(i);
+        self.clouds.remove(i);
+        self.full.remove(i);
+        self.visible.remove(i);
+        self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
+        if self.clouds.is_empty() {
+            self.active = 0;
+        } else {
+            if self.active >= self.clouds.len() { self.active = self.clouds.len() - 1; }
+            self.rebuild_display();
+        }
+        self.selection.clear(); self.selection_dirty = true;
+        self.status_message = "Облако удалено из проекта".to_string();
+    }
+
+    pub fn export_active(&mut self) {
+        let Some(c) = self.clouds.get(self.active) else { self.status_message = "Нет облака для экспорта".to_string(); return; };
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name(format!("{}_view.xyz", c.name))
+            .add_filter("XYZ (X Y Z R G B)", &["xyz", "txt"])
+            .save_file() else { return; };
+        let res = (|| -> std::io::Result<()> {
+            let mut w = BufWriter::new(std::fs::File::create(&path)?);
+            for p in &c.points {
+                writeln!(w, "{:.3} {:.3} {:.3} {} {} {}",
+                    p.position[0] as f64 + c.origin[0],
+                    p.position[1] as f64 + c.origin[1],
+                    p.position[2] as f64 + c.origin[2],
+                    (p.color[0] * 255.0).clamp(0.0, 255.0) as u8,
+                    (p.color[1] * 255.0).clamp(0.0, 255.0) as u8,
+                    (p.color[2] * 255.0).clamp(0.0, 255.0) as u8)?;
+            }
+            w.flush()
+        })();
+        self.status_message = match res {
+            Ok(_) => format!("Экспортировано {} точек (текущее отображение)", c.points.len()),
+            Err(e) => format!("Ошибка экспорта: {}", e),
+        };
     }
 
     pub fn add_pick(&mut self, p: Vec3) {
@@ -310,7 +356,26 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.visible[i], "");
                     let n = format!("{} ({} pts)", self.clouds[i].name, self.clouds[i].points.len());
-                    if ui.selectable_label(self.active == i, n).clicked() { self.active = i; }
+                    let resp = ui.selectable_label(self.active == i, n);
+                    if resp.clicked() {
+                        if self.active != i {
+                            self.active = i;
+                            self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
+                            self.selection.clear(); self.selection_dirty = true;
+                            self.rebuild_display();
+                        }
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.button("🗑 Удалить").clicked() {
+                            self.remove_cloud(i);
+                            ui.close_menu();
+                        }
+                        if ui.button("💾 Экспорт текущего отображения").clicked() {
+                            self.active = i;
+                            self.export_active();
+                            ui.close_menu();
+                        }
+                    });
                 });
             }
             ui.separator();
@@ -354,7 +419,6 @@ impl App {
             });
         }
 
-        // ПЛАВАЮЩАЯ ЛЕГЕНДА: ниже панели инструментов, перетаскивается, не налазит на UI
         if self.show_legend {
             let mut open = true;
             egui::Window::new("Легенда")
@@ -386,6 +450,11 @@ impl App {
                     });
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(0, 255, 255)); ui.label("Выделение"); });
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(255, 0, 255)); ui.label("Измерения"); });
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                        ui.painter().circle_stroke(r.center(), 5.0, egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(51, 230, 255)));
+                        ui.label("Сфера вращения (пивот)");
+                    });
                     ui.separator();
                     if let Some(c) = self.clouds.get(self.active) {
                         ui.label(format!("Активное: {}", c.name));
@@ -393,6 +462,31 @@ impl App {
                     }
                 });
             self.show_legend = open;
+        }
+
+        // GIZMO ОСЕЙ (левый угол viewport, учитывает поворот камеры)
+        {
+            let rect = ctx.available_rect();
+            let center = egui::pos2(rect.left() + 56.0, rect.bottom() - 170.0);
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("gizmo")));
+            let eye_dir = Vec3::new(self.view_yaw.cos() * self.view_pitch.cos(), self.view_yaw.sin() * self.view_pitch.cos(), self.view_pitch.sin());
+            let view = Mat4::look_at_rh(eye_dir, Vec3::ZERO, Vec3::Z);
+            let axes = [
+                (Vec3::X, egui::Color32::from_rgb(255, 80, 80), "X"),
+                (Vec3::Y, egui::Color32::from_rgb(80, 255, 80), "Y"),
+                (Vec3::Z, egui::Color32::from_rgb(90, 140, 255), "Z"),
+            ];
+            let mut proj: Vec<(f32, Vec3, egui::Color32, &str)> = axes.iter()
+                .map(|(a, c, n)| { let v = view.transform_vector3(*a); (v.z, *a, *c, *n) })
+                .collect();
+            proj.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            painter.circle_filled(center, 40.0, egui::Color32::from_black_alpha(110));
+            for (_, a, col, name) in proj {
+                let v = view.transform_vector3(a);
+                let end = center + egui::vec2(v.x, -v.y) * 30.0;
+                painter.line_segment([center, end], egui::Stroke::new(2.5_f32, col));
+                painter.text(end + egui::vec2(4.0, -6.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(13.0), col);
+            }
         }
 
         egui::Area::new(egui::Id::new("coords")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0)).order(egui::Order::Foreground).show(ctx, |ui| {
@@ -411,9 +505,10 @@ impl App {
             egui::Frame::popup(&ctx.style()).show(ui, |ui| {
                 ui.label("ЛКМ — вращение / инструмент");
                 ui.label("ПКМ/СКМ — панорама");
-                ui.label("Колесо — зум (LOD)");
-                ui.label("2×СКМ — вписать");
-                ui.label("2×ЛКМ — лететь к точке");
+                ui.label("Колесо — зум, на минимуме — вперёд");
+                ui.label("W/S/A/D — полёт, Q/E — вниз/вверх, Shift — быстрее");
+                ui.label("2×СКМ — вписать, 2×ЛКМ — лететь к точке");
+                ui.label("ПКМ по облаку в дереве — удалить / экспорт");
             });
         });
 
