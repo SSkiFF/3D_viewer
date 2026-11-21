@@ -180,7 +180,7 @@ impl ApplicationHandler for State {
                 // Адаптивный бюджет точек: держим кадр быстрым на любом железе
                 if frame_ms > 45.0 { self.budget *= 0.90; }
                 else if frame_ms < 22.0 { self.budget *= 1.04; }
-                self.budget = self.budget.clamp(400_000.0, 6_000_000.0);
+                self.budget = self.budget.clamp(4_000_000.0, 12_000_000.0);
 
                 if !self.keys.is_empty() && !self.egui_context.wants_keyboard_input() {
                     let mut speed = (self.camera.distance * 1.5).clamp(0.5, 60.0);
@@ -305,7 +305,7 @@ fn main() -> anyhow::Result<()> {
         egui_state: Some(egui_state), egui_context,
         last_middle: None, last_left: None, last_cursor: (0.0, 0.0),
         sys: sysinfo::System::new(), last_stats: Instant::now(), last_cursor_pick: Instant::now(),
-        keys: HashSet::new(), last_frame: Instant::now(), budget: 2_500_000.0,
+        keys: HashSet::new(), last_frame: Instant::now(), budget: 6_000_000.0,
     };
     event_loop.run_app(&mut state)?;
     Ok(())

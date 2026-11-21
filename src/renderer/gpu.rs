@@ -186,7 +186,7 @@ impl RenderState {
         }
     }
 
-    pub fn set_budget(&mut self, b: f32) { self.budget = b.clamp(300_000.0, 6_000_000.0); }
+        pub fn set_budget(&mut self, b: f32) { self.budget = b.clamp(4_000_000.0, 12_000_000.0); }
 
     pub fn resize(&mut self, s: winit::dpi::PhysicalSize<u32>) {
         if s.width > 0 && s.height > 0 {
@@ -295,28 +295,25 @@ impl RenderState {
 
         // Единая плотность для ВСЕХ тайлов по степени приближения → без квадратов и дыр
         let planes = frustum(&vp);
-        let mut gmin = Vec3::splat(f32::MAX);
-        let mut gmax = Vec3::splat(f32::MIN);
-        for (ci, tiles) in self.tiles.iter().enumerate() {
-            if !visible.get(ci).copied().unwrap_or(true) { continue; }
-            for t in tiles { gmin = gmin.min(t.min); gmax = gmax.max(t.max); }
-        }
-        let diag = (gmax - gmin).length().max(1.0);
-        let ratio = (camera.distance / diag).max(1e-5);
-        let density = (0.06 / ratio).clamp(0.02, 1.0);
-
-        let mut list: Vec<(usize, usize, f32)> = Vec::with_capacity(512);
-        let mut total = 0.0f32;
+                let r0 = camera.distance.max(0.1);
+        let mut list: Vec<(usize, usize, f32, u32)> = Vec::with_capacity(512);
+        let mut total0 = 0.0f32;
         for (ci, tiles) in self.tiles.iter().enumerate() {
             if !visible.get(ci).copied().unwrap_or(true) { continue; }
             for (ti, t) in tiles.iter().enumerate() {
                 if !aabb_visible(&planes, t.min, t.max) { continue; }
-                let want = t.count as f32 * density;
-                total += want;
-                list.push((ci, ti, want));
+                let c = (t.min + t.max) * 0.5;
+                let dist = (c - camera.eye).length().max(r0 * 0.5);
+                let q = (r0 / dist).clamp(0.0, 1.0);
+                let d0 = q * q;
+                total0 += t.count as f32 * d0;
+                list.push((ci, ti, d0, t.count));
             }
         }
-        let scale = if total > self.budget { self.budget / total } else { 1.0 };
+        // Пол 4 000 000 точек; сверху — адаптивный бюджет производительности
+        let m = if total0 < 4_000_000.0 { 4_000_000.0 / total0.max(1.0) }
+                else if total0 > self.budget { self.budget / total0 }
+                else { 1.0 };
 
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: Some("enc") });
         let mut shown: u64 = 0;
@@ -328,10 +325,10 @@ impl RenderState {
             });
             rp.set_pipeline(&self.point_pipeline);
             rp.set_bind_group(0, &self.uniform_bind_group, &[]);
-            for (ci, ti, want) in &list {
-                let t = &self.tiles[*ci][*ti];
-                let n = ((*want * scale) as u32).min(t.count).max(1);
-                rp.set_vertex_buffer(0, t.buffer.slice(..));
+            for (ci, ti, d0, count) in &list {
+                let d = (d0 * m).min(1.0);
+                let n = ((*count as f32 * d) as u32).min(*count).max(1);
+                rp.set_vertex_buffer(0, self.tiles[*ci][*ti].buffer.slice(..));
                 rp.draw(0..n, 0..1);
                 shown += n as u64;
             }
