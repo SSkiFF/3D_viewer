@@ -119,7 +119,6 @@ impl ApplicationHandler for State {
                                             if let Some(i) = interact::pick(c, o, d) {
                                                 self.camera.set_pivot(Vec3::from(c.points[i].position));
                                                 self.app.status_message = "Ось вращения установлена на точке".to_string();
-                                                self.last_pivot = None;
                                             }
                                         }
                                         self.last_left = None;
