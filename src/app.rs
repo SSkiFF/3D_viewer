@@ -168,8 +168,16 @@ impl App {
         let n = c.points.len();
         let res: Result<(), String> = if ext == "las" || ext == "laz" {
             (|| -> Result<(), String> {
-                let mut header = las::Header::default();
-                if let Ok(f) = las::point::Format::new(3) { header.set_point_format(f); }
+                let mut builder = las::Builder::from(las::Header::default());
+                builder.version = las::Version::new(1, 2);
+                builder.point_format = las::point::Format::new(3).map_err(|e| e.to_string())?;
+                builder.transforms.x.offset = c.origin[0];
+                builder.transforms.y.offset = c.origin[1];
+                builder.transforms.z.offset = c.origin[2];
+                builder.transforms.x.scale = 0.001;
+                builder.transforms.y.scale = 0.001;
+                builder.transforms.z.scale = 0.001;
+                let header = builder.into_header().map_err(|e| e.to_string())?;
                 let mut w = las::Writer::from_path(&path, header).map_err(|e| e.to_string())?;
                 for p in &c.points {
                     let pt = las::Point {

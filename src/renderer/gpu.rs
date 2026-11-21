@@ -244,7 +244,7 @@ impl RenderState {
         self.pivot_line = self.lines_buf(&v);
     }
 
-    pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool, win_w: u32, win_h: u32) -> Result<(), wgpu::SurfaceError> {
+        pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool, win_w: u32, _win_h: u32) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
         let uniforms = Uniforms {
