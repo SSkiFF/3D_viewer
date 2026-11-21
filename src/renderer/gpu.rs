@@ -295,22 +295,30 @@ impl RenderState {
 
         // Единая плотность для ВСЕХ тайлов по степени приближения → без квадратов и дыр
         let planes = frustum(&vp);
-                let r0 = camera.distance.max(0.1);
+        let sh = self.config.height as f32;
+        let tan_half = (camera.fovy * 0.5).tan().max(0.01);
         let mut list: Vec<(usize, usize, f32, u32)> = Vec::with_capacity(512);
         let mut total0 = 0.0f32;
         for (ci, tiles) in self.tiles.iter().enumerate() {
             if !visible.get(ci).copied().unwrap_or(true) { continue; }
             for (ti, t) in tiles.iter().enumerate() {
                 if !aabb_visible(&planes, t.min, t.max) { continue; }
-                let c = (t.min + t.max) * 0.5;
-                let dist = (c - camera.eye).length().max(r0 * 0.5);
-                let q = (r0 / dist).clamp(0.0, 1.0);
-                let d0 = q * q;
+                // Ближайшая точка тайла к камере (корректно для крупных тайлов под камерой)
+                let near = Vec3::new(
+                    t.min.x.max(camera.eye.x).min(t.max.x),
+                    t.min.y.max(camera.eye.y).min(t.max.y),
+                    t.min.z.max(camera.eye.z).min(t.max.z),
+                );
+                let dist = (near - camera.eye).length().max(0.5);
+                let extent = (t.max - t.min).length().max(0.1);
+                let px = extent * sh / (2.0 * dist * tan_half);
+                let want = px * px * 0.5;
+                let d0 = (want / t.count as f32).min(1.0);
                 total0 += t.count as f32 * d0;
                 list.push((ci, ti, d0, t.count));
             }
         }
-        // Пол 4 000 000 точек; сверху — адаптивный бюджет производительности
+        // Пол 4 000 000 точек на экране; сверху — адаптивный бюджет
         let m = if total0 < 4_000_000.0 { 4_000_000.0 / total0.max(1.0) }
                 else if total0 > self.budget { self.budget / total0 }
                 else { 1.0 };

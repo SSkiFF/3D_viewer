@@ -13,6 +13,31 @@ use crate::tools::{wall_finder, exporter, classify};
 pub enum ViewCmd { Fit, Top, Front, Iso }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tool { Navigate, Measure, Select }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ColorMode { Rgb, Bright, Height, Intensity, Mono }
+
+const MONO_PALETTE: [[f32; 3]; 6] = [
+    [0.90, 0.90, 0.95], [0.30, 0.75, 1.00], [1.00, 0.65, 0.20],
+    [0.55, 0.95, 0.45], [0.95, 0.45, 0.75], [1.00, 0.90, 0.30],
+];
+
+fn ramp(t: f32) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.25 { let k = t / 0.25; [0.0, k, 1.0] }
+    else if t < 0.5 { let k = (t - 0.25) / 0.25; [0.0, 1.0, 1.0 - k] }
+    else if t < 0.75 { let k = (t - 0.5) / 0.25; [k, 1.0, 0.0] }
+    else { let k = (t - 0.75) / 0.25; [1.0, 1.0 - k, 0.0] }
+}
+
+fn brighten(c: [f32; 3]) -> [f32; 3] {
+    let l = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
+    let mut o = [0.0f32; 3];
+    for i in 0..3 {
+        let s = l + (c[i] - l) * 1.7;
+        o[i] = (s * 1.45).clamp(0.0, 1.0);
+    }
+    o
+}
 
 pub struct App {
     pub clouds: Vec<PointCloud>,
@@ -36,6 +61,9 @@ pub struct App {
     pub rect: Option<((f32, f32), (f32, f32))>,
     pub show_state: bool,
     pub show_legend: bool,
+    pub show_color_menu: bool,
+    pub color_mode: ColorMode,
+    pub mono_colors: Vec<[f32; 3]>,
     pub shown_points: u64,
     pub cpu_usage: f32,
     pub mem_used: u64,
@@ -75,7 +103,8 @@ impl App {
             status_message: "Готов.".to_string(), is_loading: false, is_processing: false,
             view_cmd: None, tool: Tool::Navigate, picks: Vec::new(), measurements: Vec::new(),
             selection: Vec::new(), selection_dirty: false, measure_dirty: false, cloud_dirty: false,
-            rect: None, show_state: false, show_legend: true, shown_points: 0,
+            rect: None, show_state: false, show_legend: true, show_color_menu: false,
+            color_mode: ColorMode::Rgb, mono_colors: Vec::new(), shown_points: 0,
             cpu_usage: 0.0, mem_used: 0, mem_total: 0, cursor_world: None,
             is_classifying: false, classified: false, classes: Vec::new(),
             class_counts: [0; 8], class_visible: [true; 8],
@@ -105,6 +134,7 @@ impl App {
 
     pub fn add_cloud(&mut self, cloud: PointCloud) -> (Vec3, f32) {
         let c = cloud.center(); let s = cloud.size().length().max(1.0);
+        self.mono_colors.push(MONO_PALETTE[self.clouds.len() % MONO_PALETTE.len()]);
         self.full.push(cloud.clone());
         self.clouds.push(cloud);
         self.visible.push(true);
@@ -119,17 +149,30 @@ impl App {
         Some((c.center(), c.size().length().max(1.0)))
     }
 
+    fn point_color(&self, idx: usize, i: usize, p: &Point, classified: bool, cl: usize, zmin: f32, zspan: f32) -> [f32; 3] {
+        if classified && cl < 8 && self.class_visible[cl] { return classify::CLASS_COLORS[cl]; }
+        match self.color_mode {
+            ColorMode::Rgb => p.color,
+            ColorMode::Bright => brighten(p.color),
+            ColorMode::Height => ramp((p.position[2] - zmin) / zspan),
+            ColorMode::Intensity => ramp(p.intensity.clamp(0.0, 1.0)),
+            ColorMode::Mono => self.mono_colors.get(idx).copied().unwrap_or([0.8, 0.8, 0.8]),
+        }
+    }
+
     fn rebuild_display(&mut self) {
         let idx = self.active;
         if idx >= self.full.len() { return; }
         let classified = self.classified;
         let vis = self.class_visible;
         let src = &self.full[idx];
+        let zmin = src.bounds_min.z;
+        let zspan = (src.bounds_max.z - zmin).max(0.001);
         let mut pts: Vec<Point> = Vec::with_capacity(src.points.len());
         for (i, p) in src.points.iter().enumerate() {
             let cl = if classified { self.classes.get(i).copied().unwrap_or(3) as usize } else { 0usize };
             if classified && cl < 8 && !vis[cl] { continue; }
-            let color = if classified && cl < 8 { classify::CLASS_COLORS[cl] } else { p.color };
+            let color = self.point_color(idx, i, p, classified, cl, zmin, zspan);
             pts.push(Point { position: p.position, color, intensity: p.intensity });
         }
         let d = &mut self.clouds[idx];
@@ -145,10 +188,10 @@ impl App {
         self.clouds.remove(i);
         self.full.remove(i);
         self.visible.remove(i);
+        self.mono_colors.remove(i);
         self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
-        if self.clouds.is_empty() {
-            self.active = 0;
-        } else {
+        if self.clouds.is_empty() { self.active = 0; }
+        else {
             if self.active >= self.clouds.len() { self.active = self.clouds.len() - 1; }
             self.rebuild_display();
         }
@@ -160,9 +203,7 @@ impl App {
         let Some(c) = self.clouds.get(self.active) else { self.status_message = "Нет облака для экспорта".to_string(); return; };
         let Some(path) = rfd::FileDialog::new()
             .set_file_name(format!("{}_view", c.name))
-            .add_filter("LAS", &["las"])
-            .add_filter("LAZ", &["laz"])
-            .add_filter("XYZ", &["xyz", "txt"])
+            .add_filter("LAS", &["las"]).add_filter("LAZ", &["laz"]).add_filter("XYZ", &["xyz", "txt"])
             .save_file() else { return; };
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("xyz").to_lowercase();
         let n = c.points.len();
@@ -226,9 +267,7 @@ impl App {
             self.picks.clear();
             self.measure_dirty = true;
             self.status_message = format!("Расстояние: {:.3} м", d);
-        } else {
-            self.status_message = "Выберите вторую точку...".to_string();
-        }
+        } else { self.status_message = "Выберите вторую точку...".to_string(); }
     }
 
     pub fn finish_select(&mut self, idx: Vec<usize>) {
@@ -378,6 +417,7 @@ impl App {
                 if ui.button("Спереди").clicked() { self.view_cmd = Some(ViewCmd::Front); }
                 if ui.button("Изо").clicked() { self.view_cmd = Some(ViewCmd::Iso); }
                 ui.separator();
+                if ui.button("🎨 Раскраска").clicked() { self.show_color_menu = !self.show_color_menu; }
                 if ui.button("📊 Состояние").clicked() { self.show_state = !self.show_state; }
                 if ui.button("🗂 Легенда").clicked() { self.show_legend = !self.show_legend; }
                 ui.separator();
@@ -404,15 +444,8 @@ impl App {
                         }
                     }
                     resp.context_menu(|ui| {
-                        if ui.button("🗑 Удалить").clicked() {
-                            self.remove_cloud(i);
-                            ui.close_menu();
-                        }
-                        if ui.button("💾 Экспорт текущего отображения").clicked() {
-                            self.active = i;
-                            self.export_active();
-                            ui.close_menu();
-                        }
+                        if ui.button("🗑 Удалить").clicked() { self.remove_cloud(i); ui.close_menu(); }
+                        if ui.button("💾 Экспорт текущего отображения").clicked() { self.active = i; self.export_active(); ui.close_menu(); }
                     });
                 });
             }
@@ -444,17 +477,41 @@ impl App {
                 if self.classified {
                     ui.separator();
                     ui.label("Классы:");
-                    for k in 1..8 {
-                        ui.label(format!("{}: {}", classify::CLASS_NAMES[k], self.class_counts[k]));
-                    }
-                }
-                ui.separator();
-                ui.label("По облакам:");
-                for (i, c) in self.clouds.iter().enumerate() {
-                    let hid = if self.visible.get(i).copied().unwrap_or(true) { "" } else { " (скрыто)" };
-                    ui.label(format!("{}: {} pts{}", c.name, c.points.len(), hid));
+                    for k in 1..8 { ui.label(format!("{}: {}", classify::CLASS_NAMES[k], self.class_counts[k])); }
                 }
             });
+        }
+
+        // МЕНЮ РАСКРАСКА (плавающее)
+        if self.show_color_menu {
+            let mut open = true;
+            egui::Window::new("Раскраска")
+                .open(&mut open)
+                .movable(true)
+                .collapsible(true)
+                .default_pos(egui::pos2(320.0, 460.0))
+                .default_size(egui::vec2(250.0, 220.0))
+                .show(ctx, |ui| {
+                    let mut changed = false;
+                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Rgb, "В цвете (RGB)").changed();
+                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Bright, "Яркий цвет").changed();
+                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Height, "По высоте (Z)").changed();
+                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Intensity, "По интенсивности").changed();
+                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Mono, "Монохром (своё облако)").changed();
+                    if self.color_mode == ColorMode::Mono {
+                        ui.separator();
+                        for i in 0..self.clouds.len() {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(self.clouds[i].name.clone()).weak());
+                                if let Some(c) = self.mono_colors.get_mut(i) {
+                                    if ui.color_edit_button_rgb(c).changed() { changed = true; }
+                                }
+                            });
+                        }
+                    }
+                    if changed { self.rebuild_display(); }
+                });
+            self.show_color_menu = open;
         }
 
         if self.show_legend {
@@ -464,7 +521,7 @@ impl App {
                 .movable(true)
                 .collapsible(true)
                 .default_pos(egui::pos2(300.0, 96.0))
-                .default_size(egui::vec2(260.0, 320.0))
+                .default_size(egui::vec2(260.0, 300.0))
                 .show(ctx, |ui| {
                     if self.classified {
                         ui.label(egui::RichText::new("Классы (чекбокс = видимость)").strong());
@@ -472,20 +529,20 @@ impl App {
                         for k in 1..8 {
                             ui.horizontal(|ui| {
                                 Self::swatch(ui, Self::class_color(k));
-                                if ui.checkbox(&mut self.class_visible[k], format!("{} ({})", classify::CLASS_NAMES[k], self.class_counts[k])).changed() {
-                                    changed = true;
-                                }
+                                if ui.checkbox(&mut self.class_visible[k], format!("{} ({})", classify::CLASS_NAMES[k], self.class_counts[k])).changed() { changed = true; }
                             });
                         }
                         if changed { self.rebuild_display(); }
                         ui.separator();
                     } else {
-                        ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(200, 200, 200)); ui.label("Облако (RGB)"); });
+                        let mname = match self.color_mode {
+                            ColorMode::Rgb => "Облако (RGB)", ColorMode::Bright => "Облако (яркий)",
+                            ColorMode::Height => "Высота (Z)", ColorMode::Intensity => "Интенсивность",
+                            ColorMode::Mono => "Монохром",
+                        };
+                        ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(200, 200, 200)); ui.label(mname); });
                     }
-                    ui.horizontal(|ui| {
-                        Self::swatch(ui, egui::Color32::from_rgb(255, 204, 0));
-                        ui.checkbox(&mut self.walls_visible, "Стены");
-                    });
+                    ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(255, 204, 0)); ui.checkbox(&mut self.walls_visible, "Стены"); });
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(0, 255, 255)); ui.label("Выделение"); });
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(255, 0, 255)); ui.label("Измерения"); });
                     ui.separator();
@@ -497,7 +554,7 @@ impl App {
             self.show_legend = open;
         }
 
-                {
+        {
             let text = match self.cursor_world {
                 Some([x, y, z]) => format!("X: {:.3}   Y: {:.3}   Z: {:.3}", x, y, z),
                 None => "Курсор вне облака".to_string(),
@@ -520,7 +577,6 @@ impl App {
                 ui.label("Колесо — зум / полёт сквозь облако");
                 ui.label("2×ЛКМ — центр вращения на точке");
                 ui.label("W/S/A/D — полёт, Q/E — вниз/вверх, Shift — быстрее");
-                ui.label("2×СКМ — вписать, 2×ЛКМ — лететь к точке");
                 ui.label("ПКМ по облаку в дереве — удалить / экспорт");
             });
         });
