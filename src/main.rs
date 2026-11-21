@@ -39,7 +39,6 @@ struct State {
     last_cursor_pick: Instant,
     keys: HashSet<KeyCode>,
     last_frame: Instant,
-    last_pivot: Option<(Vec3, f32)>,
     budget: f32,
 }
 
@@ -263,16 +262,6 @@ impl ApplicationHandler for State {
                     if rs.pending() > 0 { self.window.request_redraw(); }
                 }
 
-                let pr = (self.camera.distance * 0.012).clamp(0.01, 1.5);
-                let need_pivot = match self.last_pivot {
-                    Some((c, r)) => (c - self.camera.target).length() > r * 0.1 || (r - pr).abs() > r * 0.1,
-                    None => true,
-                };
-                if need_pivot {
-                    if let Some(rs) = &mut self.render_state { rs.update_pivot(self.camera.target, pr); }
-                    self.last_pivot = Some((self.camera.target, pr));
-                }
-
                 self.app.view_yaw = self.camera.yaw;
                 self.app.view_pitch = self.camera.pitch;
 
@@ -317,7 +306,7 @@ fn main() -> anyhow::Result<()> {
         egui_state: Some(egui_state), egui_context,
         last_middle: None, last_left: None, last_cursor: (0.0, 0.0),
         sys: sysinfo::System::new(), last_stats: Instant::now(), last_cursor_pick: Instant::now(),
-        keys: HashSet::new(), last_frame: Instant::now(), last_pivot: None, budget: 2_500_000.0,
+        keys: HashSet::new(), last_frame: Instant::now(), budget: 2_500_000.0,
     };
     event_loop.run_app(&mut state)?;
     Ok(())

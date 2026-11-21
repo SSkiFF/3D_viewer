@@ -14,6 +14,7 @@ pub struct Camera {
     pub fovy: f32,
     pub znear: f32,
     pub zfar: f32,
+    pub fly_step: f32,
     mode: DragMode,
     last: (f64, f64),
 }
@@ -23,7 +24,7 @@ impl Camera {
         let mut c = Self {
             eye: Vec3::new(0.0, 0.0, 10.0), target: Vec3::ZERO, distance: 10.0,
             yaw: 0.7, pitch: 0.5, aspect: 1.0, fovy: 45f32.to_radians(),
-            znear: 0.01, zfar: 1e7, mode: DragMode::None, last: (0.0, 0.0),
+            znear: 0.01, zfar: 1e7, fly_step: 1.0, mode: DragMode::None, last: (0.0, 0.0),
         };
         c.update_eye();
         c
@@ -53,7 +54,7 @@ impl Camera {
     pub fn strafe(&mut self, amount: f32) { let r = self.right(); self.target += r * amount; self.eye += r * amount; }
     pub fn lift(&mut self, amount: f32) { self.target.z += amount; self.eye.z += amount; }
 
-    /// Переносит точку вращения на выбранную точку, сохраняя положение камеры
+    /// Двойной клик: центр вращения = точка, камера сохраняет положение
     pub fn set_pivot(&mut self, point: Vec3) {
         let v = self.eye - point;
         let d = v.length().max(0.05);
@@ -99,33 +100,39 @@ impl Camera {
         }
     }
 
+    /// Колесо: зум; упёрся в минимум — летишь СКВОЗЬ облако вперёд/назад
     pub fn handle_scroll(&mut self, delta: MouseScrollDelta) {
         let y = match delta {
             MouseScrollDelta::LineDelta(_, y) => y as f64,
             MouseScrollDelta::PixelDelta(p) => p.y / 120.0,
         };
         let factor = (-y * 0.15).exp() as f32;
-        let newdist = self.distance * factor;
-        if newdist < 0.05 { self.dolly(self.distance * 0.25); }
-        else { self.distance = newdist.clamp(0.05, 1e6); self.update_eye(); }
+        let min_d = 0.05;
+        if factor < 1.0 {
+            if self.distance > min_d * 2.0 {
+                self.distance = (self.distance * factor).max(min_d);
+                self.update_eye();
+            } else {
+                self.dolly(self.fly_step);
+            }
+        } else if self.distance <= min_d * 2.0 {
+            self.dolly(-self.fly_step);
+        } else {
+            self.distance = (self.distance * factor).min(1e6);
+            self.update_eye();
+        }
     }
 
     pub fn fit(&mut self, center: Vec3, size: f32) {
         self.target = center;
         self.distance = (size * 1.2).max(0.1);
+        self.fly_step = (size * 0.02).max(0.05);
         self.update_eye();
     }
 
     pub fn set_orientation(&mut self, yaw_deg: f32, pitch_deg: f32) {
         self.yaw = yaw_deg.to_radians();
         self.pitch = pitch_deg.to_radians();
-        self.update_eye();
-    }
-
-    pub fn fly_to(&mut self, point: Vec3) {
-        let d = (point - self.eye).length();
-        self.target = point;
-        self.distance = (d * 0.35).max(0.05);
         self.update_eye();
     }
 }

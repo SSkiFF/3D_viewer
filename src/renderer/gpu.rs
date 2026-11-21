@@ -10,11 +10,10 @@ use std::sync::Arc;
 const GRID: usize = 24;
 const UPLOAD_CELLS_PER_FRAME: usize = 10;
 
-pub struct TilePlan {
-    cells: Vec<Vec<u32>>,
-}
+pub struct TilePlan { cells: Vec<Vec<u32>> }
 
-/// Разбивает облако на пространственные ячейки (один раз, параллельно).
+/// Разбивка на ячейки + ПЕРЕМЕШИВАНИЕ внутри ячейки,
+/// чтобы draw(0..n) давал равномерную выборку (без «лент» и квадратов).
 pub fn plan_tiles(points: &[Point], min: Vec3, max: Vec3) -> TilePlan {
     let nx = GRID;
     let ncell = nx * nx;
@@ -36,6 +35,8 @@ pub fn plan_tiles(points: &[Point], min: Vec3, max: Vec3) -> TilePlan {
     for part in parts {
         for (i, mut v) in part.into_iter().enumerate() { cells[i].append(&mut v); }
     }
+    let mut rng = fastrand::Rng::with_seed(0xC0FFEE);
+    for c in cells.iter_mut() { rng.shuffle(c); }
     TilePlan { cells }
 }
 
@@ -78,7 +79,6 @@ pub struct RenderState {
     selection_chunks: Vec<(Buffer, u32)>,
     wall_line: Option<(Buffer, u32)>,
     measure_line: Option<(Buffer, u32)>,
-    pivot_line: Option<(Buffer, u32)>,
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
 }
@@ -181,7 +181,7 @@ impl RenderState {
             uniform_buffer, uniform_bind_group,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
             budget: 2_500_000.0,
-            selection_chunks: Vec::new(), wall_line: None, measure_line: None, pivot_line: None,
+            selection_chunks: Vec::new(), wall_line: None, measure_line: None,
             last_shown: 0, egui_renderer,
         }
     }
@@ -204,11 +204,7 @@ impl RenderState {
     }
 
     pub fn replace_cloud(&mut self, i: usize, plan: TilePlan) {
-        if i < self.tiles.len() {
-            self.tiles[i].clear();
-            self.plans[i] = Some(plan);
-            self.cursors[i] = 0;
-        }
+        if i < self.tiles.len() { self.tiles[i].clear(); self.plans[i] = Some(plan); self.cursors[i] = 0; }
     }
 
     pub fn remove_cloud(&mut self, i: usize) {
@@ -216,12 +212,9 @@ impl RenderState {
     }
 
     pub fn pending(&self) -> usize {
-        self.plans.iter().enumerate().map(|(i, p)| {
-            p.as_ref().map(|pl| pl.cells.len().saturating_sub(self.cursors[i])).unwrap_or(0)
-        }).sum()
+        self.plans.iter().enumerate().map(|(i, p)| p.as_ref().map(|pl| pl.cells.len().saturating_sub(self.cursors[i])).unwrap_or(0)).sum()
     }
 
-    /// Порционная загрузка тайлов в GPU — без фризов
     pub fn tick_uploads(&mut self, clouds: &[PointCloud]) {
         let mut done = 0;
         for ci in 0..clouds.len().min(self.plans.len()) {
@@ -285,28 +278,6 @@ impl RenderState {
         self.measure_line = self.lines_buf(&v);
     }
 
-    pub fn update_pivot(&mut self, center: Vec3, radius: f32) {
-        let mut v: Vec<LineVertex> = Vec::with_capacity(120);
-        let seg = 24;
-        let col = [0.2, 0.9, 1.0];
-        for plane in 0..3 {
-            for k in 0..seg {
-                let a0 = (k as f32 / seg as f32) * std::f32::consts::TAU;
-                let a1 = ((k + 1) as f32 / seg as f32) * std::f32::consts::TAU;
-                let pt = |a: f32| -> Vec3 {
-                    let (c, s) = (a.cos() * radius, a.sin() * radius);
-                    match plane { 0 => center + Vec3::new(c, s, 0.0), 1 => center + Vec3::new(c, 0.0, s), _ => center + Vec3::new(0.0, c, s) }
-                };
-                v.push(LineVertex { start: pt(a0).to_array(), end: pt(a1).to_array(), color: col });
-            }
-        }
-        let ax = radius * 2.2;
-        v.push(LineVertex { start: center.to_array(), end: (center + Vec3::X * ax).to_array(), color: [1.0, 0.25, 0.25] });
-        v.push(LineVertex { start: center.to_array(), end: (center + Vec3::Y * ax).to_array(), color: [0.25, 1.0, 0.25] });
-        v.push(LineVertex { start: center.to_array(), end: (center + Vec3::Z * ax).to_array(), color: [0.3, 0.5, 1.0] });
-        self.pivot_line = self.lines_buf(&v);
-    }
-
     pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool, win_w: u32, _win_h: u32) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
@@ -322,21 +293,25 @@ impl RenderState {
         let eff_ppp = ppp * (self.config.width as f32 / win_w.max(1) as f32);
         let sd = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point: eff_ppp };
 
-        // Отбор видимых тайлов + непрерывный LOD по экранному размеру
+        // Единая плотность для ВСЕХ тайлов по степени приближения → без квадратов и дыр
         let planes = frustum(&vp);
-        let sh = self.config.height as f32;
-        let tan_half = (camera.fovy * 0.5).tan().max(0.01);
+        let mut gmin = Vec3::splat(f32::MAX);
+        let mut gmax = Vec3::splat(f32::MIN);
+        for (ci, tiles) in self.tiles.iter().enumerate() {
+            if !visible.get(ci).copied().unwrap_or(true) { continue; }
+            for t in tiles { gmin = gmin.min(t.min); gmax = gmax.max(t.max); }
+        }
+        let diag = (gmax - gmin).length().max(1.0);
+        let ratio = (camera.distance / diag).max(1e-5);
+        let density = (0.06 / ratio).clamp(0.02, 1.0);
+
         let mut list: Vec<(usize, usize, f32)> = Vec::with_capacity(512);
         let mut total = 0.0f32;
         for (ci, tiles) in self.tiles.iter().enumerate() {
             if !visible.get(ci).copied().unwrap_or(true) { continue; }
             for (ti, t) in tiles.iter().enumerate() {
                 if !aabb_visible(&planes, t.min, t.max) { continue; }
-                let c = (t.min + t.max) * 0.5;
-                let dist = (c - camera.eye).length().max(0.1);
-                let extent = (t.max - t.min).length().max(0.1);
-                let px = extent * sh / (2.0 * dist * tan_half);
-                let want = (px * px * 0.35).min(t.count as f32).max(1.0);
+                let want = t.count as f32 * density;
                 total += want;
                 list.push((ci, ti, want));
             }
@@ -364,7 +339,6 @@ impl RenderState {
             rp.set_pipeline(&self.line_pipeline);
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
             if let Some((b, c)) = &self.measure_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
-            if let Some((b, c)) = &self.pivot_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
         }
         self.last_shown = shown;
         if !paint_jobs.is_empty() {

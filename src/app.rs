@@ -488,11 +488,6 @@ impl App {
                     });
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(0, 255, 255)); ui.label("Выделение"); });
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(255, 0, 255)); ui.label("Измерения"); });
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                        ui.painter().circle_stroke(r.center(), 5.0, egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(51, 230, 255)));
-                        ui.label("Пивот: сфера + оси X/Y/Z");
-                    });
                     ui.separator();
                     if let Some(c) = self.clouds.get(self.active) {
                         ui.label(format!("Активное: {}", c.name));
@@ -522,7 +517,8 @@ impl App {
             egui::Frame::popup(&ctx.style()).show(ui, |ui| {
                 ui.label("ЛКМ — вращение / инструмент");
                 ui.label("ПКМ/СКМ — панорама");
-                ui.label("Колесо — зум, на минимуме — вперёд");
+                ui.label("Колесо — зум / полёт сквозь облако");
+                ui.label("2×ЛКМ — центр вращения на точке");
                 ui.label("W/S/A/D — полёт, Q/E — вниз/вверх, Shift — быстрее");
                 ui.label("2×СКМ — вписать, 2×ЛКМ — лететь к точке");
                 ui.label("ПКМ по облаку в дереве — удалить / экспорт");
