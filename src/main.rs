@@ -167,7 +167,8 @@ impl ApplicationHandler for State {
                     self.last_stats = Instant::now();
                     self.sys.refresh_cpu_usage();
                     self.sys.refresh_memory();
-                    self.app.cpu_usage = self.sys.global_cpu_usage();
+                    let cpus = self.sys.cpus();
+                    self.app.cpu_usage = if cpus.is_empty() { 0.0 } else { cpus.iter().map(|c| c.cpu_usage()).sum::<f32>() / cpus.len() as f32 };
                     self.app.mem_used = self.sys.used_memory();
                     self.app.mem_total = self.sys.total_memory();
                 }

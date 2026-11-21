@@ -373,7 +373,7 @@ impl App {
 
         if let Some(((x0, y0), (x1, y1))) = self.rect {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("rect")));
-            painter.rect_stroke(egui::Rect::from_two_pos(egui::pos2(x0, y0), egui::pos2(x1, y1)), 0.0, egui::Stroke::new(1.5, egui::Color32::from_rgb(0, 255, 255)));
+            painter.rect_stroke(egui::Rect::from_two_pos(egui::pos2(x0, y0), egui::pos2(x1, y1)), 0.0, egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(0, 255, 255)));
         }
     }
 }
