@@ -23,6 +23,7 @@ pub struct RenderState {
     selection_chunks: Vec<(Buffer, u32)>,
     wall_line: Option<(Buffer, u32)>,
     measure_line: Option<(Buffer, u32)>,
+    pivot_line: Option<(Buffer, u32)>,
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
 }
@@ -38,7 +39,7 @@ impl RenderState {
         }).await.expect("adapter");
         let (device, queue) = adapter.request_device(&DeviceDescriptor {
             label: None, required_features: Features::empty(),
-                        required_limits: adapter.limits(),
+            required_limits: adapter.limits(),
             memory_hints: MemoryHints::MemoryUsage,
         }, None).await.expect("device");
         device.on_uncaptured_error(Box::new(|e| {
@@ -49,11 +50,13 @@ impl RenderState {
         }));
         let caps = surface.get_capabilities(&adapter);
         let fmt = caps.formats.iter().find(|f| f.is_srgb()).copied().unwrap_or(caps.formats[0]);
+        let present = if caps.present_modes.contains(&PresentMode::Fifo) { PresentMode::Fifo } else { caps.present_modes[0] };
+        let max_dim = device.limits().max_texture_dimension_2d;
         let config = SurfaceConfiguration {
             usage: TextureUsages::RENDER_ATTACHMENT, format: fmt,
-            width: window.inner_size().width.max(1).min(device.limits().max_texture_dimension_2d),
-            height: window.inner_size().height.max(1).min(device.limits().max_texture_dimension_2d),
-            present_mode: caps.present_modes[0], desired_maximum_frame_latency: 2,
+            width: window.inner_size().width.max(1).min(max_dim),
+            height: window.inner_size().height.max(1).min(max_dim),
+            present_mode: present, desired_maximum_frame_latency: 2,
             alpha_mode: caps.alpha_modes[0], view_formats: vec![],
         };
         surface.configure(&device, &config);
@@ -122,7 +125,7 @@ impl RenderState {
             surface, device, queue, config, point_pipeline, line_pipeline,
             uniform_buffer, uniform_bind_group,
             cloud_chunks: Vec::new(), cloud_levels: Vec::new(),
-            selection_chunks: Vec::new(), wall_line: None, measure_line: None,
+            selection_chunks: Vec::new(), wall_line: None, measure_line: None, pivot_line: None,
             last_shown: 0, egui_renderer,
         }
     }
@@ -146,7 +149,7 @@ impl RenderState {
     fn build_chunks(&self, cloud: &PointCloud, lod: usize) -> Vec<(Buffer, u32)> {
         let s = STRIDES[lod.min(2)];
         let mut chunks = Vec::new();
-        let mut tmp: Vec<Point> = Vec::with_capacity(CHUNK_POINTS.min(cloud.points.len()));
+        let mut tmp: Vec<Point> = Vec::with_capacity(CHUNK_POINTS.min(cloud.points.len()).max(1));
         for p in cloud.points.iter().step_by(s) {
             tmp.push(*p);
             if tmp.len() >= CHUNK_POINTS { chunks.push(self.make_buf(&tmp)); tmp.clear(); }
@@ -172,6 +175,15 @@ impl RenderState {
         self.cloud_levels.push(0);
     }
 
+    pub fn remove_cloud(&mut self, i: usize) {
+        if i < self.cloud_chunks.len() { self.cloud_chunks.remove(i); self.cloud_levels.remove(i); }
+    }
+
+    pub fn clear_clouds(&mut self) {
+        self.cloud_chunks.clear();
+        self.cloud_levels.clear();
+    }
+
     pub fn ensure_lod(&mut self, clouds: &[PointCloud], lod: usize) {
         for i in 0..clouds.len().min(self.cloud_chunks.len()) {
             if self.cloud_levels[i] != lod {
@@ -192,18 +204,43 @@ impl RenderState {
         self.selection_chunks = self.build_chunks_slice(pts);
     }
 
+    fn lines_buf(&self, v: &[LineVertex]) -> Option<(Buffer, u32)> {
+        if v.is_empty() { return None; }
+        let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("lines"), contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::VERTEX });
+        Some((b, v.len() as u32))
+    }
+
     pub fn update_walls(&mut self, walls: &[WallPolyline]) {
-        if walls.is_empty() { self.wall_line = None; return; }
         let v: Vec<LineVertex> = walls.iter().map(|w| LineVertex { start: w.start.to_array(), end: w.end.to_array(), color: [1.0, 0.8, 0.0] }).collect();
-        let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("walls"), contents: bytemuck::cast_slice(&v), usage: wgpu::BufferUsages::VERTEX });
-        self.wall_line = Some((b, v.len() as u32));
+        self.wall_line = self.lines_buf(&v);
     }
 
     pub fn update_measures(&mut self, segs: &[(Vec3, Vec3)]) {
-        if segs.is_empty() { self.measure_line = None; return; }
         let v: Vec<LineVertex> = segs.iter().map(|(a, b)| LineVertex { start: a.to_array(), end: b.to_array(), color: [1.0, 0.0, 1.0] }).collect();
-        let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("measure"), contents: bytemuck::cast_slice(&v), usage: wgpu::BufferUsages::VERTEX });
-        self.measure_line = Some((b, v.len() as u32));
+        self.measure_line = self.lines_buf(&v);
+    }
+
+    /// Сфера-пивот (точка вращения): три взаимно-перпендикулярных кольца
+    pub fn update_pivot(&mut self, center: Vec3, radius: f32) {
+        let mut v: Vec<LineVertex> = Vec::with_capacity(96);
+        let seg = 32;
+        let col = [0.2, 0.9, 1.0];
+        for plane in 0..3 {
+            for k in 0..seg {
+                let a0 = (k as f32 / seg as f32) * std::f32::consts::TAU;
+                let a1 = ((k + 1) as f32 / seg as f32) * std::f32::consts::TAU;
+                let pt = |a: f32| -> Vec3 {
+                    let (c, s) = (a.cos() * radius, a.sin() * radius);
+                    match plane {
+                        0 => center + Vec3::new(c, s, 0.0),
+                        1 => center + Vec3::new(c, 0.0, s),
+                        _ => center + Vec3::new(0.0, c, s),
+                    }
+                };
+                v.push(LineVertex { start: pt(a0).to_array(), end: pt(a1).to_array(), color: col });
+            }
+        }
+        self.pivot_line = self.lines_buf(&v);
     }
 
     pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool) -> Result<(), wgpu::SurfaceError> {
@@ -237,6 +274,7 @@ impl RenderState {
             rp.set_pipeline(&self.line_pipeline);
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
             if let Some((b, c)) = &self.measure_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+            if let Some((b, c)) = &self.pivot_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
         }
         self.last_shown = shown;
         if !paint_jobs.is_empty() {

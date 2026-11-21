@@ -54,6 +54,26 @@ impl Camera {
 
     pub fn is_dragging(&self) -> bool { self.mode != DragMode::None }
 
+    pub fn forward(&self) -> Vec3 { (self.target - self.eye).normalize_or_zero() }
+    pub fn right(&self) -> Vec3 { self.forward().cross(Vec3::Z).normalize_or_zero() }
+    pub fn up(&self) -> Vec3 { self.right().cross(self.forward()).normalize_or_zero() }
+
+    /// Движение камеры и пивота вместе (полёт), расстояние не меняется
+    pub fn dolly(&mut self, amount: f32) {
+        let f = self.forward();
+        self.target += f * amount;
+        self.eye += f * amount;
+    }
+    pub fn strafe(&mut self, amount: f32) {
+        let r = self.right();
+        self.target += r * amount;
+        self.eye += r * amount;
+    }
+    pub fn lift(&mut self, amount: f32) {
+        self.target.z += amount;
+        self.eye.z += amount;
+    }
+
     pub fn handle_button(&mut self, button: MouseButton, state: ElementState, pos: (f64, f64)) {
         match state {
             ElementState::Pressed => {
@@ -80,26 +100,31 @@ impl Camera {
                 self.update_eye();
             }
             DragMode::Pan => {
-                let forward = (self.target - self.eye).normalize_or_zero();
-                let right = forward.cross(Vec3::Z).normalize_or_zero();
-                let up = right.cross(forward).normalize_or_zero();
+                let r = self.right();
+                let u = self.up();
                 let s = self.distance * 0.0016;
-                self.target -= right * (dx as f32) * s;
-                self.target += up * (dy as f32) * s;
+                self.target -= r * (dx as f32) * s;
+                self.target += u * (dy as f32) * s;
                 self.update_eye();
             }
             DragMode::None => {}
         }
     }
 
+    /// Колесо: зум, а на минимуме — dolly вперёд (не упираемся)
     pub fn handle_scroll(&mut self, delta: MouseScrollDelta) {
         let y = match delta {
             MouseScrollDelta::LineDelta(_, y) => y as f64,
             MouseScrollDelta::PixelDelta(p) => p.y / 120.0,
         };
         let factor = (-y * 0.15).exp() as f32;
-        self.distance = (self.distance * factor).clamp(0.02, 1e6);
-        self.update_eye();
+        let newdist = self.distance * factor;
+        if newdist < 0.05 {
+            self.dolly(self.distance * 0.25);
+        } else {
+            self.distance = newdist.clamp(0.05, 1e6);
+            self.update_eye();
+        }
     }
 
     pub fn fit(&mut self, center: Vec3, size: f32) {
@@ -114,11 +139,11 @@ impl Camera {
         self.update_eye();
     }
 
-    /// Полёт: центр = точка впереди, камера продвигается к ней (можно лететь дальше)
+    /// Полёт к точке: пивот = точка, камера продвигается к ней
     pub fn fly_to(&mut self, point: Vec3) {
         let d = (point - self.eye).length();
         self.target = point;
-        self.distance = (d * 0.4).max(0.1);
+        self.distance = (d * 0.35).max(0.05);
         self.update_eye();
     }
 }
