@@ -18,9 +18,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use glam::{Vec3, Vec4};
-use rayon::prelude::*;
-use crate::data::point_cloud::Point;
-use crate::renderer::gpu::RenderState;
+use crate::renderer::gpu::{RenderState, plan_tiles};
 use crate::renderer::camera::Camera;
 use crate::app::{ViewCmd, Tool};
 use crate::tools::interact;
@@ -41,10 +39,8 @@ struct State {
     last_cursor_pick: Instant,
     keys: HashSet<KeyCode>,
     last_frame: Instant,
-    view_active: bool,
-    view_center: Vec3,
-    view_radius: f32,
     last_pivot: Option<(Vec3, f32)>,
+    budget: f32,
 }
 
 impl ApplicationHandler for State {
@@ -88,8 +84,7 @@ impl ApplicationHandler for State {
                     self.last_cursor_pick = Instant::now();
                     if let Some(c) = self.app.clouds.get(self.app.active) {
                         let vp = self.camera.build_view_projection_matrix();
-                        let len = c.points.len();
-                        let step = (len / 120_000).max(1);
+                        let step = (c.points.len() / 120_000).max(1);
                         let mut best: Option<(f32, [f32; 3])> = None;
                         for p in c.points.iter().step_by(step) {
                             let clip = vp * Vec4::new(p.position[0], p.position[1], p.position[2], 1.0);
@@ -99,18 +94,12 @@ impl ApplicationHandler for State {
                             let dx = sx - position.x as f32;
                             let dy = sy - position.y as f32;
                             let d2 = dx * dx + dy * dy;
-                            if d2 < 576.0 && best.map(|(b, _)| d2 < b).unwrap_or(true) {
-                                best = Some((d2, p.position));
-                            }
+                            if d2 < 576.0 && best.map(|(b, _)| d2 < b).unwrap_or(true) { best = Some((d2, p.position)); }
                         }
                         self.app.cursor_world = best.map(|(_, p)| [
-                            p[0] as f64 + c.origin[0],
-                            p[1] as f64 + c.origin[1],
-                            p[2] as f64 + c.origin[2],
+                            p[0] as f64 + c.origin[0], p[1] as f64 + c.origin[1], p[2] as f64 + c.origin[2],
                         ]);
-                    } else {
-                        self.app.cursor_world = None;
-                    }
+                    } else { self.app.cursor_world = None; }
                 }
             }
 
@@ -122,43 +111,30 @@ impl ApplicationHandler for State {
                             Tool::Navigate => {
                                 if button == MouseButton::Left {
                                     let ctrl = self.keys.contains(&KeyCode::ControlLeft) || self.keys.contains(&KeyCode::ControlRight);
-                                    if ctrl {
-                                        // Ctrl+ЛКМ — поставить пивот (точку вращения) на точку под курсором
+                                    let now = Instant::now();
+                                    let dbl = self.last_left.map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
+                                    if ctrl || dbl {
+                                        // Двойной клик ЛКМ (или Ctrl+ЛКМ) — поставить ось вращения
                                         if let Some(c) = self.app.clouds.get(self.app.active) {
                                             let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
                                             if let Some(i) = interact::pick(c, o, d) {
                                                 self.camera.set_pivot(Vec3::from(c.points[i].position));
-                                                self.app.status_message = "Пивот установлен на точке".to_string();
+                                                self.app.status_message = "Ось вращения установлена на точке".to_string();
+                                                self.last_pivot = None;
                                             }
                                         }
+                                        self.last_left = None;
                                     } else {
-                                        let now = Instant::now();
-                                        let dbl = self.last_left.map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
-                                        if dbl {
-                                            if let Some(c) = self.app.clouds.get(self.app.active) {
-                                                let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
-                                                if let Some(i) = interact::pick(c, o, d) {
-                                                    self.camera.fly_to(Vec3::from(c.points[i].position));
-                                                    self.app.status_message = "Полёт к точке".to_string();
-                                                }
-                                            }
-                                            self.last_left = None;
-                                        } else {
-                                            self.last_left = Some(now);
-                                            self.camera.handle_button(button, state, pos);
-                                        }
+                                        self.last_left = Some(now);
+                                        self.camera.handle_button(button, state, pos);
                                     }
-                                } else {
-                                    self.camera.handle_button(button, state, pos);
-                                }
+                                } else { self.camera.handle_button(button, state, pos); }
                             }
                             Tool::Measure => {
                                 if button == MouseButton::Left {
                                     if let Some(c) = self.app.clouds.get(self.app.active) {
                                         let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
-                                        if let Some(i) = interact::pick(c, o, d) {
-                                            self.app.add_pick(Vec3::from(c.points[i].position));
-                                        }
+                                        if let Some(i) = interact::pick(c, o, d) { self.app.add_pick(Vec3::from(c.points[i].position)); }
                                     }
                                 } else { self.camera.handle_button(button, state, pos); }
                             }
@@ -183,9 +159,7 @@ impl ApplicationHandler for State {
                                 self.app.finish_select(idx);
                             }
                         }
-                    } else {
-                        self.camera.handle_button(button, state, pos);
-                    }
+                    } else { self.camera.handle_button(button, state, pos); }
                 }
                 self.window.request_redraw();
             }
@@ -201,22 +175,25 @@ impl ApplicationHandler for State {
             }
 
             WindowEvent::RedrawRequested => {
-                let dt = (self.last_frame.elapsed().as_secs_f32()).clamp(0.001, 0.1);
+                let frame_ms = self.last_frame.elapsed().as_secs_f32() * 1000.0;
+                let dt = (frame_ms / 1000.0).clamp(0.001, 0.1);
                 self.last_frame = Instant::now();
 
-                // Клавиатурный полёт
+                // Адаптивный бюджет точек: держим кадр быстрым на любом железе
+                if frame_ms > 45.0 { self.budget *= 0.90; }
+                else if frame_ms < 22.0 { self.budget *= 1.04; }
+                self.budget = self.budget.clamp(400_000.0, 6_000_000.0);
+
                 if !self.keys.is_empty() && !self.egui_context.wants_keyboard_input() {
                     let mut speed = (self.camera.distance * 1.5).clamp(0.5, 60.0);
                     if self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight) { speed *= 4.0; }
                     let mv = speed * dt;
-                    let mut moved = false;
-                    if self.keys.contains(&KeyCode::KeyW) { self.camera.dolly(mv); moved = true; }
-                    if self.keys.contains(&KeyCode::KeyS) { self.camera.dolly(-mv); moved = true; }
-                    if self.keys.contains(&KeyCode::KeyA) { self.camera.strafe(-mv); moved = true; }
-                    if self.keys.contains(&KeyCode::KeyD) { self.camera.strafe(mv); moved = true; }
-                    if self.keys.contains(&KeyCode::KeyE) { self.camera.lift(mv); moved = true; }
-                    if self.keys.contains(&KeyCode::KeyQ) { self.camera.lift(-mv); moved = true; }
-                    if moved { self.window.request_redraw(); }
+                    if self.keys.contains(&KeyCode::KeyW) { self.camera.dolly(mv); }
+                    if self.keys.contains(&KeyCode::KeyS) { self.camera.dolly(-mv); }
+                    if self.keys.contains(&KeyCode::KeyA) { self.camera.strafe(-mv); }
+                    if self.keys.contains(&KeyCode::KeyD) { self.camera.strafe(mv); }
+                    if self.keys.contains(&KeyCode::KeyE) { self.camera.lift(mv); }
+                    if self.keys.contains(&KeyCode::KeyQ) { self.camera.lift(-mv); }
                 }
 
                 if self.last_stats.elapsed().as_millis() > 500 {
@@ -242,83 +219,29 @@ impl ApplicationHandler for State {
                     match r {
                         Ok(cloud) => {
                             let (c, s) = self.app.add_cloud(cloud);
-                            if let Some(rs) = &mut self.render_state {
-                                rs.add_cloud(&self.app.clouds[self.app.active]);
-                                rs.clear_detail();
-                            }
+                            let idx = self.app.active;
+                            let d = &self.app.clouds[idx];
+                            let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
+                            if let Some(rs) = &mut self.render_state { rs.add_cloud(plan); }
                             self.camera.fit(c, s);
-                            self.view_active = false;
-                            self.app.status_message = format!("Загружено: {} точек", self.app.clouds[self.app.active].points.len());
+                            self.app.status_message = format!("Загружено: {} точек", d.points.len());
                         }
                         Err(e) => self.app.status_message = e,
                     }
                 }
 
-                // Контекст (всё облако) + локальная детализация ПОВЕРХ при приближении
-                let active_size = self.app.clouds.get(self.app.active).map(|c| c.size().length().max(1.0)).unwrap_or(1.0);
-                let ratio = self.camera.distance / active_size;
-                let ctx_level = if ratio > 1.0 { 0usize } else if ratio > 0.35 { 1 } else { 0 };
-                if ratio < 0.35 {
-                    if let Some(disp) = self.app.clouds.get(self.app.active) {
-                        let radius = (self.camera.distance * 3.0).clamp(2.0, 300.0);
-                        let rr = self.view_radius.max(0.001);
-                        let need = !self.view_active
-                            || (self.view_center - self.camera.target).length() > self.view_radius * 0.3
-                            || (self.camera.distance / rr) < 0.7
-                            || (self.camera.distance / rr) > 1.4;
-                        if need {
-                            let center = self.camera.target;
-                            let r2 = radius * radius;
-                            let budget = 2_000_000usize;
-                            let src = &disp.points;
-                            let chunk = (src.len() / 16).max(1);
-                            let parts: Vec<Vec<Point>> = src.par_chunks(chunk).map(|ch| {
-                                let mut v = Vec::new();
-                                for p in ch {
-                                    let dx = p.position[0] - center.x;
-                                    let dy = p.position[1] - center.y;
-                                    if dx * dx + dy * dy <= r2 {
-                                        v.push(*p);
-                                        if v.len() >= budget { break; }
-                                    }
-                                }
-                                v
-                            }).collect();
-                            let mut pts: Vec<Point> = Vec::new();
-                            for mut v in parts {
-                                let take = budget.saturating_sub(pts.len());
-                                if take == 0 { break; }
-                                if v.len() > take { v.truncate(take); }
-                                pts.append(&mut v);
-                            }
-                            if let Some(rs) = &mut self.render_state { rs.update_detail(&pts); }
-                            self.view_active = true;
-                            self.view_center = center;
-                            self.view_radius = radius;
-                        }
-                    }
-                } else if self.view_active {
-                    self.view_active = false;
-                    if let Some(rs) = &mut self.render_state { rs.clear_detail(); }
-                }
-                if let Some(rs) = &mut self.render_state { rs.ensure_lod(&self.app.clouds, ctx_level); }
-
                 if !self.app.pending_removals.is_empty() {
                     let rem = std::mem::take(&mut self.app.pending_removals);
-                    if let Some(rs) = &mut self.render_state {
-                        for i in rem { rs.remove_cloud(i); }
-                        rs.clear_detail();
-                    }
-                    self.view_active = false;
+                    if let Some(rs) = &mut self.render_state { for i in rem { rs.remove_cloud(i); } }
                 }
 
                 if self.app.cloud_dirty {
-                    if let Some(rs) = &mut self.render_state {
-                        if let Some(disp) = self.app.clouds.get(self.app.active) { rs.replace_cloud(self.app.active, disp); }
-                        rs.clear_detail();
+                    let idx = self.app.active;
+                    if let Some(d) = self.app.clouds.get(idx) {
+                        let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
+                        if let Some(rs) = &mut self.render_state { rs.replace_cloud(idx, plan); }
                     }
                     self.app.cloud_dirty = false;
-                    self.view_active = false;
                 }
                 if self.app.walls_dirty {
                     if let Some(rs) = &mut self.render_state { rs.update_walls(&self.app.walls); }
@@ -334,8 +257,13 @@ impl ApplicationHandler for State {
                     self.app.measure_dirty = false;
                 }
 
-                // Пивот: сфера + оси в точке вращения
-                let pr = (self.camera.distance * 0.03).clamp(0.02, 5.0);
+                if let Some(rs) = &mut self.render_state {
+                    rs.set_budget(self.budget);
+                    rs.tick_uploads(&self.app.clouds);
+                    if rs.pending() > 0 { self.window.request_redraw(); }
+                }
+
+                let pr = (self.camera.distance * 0.012).clamp(0.01, 1.5);
                 let need_pivot = match self.last_pivot {
                     Some((c, r)) => (c - self.camera.target).length() > r * 0.1 || (r - pr).abs() > r * 0.1,
                     None => true,
@@ -368,9 +296,7 @@ impl ApplicationHandler for State {
     }
 
     fn about_to_wait(&mut self, _e: &ActiveEventLoop) {
-        if self.last_frame.elapsed() >= Duration::from_millis(33) {
-            self.window.request_redraw();
-        }
+        if self.last_frame.elapsed() >= Duration::from_millis(16) { self.window.request_redraw(); }
     }
 }
 
@@ -391,8 +317,7 @@ fn main() -> anyhow::Result<()> {
         egui_state: Some(egui_state), egui_context,
         last_middle: None, last_left: None, last_cursor: (0.0, 0.0),
         sys: sysinfo::System::new(), last_stats: Instant::now(), last_cursor_pick: Instant::now(),
-        keys: HashSet::new(), last_frame: Instant::now(),
-        view_active: false, view_center: Vec3::ZERO, view_radius: 0.0, last_pivot: None,
+        keys: HashSet::new(), last_frame: Instant::now(), last_pivot: None, budget: 2_500_000.0,
     };
     event_loop.run_app(&mut state)?;
     Ok(())

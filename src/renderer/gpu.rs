@@ -3,24 +3,78 @@ use wgpu::util::DeviceExt;
 use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::renderer::camera::Camera;
-use glam::Vec3;
+use glam::{Mat4, Vec3, Vec4};
+use rayon::prelude::*;
 use std::sync::Arc;
 
-const STRIDES: [usize; 3] = [16, 4, 1];
-const CHUNK_POINTS: usize = 4_000_000;
+const GRID: usize = 24;
+const UPLOAD_CELLS_PER_FRAME: usize = 10;
+
+pub struct TilePlan {
+    cells: Vec<Vec<u32>>,
+}
+
+/// Разбивает облако на пространственные ячейки (один раз, параллельно).
+pub fn plan_tiles(points: &[Point], min: Vec3, max: Vec3) -> TilePlan {
+    let nx = GRID;
+    let ncell = nx * nx;
+    let extent = (max.x - min.x).max(max.y - min.y).max(1.0);
+    let cell = extent / nx as f32;
+    let idx = |p: &Point| -> usize {
+        let ix = (((p.position[0] - min.x) / cell).floor() as usize).min(nx - 1);
+        let iy = (((p.position[1] - min.y) / cell).floor() as usize).min(nx - 1);
+        iy * nx + ix
+    };
+    let chunk = (points.len() / 16).max(1);
+    let parts: Vec<Vec<Vec<u32>>> = points.par_chunks(chunk).enumerate().map(|(ci, ch)| {
+        let mut v: Vec<Vec<u32>> = (0..ncell).map(|_| Vec::new()).collect();
+        let base = (ci * chunk) as u32;
+        for (k, p) in ch.iter().enumerate() { v[idx(p)].push(base + k as u32); }
+        v
+    }).collect();
+    let mut cells: Vec<Vec<u32>> = (0..ncell).map(|_| Vec::new()).collect();
+    for part in parts {
+        for (i, mut v) in part.into_iter().enumerate() { cells[i].append(&mut v); }
+    }
+    TilePlan { cells }
+}
+
+struct Tile { min: Vec3, max: Vec3, buffer: Buffer, count: u32 }
+
+fn frustum(m: &Mat4) -> [Vec4; 6] {
+    let row = |i: usize| Vec4::new(m.col(0)[i], m.col(1)[i], m.col(2)[i], m.col(3)[i]);
+    let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
+    let mut p = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2];
+    for pl in p.iter_mut() {
+        let l = pl.truncate().length();
+        if l > 0.0 { *pl /= l; }
+    }
+    p
+}
+
+fn aabb_visible(pl: &[Vec4; 6], mn: Vec3, mx: Vec3) -> bool {
+    for p in pl {
+        let vx = if p.x >= 0.0 { mx.x } else { mn.x };
+        let vy = if p.y >= 0.0 { mx.y } else { mn.y };
+        let vz = if p.z >= 0.0 { mx.z } else { mn.z };
+        if p.x * vx + p.y * vy + p.z * vz + p.w < 0.0 { return false; }
+    }
+    true
+}
 
 pub struct RenderState {
     pub surface: Surface<'static>,
     pub device: Device,
     pub queue: Queue,
     pub config: SurfaceConfiguration,
-    pub point_pipeline: RenderPipeline,
-    pub line_pipeline: RenderPipeline,
-    pub uniform_buffer: Buffer,
-    pub uniform_bind_group: BindGroup,
-    cloud_chunks: Vec<Vec<(Buffer, u32)>>,
-    cloud_levels: Vec<usize>,
-    detail_chunks: Vec<(Buffer, u32)>,
+    point_pipeline: RenderPipeline,
+    line_pipeline: RenderPipeline,
+    uniform_buffer: Buffer,
+    uniform_bind_group: BindGroup,
+    tiles: Vec<Vec<Tile>>,
+    plans: Vec<Option<TilePlan>>,
+    cursors: Vec<usize>,
+    budget: f32,
     selection_chunks: Vec<(Buffer, u32)>,
     wall_line: Option<(Buffer, u32)>,
     measure_line: Option<(Buffer, u32)>,
@@ -125,12 +179,14 @@ impl RenderState {
         Self {
             surface, device, queue, config, point_pipeline, line_pipeline,
             uniform_buffer, uniform_bind_group,
-            cloud_chunks: Vec::new(), cloud_levels: Vec::new(),
-            detail_chunks: Vec::new(), selection_chunks: Vec::new(),
-            wall_line: None, measure_line: None, pivot_line: None,
+            tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
+            budget: 2_500_000.0,
+            selection_chunks: Vec::new(), wall_line: None, measure_line: None, pivot_line: None,
             last_shown: 0, egui_renderer,
         }
     }
+
+    pub fn set_budget(&mut self, b: f32) { self.budget = b.clamp(300_000.0, 6_000_000.0); }
 
     pub fn resize(&mut self, s: winit::dpi::PhysicalSize<u32>) {
         if s.width > 0 && s.height > 0 {
@@ -141,69 +197,77 @@ impl RenderState {
         }
     }
 
+    pub fn add_cloud(&mut self, plan: TilePlan) {
+        self.tiles.push(Vec::new());
+        self.plans.push(Some(plan));
+        self.cursors.push(0);
+    }
+
+    pub fn replace_cloud(&mut self, i: usize, plan: TilePlan) {
+        if i < self.tiles.len() {
+            self.tiles[i].clear();
+            self.plans[i] = Some(plan);
+            self.cursors[i] = 0;
+        }
+    }
+
+    pub fn remove_cloud(&mut self, i: usize) {
+        if i < self.tiles.len() { self.tiles.remove(i); self.plans.remove(i); self.cursors.remove(i); }
+    }
+
+    pub fn pending(&self) -> usize {
+        self.plans.iter().enumerate().map(|(i, p)| {
+            p.as_ref().map(|pl| pl.cells.len().saturating_sub(self.cursors[i])).unwrap_or(0)
+        }).sum()
+    }
+
+    /// Порционная загрузка тайлов в GPU — без фризов
+    pub fn tick_uploads(&mut self, clouds: &[PointCloud]) {
+        let mut done = 0;
+        for ci in 0..clouds.len().min(self.plans.len()) {
+            let Some(plan) = self.plans[ci].take() else { continue };
+            let pts = &clouds[ci].points;
+            while self.cursors[ci] < plan.cells.len() && done < UPLOAD_CELLS_PER_FRAME {
+                let k = self.cursors[ci];
+                self.cursors[ci] += 1;
+                done += 1;
+                let idxs = &plan.cells[k];
+                if idxs.is_empty() { continue; }
+                let mut buf: Vec<Point> = Vec::with_capacity(idxs.len());
+                let mut mn = Vec3::splat(f32::MAX);
+                let mut mx = Vec3::splat(f32::MIN);
+                for &i in idxs {
+                    if let Some(p) = pts.get(i as usize) {
+                        let v = Vec3::from(p.position);
+                        mn = mn.min(v); mx = mx.max(v);
+                        buf.push(*p);
+                    }
+                }
+                if buf.is_empty() { continue; }
+                let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("tile"), contents: bytemuck::cast_slice(&buf), usage: wgpu::BufferUsages::VERTEX,
+                });
+                let count = buf.len() as u32;
+                self.tiles[ci].push(Tile { min: mn, max: mx, buffer: b, count });
+            }
+            self.plans[ci] = Some(plan);
+        }
+    }
+
     fn make_buf(&self, pts: &[Point]) -> (Buffer, u32) {
         let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("chunk"), contents: bytemuck::cast_slice(pts), usage: wgpu::BufferUsages::VERTEX,
+            label: Some("sel"), contents: bytemuck::cast_slice(pts), usage: wgpu::BufferUsages::VERTEX,
         });
         (b, pts.len() as u32)
     }
 
-    fn build_chunks(&self, cloud: &PointCloud, lod: usize) -> Vec<(Buffer, u32)> {
-        let s = STRIDES[lod.min(2)];
-        let mut chunks = Vec::new();
-        let mut tmp: Vec<Point> = Vec::with_capacity(CHUNK_POINTS.min(cloud.points.len()).max(1));
-        for p in cloud.points.iter().step_by(s) {
-            tmp.push(*p);
-            if tmp.len() >= CHUNK_POINTS { chunks.push(self.make_buf(&tmp)); tmp.clear(); }
-        }
-        if !tmp.is_empty() { chunks.push(self.make_buf(&tmp)); }
-        chunks
+    pub fn update_selection(&mut self, pts: &[Point]) {
+        const CH: usize = 4_000_000;
+        let mut v = Vec::new();
+        let mut s = 0;
+        while s < pts.len() { let e = (s + CH).min(pts.len()); v.push(self.make_buf(&pts[s..e])); s = e; }
+        self.selection_chunks = v;
     }
-
-    fn build_chunks_slice(&self, pts: &[Point]) -> Vec<(Buffer, u32)> {
-        let mut chunks = Vec::new();
-        let mut start = 0;
-        while start < pts.len() {
-            let end = (start + CHUNK_POINTS).min(pts.len());
-            chunks.push(self.make_buf(&pts[start..end]));
-            start = end;
-        }
-        chunks
-    }
-
-    pub fn add_cloud(&mut self, cloud: &PointCloud) {
-        if cloud.points.is_empty() { return; }
-        self.cloud_chunks.push(self.build_chunks(cloud, 0));
-        self.cloud_levels.push(0);
-    }
-
-    pub fn remove_cloud(&mut self, i: usize) {
-        if i < self.cloud_chunks.len() { self.cloud_chunks.remove(i); self.cloud_levels.remove(i); }
-    }
-
-    pub fn clear_clouds(&mut self) { self.cloud_chunks.clear(); self.cloud_levels.clear(); }
-
-    pub fn ensure_lod(&mut self, clouds: &[PointCloud], lod: usize) {
-        for i in 0..clouds.len().min(self.cloud_chunks.len()) {
-            if self.cloud_levels[i] != lod {
-                self.cloud_chunks[i] = self.build_chunks(&clouds[i], lod);
-                self.cloud_levels[i] = lod;
-            }
-        }
-    }
-
-    pub fn replace_cloud(&mut self, i: usize, cloud: &PointCloud) {
-        if i < self.cloud_chunks.len() {
-            let lod = self.cloud_levels[i];
-            self.cloud_chunks[i] = self.build_chunks(cloud, lod);
-        }
-    }
-
-    /// Локальная детализация поверх всего облака (при зуме точки добавляются)
-    pub fn update_detail(&mut self, pts: &[Point]) { self.detail_chunks = self.build_chunks_slice(pts); }
-    pub fn clear_detail(&mut self) { self.detail_chunks.clear(); }
-
-    pub fn update_selection(&mut self, pts: &[Point]) { self.selection_chunks = self.build_chunks_slice(pts); }
 
     fn lines_buf(&self, v: &[LineVertex]) -> Option<(Buffer, u32)> {
         if v.is_empty() { return None; }
@@ -221,10 +285,9 @@ impl RenderState {
         self.measure_line = self.lines_buf(&v);
     }
 
-    /// Пивот: сфера + цветные оси X/Y/Z в точке вращения
     pub fn update_pivot(&mut self, center: Vec3, radius: f32) {
         let mut v: Vec<LineVertex> = Vec::with_capacity(120);
-        let seg = 32;
+        let seg = 24;
         let col = [0.2, 0.9, 1.0];
         for plane in 0..3 {
             for k in 0..seg {
@@ -237,19 +300,20 @@ impl RenderState {
                 v.push(LineVertex { start: pt(a0).to_array(), end: pt(a1).to_array(), color: col });
             }
         }
-        let ax = radius * 2.5;
+        let ax = radius * 2.2;
         v.push(LineVertex { start: center.to_array(), end: (center + Vec3::X * ax).to_array(), color: [1.0, 0.25, 0.25] });
         v.push(LineVertex { start: center.to_array(), end: (center + Vec3::Y * ax).to_array(), color: [0.25, 1.0, 0.25] });
         v.push(LineVertex { start: center.to_array(), end: (center + Vec3::Z * ax).to_array(), color: [0.3, 0.5, 1.0] });
         self.pivot_line = self.lines_buf(&v);
     }
 
-        pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool, win_w: u32, _win_h: u32) -> Result<(), wgpu::SurfaceError> {
+    pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool, win_w: u32, _win_h: u32) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
+        let vp = camera.build_view_projection_matrix();
         let uniforms = Uniforms {
-            view_proj: camera.build_view_projection_matrix().to_cols_array_2d(),
-            model: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            view_proj: vp.to_cols_array_2d(),
+            model: Mat4::IDENTITY.to_cols_array_2d(),
             screen_size: [self.config.width as f32, self.config.height as f32],
             _pad: [0.0, 0.0],
         };
@@ -257,6 +321,28 @@ impl RenderState {
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }
         let eff_ppp = ppp * (self.config.width as f32 / win_w.max(1) as f32);
         let sd = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point: eff_ppp };
+
+        // Отбор видимых тайлов + непрерывный LOD по экранному размеру
+        let planes = frustum(&vp);
+        let sh = self.config.height as f32;
+        let tan_half = (camera.fovy * 0.5).tan().max(0.01);
+        let mut list: Vec<(usize, usize, f32)> = Vec::with_capacity(512);
+        let mut total = 0.0f32;
+        for (ci, tiles) in self.tiles.iter().enumerate() {
+            if !visible.get(ci).copied().unwrap_or(true) { continue; }
+            for (ti, t) in tiles.iter().enumerate() {
+                if !aabb_visible(&planes, t.min, t.max) { continue; }
+                let c = (t.min + t.max) * 0.5;
+                let dist = (c - camera.eye).length().max(0.1);
+                let extent = (t.max - t.min).length().max(0.1);
+                let px = extent * sh / (2.0 * dist * tan_half);
+                let want = (px * px * 0.35).clamp(150.0, t.count as f32);
+                total += want;
+                list.push((ci, ti, want));
+            }
+        }
+        let scale = if total > self.budget { self.budget / total } else { 1.0 };
+
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: Some("enc") });
         let mut shown: u64 = 0;
         {
@@ -267,12 +353,13 @@ impl RenderState {
             });
             rp.set_pipeline(&self.point_pipeline);
             rp.set_bind_group(0, &self.uniform_bind_group, &[]);
-            for (i, chunks) in self.cloud_chunks.iter().enumerate() {
-                if visible.get(i).copied().unwrap_or(true) {
-                    for (b, c) in chunks { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); shown += *c as u64; }
-                }
+            for (ci, ti, want) in &list {
+                let t = &self.tiles[*ci][*ti];
+                let n = ((*want * scale) as u32).clamp(1, t.count);
+                rp.set_vertex_buffer(0, t.buffer.slice(..));
+                rp.draw(0..n, 0..1);
+                shown += n as u64;
             }
-            for (b, c) in &self.detail_chunks { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); shown += *c as u64; }
             for (b, c) in &self.selection_chunks { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); }
             rp.set_pipeline(&self.line_pipeline);
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }

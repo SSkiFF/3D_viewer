@@ -502,15 +502,20 @@ impl App {
             self.show_legend = open;
         }
 
-        egui::Area::new(egui::Id::new("coords")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0)).order(egui::Order::Foreground).show(ctx, |ui| {
-            egui::Frame::popup(&ctx.style()).show(ui, |ui| {
-                if let Some([x, y, z]) = self.cursor_world {
-                    ui.label(format!("X: {:.3}   Y: {:.3}   Z: {:.3}", x, y, z));
-                } else {
-                    ui.label("Курсор вне облака");
-                }
-            });
-        });
+                {
+            let text = match self.cursor_world {
+                Some([x, y, z]) => format!("X: {:.3}   Y: {:.3}   Z: {:.3}", x, y, z),
+                None => "Курсор вне облака".to_string(),
+            };
+            let font = egui::FontId::monospace(14.0);
+            let sr = ctx.screen_rect();
+            let galley = ctx.fonts(|f| f.layout_no_wrap(text, font, egui::Color32::WHITE));
+            let pos = egui::pos2(sr.right() - 14.0, sr.bottom() - 14.0);
+            let rect = egui::Align2::RIGHT_BOTTOM.anchor_size(pos, galley.size());
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("coords")));
+            painter.rect_filled(rect.expand(6.0), 4.0, egui::Color32::from_black_alpha(190));
+            painter.galley(rect.min, galley, egui::Color32::WHITE);
+        }
 
         let hr = ctx.available_rect();
         egui::Area::new(egui::Id::new("hints")).fixed_pos(egui::pos2(hr.left() + 12.0, hr.bottom() - 132.0)).order(egui::Order::Foreground).show(ctx, |ui| {
