@@ -30,6 +30,7 @@ struct State {
     egui_state: Option<egui_winit::State>,
     egui_context: egui::Context,
     last_middle: Option<Instant>,
+    last_left: Option<Instant>,
     last_cursor: (f64, f64),
     sys: sysinfo::System,
     last_stats: Instant,
@@ -92,7 +93,27 @@ impl ApplicationHandler for State {
                 if state == ElementState::Pressed {
                     if !egui_wants {
                         match self.app.tool {
-                            Tool::Navigate => self.camera.handle_button(button, state, pos),
+                            Tool::Navigate => {
+                                if button == MouseButton::Left {
+                                    let now = Instant::now();
+                                    let dbl = self.last_left.map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
+                                    if dbl {
+                                        if let Some(c) = self.app.clouds.get(self.app.active) {
+                                            let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
+                                            if let Some(i) = interact::pick(c, o, d) {
+                                                self.camera.fly_to(Vec3::from(c.points[i].position));
+                                                self.app.status_message = "Полёт к точке".to_string();
+                                            }
+                                        }
+                                        self.last_left = None;
+                                    } else {
+                                        self.last_left = Some(now);
+                                        self.camera.handle_button(button, state, pos);
+                                    }
+                                } else {
+                                    self.camera.handle_button(button, state, pos);
+                                }
+                            }
                             Tool::Measure => {
                                 if button == MouseButton::Left {
                                     if let Some(c) = self.app.clouds.get(self.app.active) {
@@ -230,7 +251,7 @@ fn main() -> anyhow::Result<()> {
     let egui_state = egui_winit::State::new(egui_context.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, None);
     let mut state = State {
         window, app: app::App::new(), render_state: None, camera: Camera::new(),
-        egui_state: Some(egui_state), egui_context, last_middle: None, last_cursor: (0.0, 0.0),
+        egui_state: Some(egui_state), egui_context, last_middle: None, last_left: None, last_cursor: (0.0, 0.0),
         sys: sysinfo::System::new(), last_stats: Instant::now(), last_cursor_pick: Instant::now(),
     };
     event_loop.run_app(&mut state)?;

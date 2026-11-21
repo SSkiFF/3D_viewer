@@ -37,7 +37,6 @@ impl Camera {
         c
     }
 
-    /// Z-up орбита (как в CloudCompare)
     pub fn update_eye(&mut self) {
         let cp = self.pitch.cos();
         self.eye = self.target + Vec3::new(
@@ -93,14 +92,13 @@ impl Camera {
         }
     }
 
-    /// Плавный мультипликативный зум (колесо)
     pub fn handle_scroll(&mut self, delta: MouseScrollDelta) {
         let y = match delta {
             MouseScrollDelta::LineDelta(_, y) => y as f64,
             MouseScrollDelta::PixelDelta(p) => p.y / 120.0,
         };
         let factor = (-y * 0.15).exp() as f32;
-        self.distance = (self.distance * factor).clamp(0.05, 1e6);
+        self.distance = (self.distance * factor).clamp(0.02, 1e6);
         self.update_eye();
     }
 
@@ -113,6 +111,14 @@ impl Camera {
     pub fn set_orientation(&mut self, yaw_deg: f32, pitch_deg: f32) {
         self.yaw = yaw_deg.to_radians();
         self.pitch = pitch_deg.to_radians();
+        self.update_eye();
+    }
+
+    /// Полёт: центр = точка впереди, камера продвигается к ней (можно лететь дальше)
+    pub fn fly_to(&mut self, point: Vec3) {
+        let d = (point - self.eye).length();
+        self.target = point;
+        self.distance = (d * 0.4).max(0.1);
         self.update_eye();
     }
 }

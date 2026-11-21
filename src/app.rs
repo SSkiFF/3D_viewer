@@ -5,7 +5,7 @@ use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::loaders::format_detect::{self, PointCloudFormat};
 use crate::loaders::{las_laz, txt, e57, dxf, dwg};
-use crate::tools::{wall_finder, exporter};
+use crate::tools::{wall_finder, exporter, classify};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ViewCmd { Fit, Top, Front, Iso }
@@ -37,6 +37,11 @@ pub struct App {
     pub mem_used: u64,
     pub mem_total: u64,
     pub cursor_world: Option<[f64; 3]>,
+    pub is_classifying: bool,
+    pub classified: bool,
+    pub classes: Vec<u8>,
+    pub class_counts: [u64; 8],
+    classify_rx: Option<Receiver<Vec<u8>>>,
     load_rx: Option<Receiver<Result<PointCloud, String>>>,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
     pub temp_status_ref: Option<Arc<Mutex<String>>>,
@@ -63,7 +68,9 @@ impl App {
             view_cmd: None, tool: Tool::Navigate, picks: Vec::new(), measurements: Vec::new(),
             selection: Vec::new(), selection_dirty: false, measure_dirty: false, cloud_dirty: false,
             rect: None, show_state: false, shown_points: 0, cpu_usage: 0.0, mem_used: 0, mem_total: 0,
-            cursor_world: None, load_rx: None, temp_walls_ref: None, temp_status_ref: None,
+            cursor_world: None, is_classifying: false, classified: false, classes: Vec::new(),
+            class_counts: [0; 8], classify_rx: None,
+            load_rx: None, temp_walls_ref: None, temp_status_ref: None,
         }
     }
 
@@ -89,6 +96,7 @@ impl App {
     pub fn add_cloud(&mut self, cloud: PointCloud) -> (Vec3, f32) {
         let c = cloud.center(); let s = cloud.size().length().max(1.0);
         self.clouds.push(cloud); self.visible.push(true); self.active = self.clouds.len() - 1;
+        self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
         (c, s)
     }
 
@@ -127,6 +135,7 @@ impl App {
         let new: Vec<Point> = self.selection.iter().filter_map(|&i| c.points.get(i).copied()).collect();
         c.points = new; c.recalc_bounds();
         self.selection.clear(); self.selection_dirty = true; self.cloud_dirty = true;
+        self.classified = false; self.classes.clear();
         self.status_message = "Обрезано: оставлено выделенное".to_string();
     }
 
@@ -139,6 +148,7 @@ impl App {
         c.points.retain(|_| { let keep = !mask[k]; k += 1; keep });
         c.recalc_bounds();
         self.selection.clear(); self.selection_dirty = true; self.cloud_dirty = true;
+        self.classified = false; self.classes.clear();
         self.status_message = "Обрезано: удалено выделенное".to_string();
     }
 
@@ -158,6 +168,42 @@ impl App {
             *sc.lock().unwrap() = format!("Найдено стен: {}. Готово.", n);
         });
         self.temp_walls_ref = Some(wr); self.temp_status_ref = Some(sr);
+    }
+
+    pub fn start_classification(&mut self) {
+        if self.clouds.is_empty() { self.status_message = "Сначала загрузите облако!".to_string(); return; }
+        if self.is_classifying { return; }
+        self.is_classifying = true;
+        self.status_message = "Классификация...".to_string();
+        let c = &self.clouds[self.active];
+        let points = c.points.clone();
+        let mn = [c.bounds_min.x, c.bounds_min.y, c.bounds_min.z];
+        let mx = [c.bounds_max.x, c.bounds_max.y, c.bounds_max.z];
+        let (tx, rx) = mpsc::channel();
+        self.classify_rx = Some(rx);
+        std::thread::spawn(move || {
+            let cl = classify::classify(&points, mn, mx);
+            let _ = tx.send(cl);
+        });
+    }
+
+    pub fn apply_classes(&mut self, classes: Vec<u8>) {
+        let mut counts = [0u64; 8];
+        {
+            let c = &mut self.clouds[self.active];
+            for (i, cl) in classes.iter().enumerate() {
+                let cl = *cl as usize;
+                if cl < 8 {
+                    counts[cl] += 1;
+                    if let Some(p) = c.points.get_mut(i) { p.color = classify::CLASS_COLORS[cl]; }
+                }
+            }
+        }
+        self.classes = classes;
+        self.class_counts = counts;
+        self.classified = true;
+        self.cloud_dirty = true;
+        self.status_message = "Классификация завершена".to_string();
     }
 
     fn legend_row(ui: &mut egui::Ui, color: egui::Color32, label: &str) {
@@ -180,6 +226,17 @@ impl App {
             }
             ctx.request_repaint();
         }
+        if self.is_classifying {
+            let rx = self.classify_rx.take();
+            if let Some(rx) = rx {
+                match rx.try_recv() {
+                    Ok(cl) => { self.apply_classes(cl); self.is_classifying = false; }
+                    Err(mpsc::TryRecvError::Empty) => { self.classify_rx = Some(rx); }
+                    Err(mpsc::TryRecvError::Disconnected) => { self.is_classifying = false; }
+                }
+            } else { self.is_classifying = false; }
+            ctx.request_repaint();
+        }
         if self.is_loading { ctx.request_repaint(); }
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
@@ -189,6 +246,9 @@ impl App {
                 }
                 ui.add_enabled_ui(!self.is_processing && !self.clouds.is_empty(), |ui| {
                     if ui.button("🧱 Стены").clicked() { self.start_wall_detection(); }
+                });
+                ui.add_enabled_ui(!self.is_classifying && !self.clouds.is_empty(), |ui| {
+                    if ui.button("🏷 Классификация").clicked() { self.start_classification(); }
                 });
                 if ui.button("💾 DXF").clicked() {
                     if self.walls.is_empty() { self.status_message = "Нет стен!".to_string(); }
@@ -253,6 +313,13 @@ impl App {
                 ui.label(format!("CPU: {:.1}%", self.cpu_usage));
                 let gb = 1024.0 * 1024.0 * 1024.0;
                 ui.label(format!("RAM: {:.2} / {:.2} ГБ", self.mem_used as f64 / gb, self.mem_total as f64 / gb));
+                if self.classified {
+                    ui.separator();
+                    ui.label("Классы:");
+                    for k in 1..8 {
+                        ui.label(format!("{}: {}", classify::CLASS_NAMES[k], self.class_counts[k]));
+                    }
+                }
                 ui.separator();
                 ui.label("По облакам:");
                 for (i, c) in self.clouds.iter().enumerate() {
@@ -264,9 +331,16 @@ impl App {
 
         egui::Area::new(egui::Id::new("legend")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 12.0)).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(&ctx.style()).show(ui, |ui| {
-                ui.set_width(230.0);
+                ui.set_width(240.0);
                 ui.label(egui::RichText::new("Легенда").strong());
-                Self::legend_row(ui, egui::Color32::from_rgb(200, 200, 200), "Облако (RGB)");
+                if self.classified {
+                    for k in 1..8 {
+                        let c = classify::CLASS_COLORS[k];
+                        Self::legend_row(ui, egui::Color32::from_rgb((c[0]*255.0) as u8, (c[1]*255.0) as u8, (c[2]*255.0) as u8), classify::CLASS_NAMES[k]);
+                    }
+                } else {
+                    Self::legend_row(ui, egui::Color32::from_rgb(200, 200, 200), "Облако (RGB)");
+                }
                 Self::legend_row(ui, egui::Color32::from_rgb(255, 204, 0), "Стены");
                 Self::legend_row(ui, egui::Color32::from_rgb(0, 255, 255), "Выделение");
                 Self::legend_row(ui, egui::Color32::from_rgb(255, 0, 255), "Измерения");
@@ -293,7 +367,7 @@ impl App {
                 ui.label("ЛКМ — вращение / инструмент");
                 ui.label("ПКМ/СКМ — панорама");
                 ui.label("Колесо — зум (LOD)");
-                ui.label("2×СКМ — вписать");
+                ui.label("2×ЛКМ — лететь к точке");
             });
         });
 
