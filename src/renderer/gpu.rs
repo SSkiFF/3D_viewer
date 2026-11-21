@@ -20,6 +20,7 @@ pub struct RenderState {
     pub uniform_bind_group: BindGroup,
     cloud_chunks: Vec<Vec<(Buffer, u32)>>,
     cloud_levels: Vec<usize>,
+    detail_chunks: Vec<(Buffer, u32)>,
     selection_chunks: Vec<(Buffer, u32)>,
     wall_line: Option<(Buffer, u32)>,
     measure_line: Option<(Buffer, u32)>,
@@ -125,7 +126,8 @@ impl RenderState {
             surface, device, queue, config, point_pipeline, line_pipeline,
             uniform_buffer, uniform_bind_group,
             cloud_chunks: Vec::new(), cloud_levels: Vec::new(),
-            selection_chunks: Vec::new(), wall_line: None, measure_line: None, pivot_line: None,
+            detail_chunks: Vec::new(), selection_chunks: Vec::new(),
+            wall_line: None, measure_line: None, pivot_line: None,
             last_shown: 0, egui_renderer,
         }
     }
@@ -179,10 +181,7 @@ impl RenderState {
         if i < self.cloud_chunks.len() { self.cloud_chunks.remove(i); self.cloud_levels.remove(i); }
     }
 
-    pub fn clear_clouds(&mut self) {
-        self.cloud_chunks.clear();
-        self.cloud_levels.clear();
-    }
+    pub fn clear_clouds(&mut self) { self.cloud_chunks.clear(); self.cloud_levels.clear(); }
 
     pub fn ensure_lod(&mut self, clouds: &[PointCloud], lod: usize) {
         for i in 0..clouds.len().min(self.cloud_chunks.len()) {
@@ -200,9 +199,11 @@ impl RenderState {
         }
     }
 
-    pub fn update_selection(&mut self, pts: &[Point]) {
-        self.selection_chunks = self.build_chunks_slice(pts);
-    }
+    /// Локальная детализация поверх всего облака (при зуме точки добавляются)
+    pub fn update_detail(&mut self, pts: &[Point]) { self.detail_chunks = self.build_chunks_slice(pts); }
+    pub fn clear_detail(&mut self) { self.detail_chunks.clear(); }
+
+    pub fn update_selection(&mut self, pts: &[Point]) { self.selection_chunks = self.build_chunks_slice(pts); }
 
     fn lines_buf(&self, v: &[LineVertex]) -> Option<(Buffer, u32)> {
         if v.is_empty() { return None; }
@@ -220,9 +221,9 @@ impl RenderState {
         self.measure_line = self.lines_buf(&v);
     }
 
-    /// Сфера-пивот (точка вращения): три взаимно-перпендикулярных кольца
+    /// Пивот: сфера + цветные оси X/Y/Z в точке вращения
     pub fn update_pivot(&mut self, center: Vec3, radius: f32) {
-        let mut v: Vec<LineVertex> = Vec::with_capacity(96);
+        let mut v: Vec<LineVertex> = Vec::with_capacity(120);
         let seg = 32;
         let col = [0.2, 0.9, 1.0];
         for plane in 0..3 {
@@ -231,19 +232,19 @@ impl RenderState {
                 let a1 = ((k + 1) as f32 / seg as f32) * std::f32::consts::TAU;
                 let pt = |a: f32| -> Vec3 {
                     let (c, s) = (a.cos() * radius, a.sin() * radius);
-                    match plane {
-                        0 => center + Vec3::new(c, s, 0.0),
-                        1 => center + Vec3::new(c, 0.0, s),
-                        _ => center + Vec3::new(0.0, c, s),
-                    }
+                    match plane { 0 => center + Vec3::new(c, s, 0.0), 1 => center + Vec3::new(c, 0.0, s), _ => center + Vec3::new(0.0, c, s) }
                 };
                 v.push(LineVertex { start: pt(a0).to_array(), end: pt(a1).to_array(), color: col });
             }
         }
+        let ax = radius * 2.5;
+        v.push(LineVertex { start: center.to_array(), end: (center + Vec3::X * ax).to_array(), color: [1.0, 0.25, 0.25] });
+        v.push(LineVertex { start: center.to_array(), end: (center + Vec3::Y * ax).to_array(), color: [0.25, 1.0, 0.25] });
+        v.push(LineVertex { start: center.to_array(), end: (center + Vec3::Z * ax).to_array(), color: [0.3, 0.5, 1.0] });
         self.pivot_line = self.lines_buf(&v);
     }
 
-        pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool, win_w: u32, win_h: u32) -> Result<(), wgpu::SurfaceError> {
+    pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool, win_w: u32, win_h: u32) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
         let uniforms = Uniforms {
@@ -271,6 +272,7 @@ impl RenderState {
                     for (b, c) in chunks { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); shown += *c as u64; }
                 }
             }
+            for (b, c) in &self.detail_chunks { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); shown += *c as u64; }
             for (b, c) in &self.selection_chunks { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); }
             rp.set_pipeline(&self.line_pipeline);
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }

@@ -21,17 +21,9 @@ pub struct Camera {
 impl Camera {
     pub fn new() -> Self {
         let mut c = Self {
-            eye: Vec3::new(0.0, 0.0, 10.0),
-            target: Vec3::ZERO,
-            distance: 10.0,
-            yaw: 0.7,
-            pitch: 0.5,
-            aspect: 1.0,
-            fovy: 45f32.to_radians(),
-            znear: 0.01,
-            zfar: 1e7,
-            mode: DragMode::None,
-            last: (0.0, 0.0),
+            eye: Vec3::new(0.0, 0.0, 10.0), target: Vec3::ZERO, distance: 10.0,
+            yaw: 0.7, pitch: 0.5, aspect: 1.0, fovy: 45f32.to_radians(),
+            znear: 0.01, zfar: 1e7, mode: DragMode::None, last: (0.0, 0.0),
         };
         c.update_eye();
         c
@@ -53,25 +45,22 @@ impl Camera {
     }
 
     pub fn is_dragging(&self) -> bool { self.mode != DragMode::None }
-
     pub fn forward(&self) -> Vec3 { (self.target - self.eye).normalize_or_zero() }
     pub fn right(&self) -> Vec3 { self.forward().cross(Vec3::Z).normalize_or_zero() }
     pub fn up(&self) -> Vec3 { self.right().cross(self.forward()).normalize_or_zero() }
 
-    /// Движение камеры и пивота вместе (полёт), расстояние не меняется
-    pub fn dolly(&mut self, amount: f32) {
-        let f = self.forward();
-        self.target += f * amount;
-        self.eye += f * amount;
-    }
-    pub fn strafe(&mut self, amount: f32) {
-        let r = self.right();
-        self.target += r * amount;
-        self.eye += r * amount;
-    }
-    pub fn lift(&mut self, amount: f32) {
-        self.target.z += amount;
-        self.eye.z += amount;
+    pub fn dolly(&mut self, amount: f32) { let f = self.forward(); self.target += f * amount; self.eye += f * amount; }
+    pub fn strafe(&mut self, amount: f32) { let r = self.right(); self.target += r * amount; self.eye += r * amount; }
+    pub fn lift(&mut self, amount: f32) { self.target.z += amount; self.eye.z += amount; }
+
+    /// Переносит точку вращения на выбранную точку, сохраняя положение камеры
+    pub fn set_pivot(&mut self, point: Vec3) {
+        let v = self.eye - point;
+        let d = v.length().max(0.05);
+        self.target = point;
+        self.distance = d;
+        self.pitch = (v.z / d).asin().clamp(-1.55, 1.55);
+        self.yaw = v.y.atan2(v.x);
     }
 
     pub fn handle_button(&mut self, button: MouseButton, state: ElementState, pos: (f64, f64)) {
@@ -100,8 +89,7 @@ impl Camera {
                 self.update_eye();
             }
             DragMode::Pan => {
-                let r = self.right();
-                let u = self.up();
+                let r = self.right(); let u = self.up();
                 let s = self.distance * 0.0016;
                 self.target -= r * (dx as f32) * s;
                 self.target += u * (dy as f32) * s;
@@ -111,7 +99,6 @@ impl Camera {
         }
     }
 
-    /// Колесо: зум, а на минимуме — dolly вперёд (не упираемся)
     pub fn handle_scroll(&mut self, delta: MouseScrollDelta) {
         let y = match delta {
             MouseScrollDelta::LineDelta(_, y) => y as f64,
@@ -119,12 +106,8 @@ impl Camera {
         };
         let factor = (-y * 0.15).exp() as f32;
         let newdist = self.distance * factor;
-        if newdist < 0.05 {
-            self.dolly(self.distance * 0.25);
-        } else {
-            self.distance = newdist.clamp(0.05, 1e6);
-            self.update_eye();
-        }
+        if newdist < 0.05 { self.dolly(self.distance * 0.25); }
+        else { self.distance = newdist.clamp(0.05, 1e6); self.update_eye(); }
     }
 
     pub fn fit(&mut self, center: Vec3, size: f32) {
@@ -139,7 +122,6 @@ impl Camera {
         self.update_eye();
     }
 
-    /// Полёт к точке: пивот = точка, камера продвигается к ней
     pub fn fly_to(&mut self, point: Vec3) {
         let d = (point - self.eye).length();
         self.target = point;

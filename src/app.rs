@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc::{self, Receiver}};
 use std::io::{BufWriter, Write};
-use glam::{Mat4, Vec3};
+use las::Write as LasWrite;
+use glam::Vec3;
 use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::loaders::format_detect::{self, PointCloudFormat};
@@ -158,24 +159,53 @@ impl App {
     pub fn export_active(&mut self) {
         let Some(c) = self.clouds.get(self.active) else { self.status_message = "Нет облака для экспорта".to_string(); return; };
         let Some(path) = rfd::FileDialog::new()
-            .set_file_name(format!("{}_view.xyz", c.name))
-            .add_filter("XYZ (X Y Z R G B)", &["xyz", "txt"])
+            .set_file_name(format!("{}_view", c.name))
+            .add_filter("LAS", &["las"])
+            .add_filter("LAZ", &["laz"])
+            .add_filter("XYZ", &["xyz", "txt"])
             .save_file() else { return; };
-        let res = (|| -> std::io::Result<()> {
-            let mut w = BufWriter::new(std::fs::File::create(&path)?);
-            for p in &c.points {
-                writeln!(w, "{:.3} {:.3} {:.3} {} {} {}",
-                    p.position[0] as f64 + c.origin[0],
-                    p.position[1] as f64 + c.origin[1],
-                    p.position[2] as f64 + c.origin[2],
-                    (p.color[0] * 255.0).clamp(0.0, 255.0) as u8,
-                    (p.color[1] * 255.0).clamp(0.0, 255.0) as u8,
-                    (p.color[2] * 255.0).clamp(0.0, 255.0) as u8)?;
-            }
-            w.flush()
-        })();
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("xyz").to_lowercase();
+        let n = c.points.len();
+        let res: Result<(), String> = if ext == "las" || ext == "laz" {
+            (|| -> Result<(), String> {
+                let mut header = las::Header::default();
+                if let Ok(f) = las::point::Format::new(3) { header.set_point_format(f); }
+                let mut w = las::Writer::from_path(&path, header).map_err(|e| e.to_string())?;
+                for p in &c.points {
+                    let pt = las::Point {
+                        x: p.position[0] as f64 + c.origin[0],
+                        y: p.position[1] as f64 + c.origin[1],
+                        z: p.position[2] as f64 + c.origin[2],
+                        color: Some(las::Color {
+                            red: (p.color[0] * 65535.0).clamp(0.0, 65535.0) as u16,
+                            green: (p.color[1] * 65535.0).clamp(0.0, 65535.0) as u16,
+                            blue: (p.color[2] * 65535.0).clamp(0.0, 65535.0) as u16,
+                        }),
+                        ..Default::default()
+                    };
+                    w.write(pt).map_err(|e| e.to_string())?;
+                }
+                w.close().map_err(|e| e.to_string())?;
+                Ok(())
+            })()
+        } else {
+            (|| -> Result<(), String> {
+                let mut w = BufWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
+                for p in &c.points {
+                    writeln!(w, "{:.3} {:.3} {:.3} {} {} {}",
+                        p.position[0] as f64 + c.origin[0],
+                        p.position[1] as f64 + c.origin[1],
+                        p.position[2] as f64 + c.origin[2],
+                        (p.color[0] * 255.0).clamp(0.0, 255.0) as u8,
+                        (p.color[1] * 255.0).clamp(0.0, 255.0) as u8,
+                        (p.color[2] * 255.0).clamp(0.0, 255.0) as u8
+                    ).map_err(|e| e.to_string())?;
+                }
+                w.flush().map_err(|e| e.to_string())
+            })()
+        };
         self.status_message = match res {
-            Ok(_) => format!("Экспортировано {} точек (текущее отображение)", c.points.len()),
+            Ok(_) => format!("Экспортировано {} точек в {}", n, ext.to_uppercase()),
             Err(e) => format!("Ошибка экспорта: {}", e),
         };
     }
@@ -453,7 +483,7 @@ impl App {
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                         ui.painter().circle_stroke(r.center(), 5.0, egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(51, 230, 255)));
-                        ui.label("Сфера вращения (пивот)");
+                        ui.label("Пивот: сфера + оси X/Y/Z");
                     });
                     ui.separator();
                     if let Some(c) = self.clouds.get(self.active) {
@@ -464,44 +494,18 @@ impl App {
             self.show_legend = open;
         }
 
-        // GIZMO ОСЕЙ (левый угол viewport, учитывает поворот камеры)
-        {
-            let rect = ctx.available_rect();
-            let center = egui::pos2(rect.left() + 56.0, rect.bottom() - 170.0);
-            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("gizmo")));
-            let eye_dir = Vec3::new(self.view_yaw.cos() * self.view_pitch.cos(), self.view_yaw.sin() * self.view_pitch.cos(), self.view_pitch.sin());
-            let view = Mat4::look_at_rh(eye_dir, Vec3::ZERO, Vec3::Z);
-            let axes = [
-                (Vec3::X, egui::Color32::from_rgb(255, 80, 80), "X"),
-                (Vec3::Y, egui::Color32::from_rgb(80, 255, 80), "Y"),
-                (Vec3::Z, egui::Color32::from_rgb(90, 140, 255), "Z"),
-            ];
-            let mut proj: Vec<(f32, Vec3, egui::Color32, &str)> = axes.iter()
-                .map(|(a, c, n)| { let v = view.transform_vector3(*a); (v.z, *a, *c, *n) })
-                .collect();
-            proj.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-            painter.circle_filled(center, 40.0, egui::Color32::from_black_alpha(110));
-            for (_, a, col, name) in proj {
-                let v = view.transform_vector3(a);
-                let end = center + egui::vec2(v.x, -v.y) * 30.0;
-                painter.line_segment([center, end], egui::Stroke::new(2.5_f32, col));
-                painter.text(end + egui::vec2(4.0, -6.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(13.0), col);
-            }
-        }
-
         egui::Area::new(egui::Id::new("coords")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0)).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(&ctx.style()).show(ui, |ui| {
                 if let Some([x, y, z]) = self.cursor_world {
-                    ui.label(format!("X: {:.3}", x));
-                    ui.label(format!("Y: {:.3}", y));
-                    ui.label(format!("Z: {:.3}", z));
+                    ui.label(format!("X: {:.3}   Y: {:.3}   Z: {:.3}", x, y, z));
                 } else {
                     ui.label("Курсор вне облака");
                 }
             });
         });
 
-        egui::Area::new(egui::Id::new("hints")).anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+        let hr = ctx.available_rect();
+        egui::Area::new(egui::Id::new("hints")).fixed_pos(egui::pos2(hr.left() + 12.0, hr.bottom() - 132.0)).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(&ctx.style()).show(ui, |ui| {
                 ui.label("ЛКМ — вращение / инструмент");
                 ui.label("ПКМ/СКМ — панорама");
