@@ -14,6 +14,7 @@ pub enum Tool { Navigate, Measure, Select }
 
 pub struct App {
     pub clouds: Vec<PointCloud>,
+    full: Vec<PointCloud>,
     pub visible: Vec<bool>,
     pub active: usize,
     pub walls: Vec<WallPolyline>,
@@ -32,6 +33,7 @@ pub struct App {
     pub cloud_dirty: bool,
     pub rect: Option<((f32, f32), (f32, f32))>,
     pub show_state: bool,
+    pub show_legend: bool,
     pub shown_points: u64,
     pub cpu_usage: f32,
     pub mem_used: u64,
@@ -41,6 +43,7 @@ pub struct App {
     pub classified: bool,
     pub classes: Vec<u8>,
     pub class_counts: [u64; 8],
+    pub class_visible: [bool; 8],
     classify_rx: Option<Receiver<Vec<u8>>>,
     load_rx: Option<Receiver<Result<PointCloud, String>>>,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
@@ -62,14 +65,15 @@ fn load_cloud(path: &Path) -> Result<PointCloud, String> {
 impl App {
     pub fn new() -> Self {
         Self {
-            clouds: Vec::new(), visible: Vec::new(), active: 0,
+            clouds: Vec::new(), full: Vec::new(), visible: Vec::new(), active: 0,
             walls: Vec::new(), walls_visible: true, walls_dirty: false,
             status_message: "Готов.".to_string(), is_loading: false, is_processing: false,
             view_cmd: None, tool: Tool::Navigate, picks: Vec::new(), measurements: Vec::new(),
             selection: Vec::new(), selection_dirty: false, measure_dirty: false, cloud_dirty: false,
-            rect: None, show_state: false, shown_points: 0, cpu_usage: 0.0, mem_used: 0, mem_total: 0,
-            cursor_world: None, is_classifying: false, classified: false, classes: Vec::new(),
-            class_counts: [0; 8], classify_rx: None,
+            rect: None, show_state: false, show_legend: true, shown_points: 0,
+            cpu_usage: 0.0, mem_used: 0, mem_total: 0, cursor_world: None,
+            is_classifying: false, classified: false, classes: Vec::new(),
+            class_counts: [0; 8], class_visible: [true; 8], classify_rx: None,
             load_rx: None, temp_walls_ref: None, temp_status_ref: None,
         }
     }
@@ -95,14 +99,39 @@ impl App {
 
     pub fn add_cloud(&mut self, cloud: PointCloud) -> (Vec3, f32) {
         let c = cloud.center(); let s = cloud.size().length().max(1.0);
-        self.clouds.push(cloud); self.visible.push(true); self.active = self.clouds.len() - 1;
+        self.full.push(cloud.clone());
+        self.clouds.push(cloud);
+        self.visible.push(true);
+        self.active = self.clouds.len() - 1;
         self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
+        self.class_visible = [true; 8];
         (c, s)
     }
 
     pub fn center_active(&self) -> Option<(Vec3, f32)> {
         let c = self.clouds.get(self.active)?;
         Some((c.center(), c.size().length().max(1.0)))
+    }
+
+    /// Пересобирает отображаемое облако из полного, учитывая видимость классов и раскраску.
+    fn rebuild_display(&mut self) {
+        let idx = self.active;
+        if idx >= self.full.len() { return; }
+        let classified = self.classified;
+        let vis = self.class_visible;
+        let src = &self.full[idx];
+        let mut pts: Vec<Point> = Vec::with_capacity(src.points.len());
+        for (i, p) in src.points.iter().enumerate() {
+            let cl = if classified { self.classes.get(i).copied().unwrap_or(3) as usize } else { 0usize };
+            if classified && cl < 8 && !vis[cl] { continue; }
+            let color = if classified && cl < 8 { classify::CLASS_COLORS[cl] } else { p.color };
+            pts.push(Point { position: p.position, color, intensity: p.intensity });
+        }
+        let d = &mut self.clouds[idx];
+        d.points = pts;
+        d.origin = src.origin;
+        d.recalc_bounds();
+        self.cloud_dirty = true;
     }
 
     pub fn add_pick(&mut self, p: Vec3) {
@@ -131,24 +160,28 @@ impl App {
 
     pub fn crop_keep(&mut self) {
         if self.selection.is_empty() { return; }
-        let c = &mut self.clouds[self.active];
-        let new: Vec<Point> = self.selection.iter().filter_map(|&i| c.points.get(i).copied()).collect();
-        c.points = new; c.recalc_bounds();
-        self.selection.clear(); self.selection_dirty = true; self.cloud_dirty = true;
+        let idx = self.active;
+        let new: Vec<Point> = self.selection.iter().filter_map(|&i| self.clouds[idx].points.get(i).copied()).collect();
+        self.full[idx].points = new;
+        self.full[idx].recalc_bounds();
+        self.selection.clear(); self.selection_dirty = true;
         self.classified = false; self.classes.clear();
+        self.rebuild_display();
         self.status_message = "Обрезано: оставлено выделенное".to_string();
     }
 
     pub fn crop_remove(&mut self) {
         if self.selection.is_empty() { return; }
-        let c = &mut self.clouds[self.active];
-        let mut mask = vec![false; c.points.len()];
+        let idx = self.active;
+        let n = self.clouds[idx].points.len();
+        let mut mask = vec![false; n];
         for &i in &self.selection { if i < mask.len() { mask[i] = true; } }
         let mut k = 0;
-        c.points.retain(|_| { let keep = !mask[k]; k += 1; keep });
-        c.recalc_bounds();
-        self.selection.clear(); self.selection_dirty = true; self.cloud_dirty = true;
+        self.full[idx].points.retain(|_| { let keep = !mask[k]; k += 1; keep });
+        self.full[idx].recalc_bounds();
+        self.selection.clear(); self.selection_dirty = true;
         self.classified = false; self.classes.clear();
+        self.rebuild_display();
         self.status_message = "Обрезано: удалено выделенное".to_string();
     }
 
@@ -175,43 +208,34 @@ impl App {
         if self.is_classifying { return; }
         self.is_classifying = true;
         self.status_message = "Классификация...".to_string();
-        let c = &self.clouds[self.active];
+        let c = &self.full[self.active];
         let points = c.points.clone();
         let mn = [c.bounds_min.x, c.bounds_min.y, c.bounds_min.z];
         let mx = [c.bounds_max.x, c.bounds_max.y, c.bounds_max.z];
         let (tx, rx) = mpsc::channel();
         self.classify_rx = Some(rx);
-        std::thread::spawn(move || {
-            let cl = classify::classify(&points, mn, mx);
-            let _ = tx.send(cl);
-        });
+        std::thread::spawn(move || { let _ = tx.send(classify::classify(&points, mn, mx)); });
     }
 
     pub fn apply_classes(&mut self, classes: Vec<u8>) {
         let mut counts = [0u64; 8];
-        {
-            let c = &mut self.clouds[self.active];
-            for (i, cl) in classes.iter().enumerate() {
-                let cl = *cl as usize;
-                if cl < 8 {
-                    counts[cl] += 1;
-                    if let Some(p) = c.points.get_mut(i) { p.color = classify::CLASS_COLORS[cl]; }
-                }
-            }
-        }
+        for cl in &classes { let k = *cl as usize; if k < 8 { counts[k] += 1; } }
         self.classes = classes;
         self.class_counts = counts;
         self.classified = true;
-        self.cloud_dirty = true;
+        self.class_visible = [true; 8];
+        self.rebuild_display();
         self.status_message = "Классификация завершена".to_string();
     }
 
-    fn legend_row(ui: &mut egui::Ui, color: egui::Color32, label: &str) {
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-            ui.painter().rect_filled(r, 2.0, color);
-            ui.label(label);
-        });
+    fn swatch(ui: &mut egui::Ui, color: egui::Color32) {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+        ui.painter().rect_filled(r, 2.0, color);
+    }
+
+    fn class_color(k: usize) -> egui::Color32 {
+        let c = classify::CLASS_COLORS[k];
+        egui::Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {
@@ -271,6 +295,7 @@ impl App {
                 if ui.button("Изо").clicked() { self.view_cmd = Some(ViewCmd::Iso); }
                 ui.separator();
                 if ui.button("📊 Состояние").clicked() { self.show_state = !self.show_state; }
+                if ui.button("🗂 Легенда").clicked() { self.show_legend = !self.show_legend; }
                 ui.separator();
                 ui.label(&self.status_message);
             });
@@ -329,26 +354,46 @@ impl App {
             });
         }
 
-        egui::Area::new(egui::Id::new("legend")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 12.0)).order(egui::Order::Foreground).show(ctx, |ui| {
-            egui::Frame::popup(&ctx.style()).show(ui, |ui| {
-                ui.set_width(240.0);
-                ui.label(egui::RichText::new("Легенда").strong());
-                if self.classified {
-                    for k in 1..8 {
-                        let c = classify::CLASS_COLORS[k];
-                        Self::legend_row(ui, egui::Color32::from_rgb((c[0]*255.0) as u8, (c[1]*255.0) as u8, (c[2]*255.0) as u8), classify::CLASS_NAMES[k]);
+        // ПЛАВАЮЩАЯ ЛЕГЕНДА: ниже панели инструментов, перетаскивается, не налазит на UI
+        if self.show_legend {
+            let mut open = true;
+            egui::Window::new("Легенда")
+                .open(&mut open)
+                .movable(true)
+                .collapsible(true)
+                .default_pos(egui::pos2(300.0, 96.0))
+                .default_size(egui::vec2(260.0, 320.0))
+                .show(ctx, |ui| {
+                    if self.classified {
+                        ui.label(egui::RichText::new("Классы (чекбокс = видимость)").strong());
+                        let mut changed = false;
+                        for k in 1..8 {
+                            ui.horizontal(|ui| {
+                                Self::swatch(ui, Self::class_color(k));
+                                if ui.checkbox(&mut self.class_visible[k], format!("{} ({})", classify::CLASS_NAMES[k], self.class_counts[k])).changed() {
+                                    changed = true;
+                                }
+                            });
+                        }
+                        if changed { self.rebuild_display(); }
+                        ui.separator();
+                    } else {
+                        ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(200, 200, 200)); ui.label("Облако (RGB)"); });
                     }
-                } else {
-                    Self::legend_row(ui, egui::Color32::from_rgb(200, 200, 200), "Облако (RGB)");
-                }
-                Self::legend_row(ui, egui::Color32::from_rgb(255, 204, 0), "Стены");
-                Self::legend_row(ui, egui::Color32::from_rgb(0, 255, 255), "Выделение");
-                Self::legend_row(ui, egui::Color32::from_rgb(255, 0, 255), "Измерения");
-                if let Some(c) = self.clouds.get(self.active) {
-                    ui.label(format!("Активное: {} ({} pts)", c.name, c.points.len()));
-                }
-            });
-        });
+                    ui.horizontal(|ui| {
+                        Self::swatch(ui, egui::Color32::from_rgb(255, 204, 0));
+                        ui.checkbox(&mut self.walls_visible, "Стены");
+                    });
+                    ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(0, 255, 255)); ui.label("Выделение"); });
+                    ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(255, 0, 255)); ui.label("Измерения"); });
+                    ui.separator();
+                    if let Some(c) = self.clouds.get(self.active) {
+                        ui.label(format!("Активное: {}", c.name));
+                        ui.label(format!("Точек: {}", c.points.len()));
+                    }
+                });
+            self.show_legend = open;
+        }
 
         egui::Area::new(egui::Id::new("coords")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0)).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(&ctx.style()).show(ui, |ui| {
@@ -367,6 +412,7 @@ impl App {
                 ui.label("ЛКМ — вращение / инструмент");
                 ui.label("ПКМ/СКМ — панорама");
                 ui.label("Колесо — зум (LOD)");
+                ui.label("2×СКМ — вписать");
                 ui.label("2×ЛКМ — лететь к точке");
             });
         });
