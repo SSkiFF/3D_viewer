@@ -178,9 +178,16 @@ impl ApplicationHandler for State {
                 self.last_frame = Instant::now();
 
                 // Адаптивный бюджет точек: держим кадр быстрым на любом железе
-                if frame_ms > 45.0 { self.budget *= 0.90; }
-                else if frame_ms < 22.0 { self.budget *= 1.04; }
-                self.budget = self.budget.clamp(4_000_000.0, 12_000_000.0);
+                let hw = self.render_state.as_ref().map(|r| r.hardware).unwrap_or(false);
+                if hw {
+                    // 60% всей физической RAM под точки; GPU рисуем на полную
+                    let ram_pts = (self.sys.total_memory() as f64 * 0.60 / 28.0) as f32;
+                    self.budget = ram_pts.clamp(4_000_000.0, 400_000_000.0);
+                } else {
+                    if frame_ms > 45.0 { self.budget *= 0.90; }
+                    else if frame_ms < 22.0 { self.budget *= 1.04; }
+                    self.budget = self.budget.clamp(4_000_000.0, 12_000_000.0);
+                }
 
                 if !self.keys.is_empty() && !self.egui_context.wants_keyboard_input() {
                     let mut speed = (self.camera.distance * 1.5).clamp(0.5, 60.0);

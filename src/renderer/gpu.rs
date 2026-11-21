@@ -12,8 +12,6 @@ const UPLOAD_CELLS_PER_FRAME: usize = 10;
 
 pub struct TilePlan { cells: Vec<Vec<u32>> }
 
-/// Разбивка на ячейки + ПЕРЕМЕШИВАНИЕ внутри ячейки,
-/// чтобы draw(0..n) давал равномерную выборку (без «лент» и квадратов).
 pub fn plan_tiles(points: &[Point], min: Vec3, max: Vec3) -> TilePlan {
     let nx = GRID;
     let ncell = nx * nx;
@@ -68,6 +66,7 @@ pub struct RenderState {
     pub device: Device,
     pub queue: Queue,
     pub config: SurfaceConfiguration,
+    pub hardware: bool,
     point_pipeline: RenderPipeline,
     line_pipeline: RenderPipeline,
     uniform_buffer: Buffer,
@@ -79,6 +78,7 @@ pub struct RenderState {
     selection_chunks: Vec<(Buffer, u32)>,
     wall_line: Option<(Buffer, u32)>,
     measure_line: Option<(Buffer, u32)>,
+    section_line: Option<(Buffer, u32)>,
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
 }
@@ -92,6 +92,8 @@ impl RenderState {
             force_fallback_adapter: false,
             compatible_surface: Some(&surface),
         }).await.expect("adapter");
+        let info = adapter.get_info();
+        let hardware = matches!(info.device_type, DeviceType::DiscreteGpu | DeviceType::IntegratedGpu);
         let (device, queue) = adapter.request_device(&DeviceDescriptor {
             label: None, required_features: Features::empty(),
             required_limits: adapter.limits(),
@@ -177,16 +179,17 @@ impl RenderState {
             depth_stencil: None, multisample: MultisampleState::default(), multiview: None, cache: None,
         });
         Self {
-            surface, device, queue, config, point_pipeline, line_pipeline,
+            surface, device, queue, config, hardware,
+            point_pipeline, line_pipeline,
             uniform_buffer, uniform_bind_group,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
-            budget: 2_500_000.0,
-            selection_chunks: Vec::new(), wall_line: None, measure_line: None,
+            budget: 6_000_000.0,
+            selection_chunks: Vec::new(), wall_line: None, measure_line: None, section_line: None,
             last_shown: 0, egui_renderer,
         }
     }
 
-        pub fn set_budget(&mut self, b: f32) { self.budget = b.clamp(4_000_000.0, 12_000_000.0); }
+    pub fn set_budget(&mut self, b: f32) { self.budget = b.clamp(4_000_000.0, 400_000_000.0); }
 
     pub fn resize(&mut self, s: winit::dpi::PhysicalSize<u32>) {
         if s.width > 0 && s.height > 0 {
@@ -278,6 +281,16 @@ impl RenderState {
         self.measure_line = self.lines_buf(&v);
     }
 
+    pub fn update_section(&mut self, seg: Option<(Vec3, Vec3)>) {
+        match seg {
+            Some((a, b)) => {
+                let v = vec![LineVertex { start: a.to_array(), end: b.to_array(), color: [0.2, 1.0, 0.4] }];
+                self.section_line = self.lines_buf(&v);
+            }
+            None => { self.section_line = None; }
+        }
+    }
+
     pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool, win_w: u32, _win_h: u32) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
@@ -293,7 +306,6 @@ impl RenderState {
         let eff_ppp = ppp * (self.config.width as f32 / win_w.max(1) as f32);
         let sd = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point: eff_ppp };
 
-        // Единая плотность для ВСЕХ тайлов по степени приближения → без квадратов и дыр
         let planes = frustum(&vp);
         let sh = self.config.height as f32;
         let tan_half = (camera.fovy * 0.5).tan().max(0.01);
@@ -303,7 +315,6 @@ impl RenderState {
             if !visible.get(ci).copied().unwrap_or(true) { continue; }
             for (ti, t) in tiles.iter().enumerate() {
                 if !aabb_visible(&planes, t.min, t.max) { continue; }
-                // Ближайшая точка тайла к камере (корректно для крупных тайлов под камерой)
                 let near = Vec3::new(
                     t.min.x.max(camera.eye.x).min(t.max.x),
                     t.min.y.max(camera.eye.y).min(t.max.y),
@@ -318,7 +329,6 @@ impl RenderState {
                 list.push((ci, ti, d0, t.count));
             }
         }
-        // Пол 4 000 000 точек на экране; сверху — адаптивный бюджет
         let m = if total0 < 4_000_000.0 { 4_000_000.0 / total0.max(1.0) }
                 else if total0 > self.budget { self.budget / total0 }
                 else { 1.0 };
@@ -344,6 +354,7 @@ impl RenderState {
             rp.set_pipeline(&self.line_pipeline);
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
             if let Some((b, c)) = &self.measure_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+            if let Some((b, c)) = &self.section_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
         }
         self.last_shown = shown;
         if !paint_jobs.is_empty() {
