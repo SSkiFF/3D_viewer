@@ -336,7 +336,7 @@ impl RenderState {
                 let dist = (c - camera.eye).length().max(0.1);
                 let extent = (t.max - t.min).length().max(0.1);
                 let px = extent * sh / (2.0 * dist * tan_half);
-                let want = (px * px * 0.35).clamp(150.0, t.count as f32);
+                let want = (px * px * 0.35).min(t.count as f32).max(1.0);
                 total += want;
                 list.push((ci, ti, want));
             }
@@ -355,7 +355,7 @@ impl RenderState {
             rp.set_bind_group(0, &self.uniform_bind_group, &[]);
             for (ci, ti, want) in &list {
                 let t = &self.tiles[*ci][*ti];
-                let n = ((*want * scale) as u32).clamp(1, t.count);
+                let n = ((*want * scale) as u32).min(t.count).max(1);
                 rp.set_vertex_buffer(0, t.buffer.slice(..));
                 rp.draw(0..n, 0..1);
                 shown += n as u64;

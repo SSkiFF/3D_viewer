@@ -59,7 +59,7 @@ impl Camera {
         let d = v.length().max(0.05);
         self.target = point;
         self.distance = d;
-        self.pitch = (v.z / d).asin().clamp(-1.55, 1.55);
+        self.pitch = (v.z / d).clamp(-1.0, 1.0).asin().clamp(-1.55, 1.55);
         self.yaw = v.y.atan2(v.x);
     }
 
