@@ -38,7 +38,7 @@ impl RenderState {
         }).await.expect("adapter");
         let (device, queue) = adapter.request_device(&DeviceDescriptor {
             label: None, required_features: Features::empty(),
-            required_limits: Limits::downlevel_webgl2_defaults(),
+                        required_limits: adapter.limits(),
             memory_hints: MemoryHints::MemoryUsage,
         }, None).await.expect("device");
         device.on_uncaptured_error(Box::new(|e| {
@@ -51,7 +51,8 @@ impl RenderState {
         let fmt = caps.formats.iter().find(|f| f.is_srgb()).copied().unwrap_or(caps.formats[0]);
         let config = SurfaceConfiguration {
             usage: TextureUsages::RENDER_ATTACHMENT, format: fmt,
-            width: window.inner_size().width.max(1), height: window.inner_size().height.max(1),
+            width: window.inner_size().width.max(1).min(device.limits().max_texture_dimension_2d),
+            height: window.inner_size().height.max(1).min(device.limits().max_texture_dimension_2d),
             present_mode: caps.present_modes[0], desired_maximum_frame_latency: 2,
             alpha_mode: caps.alpha_modes[0], view_formats: vec![],
         };
@@ -128,7 +129,9 @@ impl RenderState {
 
     pub fn resize(&mut self, s: winit::dpi::PhysicalSize<u32>) {
         if s.width > 0 && s.height > 0 {
-            self.config.width = s.width; self.config.height = s.height;
+            let max_dim = self.device.limits().max_texture_dimension_2d;
+            self.config.width = s.width.max(1).min(max_dim);
+            self.config.height = s.height.max(1).min(max_dim);
             self.surface.configure(&self.device, &self.config);
         }
     }
