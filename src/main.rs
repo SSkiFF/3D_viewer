@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use glam::{Vec3, Vec4};
 use rayon::prelude::*;
-use crate::data::point_cloud::{Point, PointCloud};
+use crate::data::point_cloud::Point;
 use crate::renderer::gpu::RenderState;
 use crate::renderer::camera::Camera;
 use crate::app::{ViewCmd, Tool};
@@ -41,7 +41,6 @@ struct State {
     last_cursor_pick: Instant,
     keys: HashSet<KeyCode>,
     last_frame: Instant,
-    removals: Vec<usize>,
     view_active: bool,
     view_center: Vec3,
     view_radius: f32,
@@ -85,7 +84,6 @@ impl ApplicationHandler for State {
                     self.camera.handle_move(self.last_cursor);
                     self.window.request_redraw();
                 }
-                // Координаты: ближайшая точка в экранном пространстве (надёжно)
                 if self.last_cursor_pick.elapsed().as_millis() > 100 {
                     self.last_cursor_pick = Instant::now();
                     if let Some(c) = self.app.clouds.get(self.app.active) {
@@ -123,20 +121,32 @@ impl ApplicationHandler for State {
                         match self.app.tool {
                             Tool::Navigate => {
                                 if button == MouseButton::Left {
-                                    let now = Instant::now();
-                                    let dbl = self.last_left.map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
-                                    if dbl {
+                                    let ctrl = self.keys.contains(&KeyCode::ControlLeft) || self.keys.contains(&KeyCode::ControlRight);
+                                    if ctrl {
+                                        // Ctrl+ЛКМ — поставить пивот (точку вращения) на точку под курсором
                                         if let Some(c) = self.app.clouds.get(self.app.active) {
                                             let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
                                             if let Some(i) = interact::pick(c, o, d) {
-                                                self.camera.fly_to(Vec3::from(c.points[i].position));
-                                                self.app.status_message = "Полёт к точке".to_string();
+                                                self.camera.set_pivot(Vec3::from(c.points[i].position));
+                                                self.app.status_message = "Пивот установлен на точке".to_string();
                                             }
                                         }
-                                        self.last_left = None;
                                     } else {
-                                        self.last_left = Some(now);
-                                        self.camera.handle_button(button, state, pos);
+                                        let now = Instant::now();
+                                        let dbl = self.last_left.map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
+                                        if dbl {
+                                            if let Some(c) = self.app.clouds.get(self.app.active) {
+                                                let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
+                                                if let Some(i) = interact::pick(c, o, d) {
+                                                    self.camera.fly_to(Vec3::from(c.points[i].position));
+                                                    self.app.status_message = "Полёт к точке".to_string();
+                                                }
+                                            }
+                                            self.last_left = None;
+                                        } else {
+                                            self.last_left = Some(now);
+                                            self.camera.handle_button(button, state, pos);
+                                        }
                                     }
                                 } else {
                                     self.camera.handle_button(button, state, pos);
@@ -232,7 +242,10 @@ impl ApplicationHandler for State {
                     match r {
                         Ok(cloud) => {
                             let (c, s) = self.app.add_cloud(cloud);
-                            if let Some(rs) = &mut self.render_state { rs.add_cloud(&self.app.clouds[self.app.active]); }
+                            if let Some(rs) = &mut self.render_state {
+                                rs.add_cloud(&self.app.clouds[self.app.active]);
+                                rs.clear_detail();
+                            }
                             self.camera.fit(c, s);
                             self.view_active = false;
                             self.app.status_message = format!("Загружено: {} точек", self.app.clouds[self.app.active].points.len());
@@ -241,22 +254,22 @@ impl ApplicationHandler for State {
                     }
                 }
 
-                // LOD + локальный full-res вокруг камеры при приближении
+                // Контекст (всё облако) + локальная детализация ПОВЕРХ при приближении
                 let active_size = self.app.clouds.get(self.app.active).map(|c| c.size().length().max(1.0)).unwrap_or(1.0);
                 let ratio = self.camera.distance / active_size;
-                let desired = if ratio > 1.0 { 0usize } else if ratio > 0.35 { 1 } else { 2 };
-                let mut view_clouds: Vec<PointCloud> = Vec::new();
-                if desired == 2 {
+                let ctx_level = if ratio > 1.0 { 0usize } else if ratio > 0.35 { 1 } else { 0 };
+                if ratio < 0.35 {
                     if let Some(disp) = self.app.clouds.get(self.app.active) {
-                        let radius = (self.camera.distance * 3.0).clamp(1.0, 200.0);
+                        let radius = (self.camera.distance * 3.0).clamp(2.0, 300.0);
+                        let rr = self.view_radius.max(0.001);
                         let need = !self.view_active
                             || (self.view_center - self.camera.target).length() > self.view_radius * 0.3
-                            || (self.camera.distance / self.view_radius.max(0.001)) < 0.7
-                            || (self.camera.distance / self.view_radius.max(0.001)) > 1.4;
+                            || (self.camera.distance / rr) < 0.7
+                            || (self.camera.distance / rr) > 1.4;
                         if need {
                             let center = self.camera.target;
                             let r2 = radius * radius;
-                            let budget = 1_200_000usize;
+                            let budget = 2_000_000usize;
                             let src = &disp.points;
                             let chunk = (src.len() / 16).max(1);
                             let parts: Vec<Vec<Point>> = src.par_chunks(chunk).map(|ch| {
@@ -278,13 +291,7 @@ impl ApplicationHandler for State {
                                 if v.len() > take { v.truncate(take); }
                                 pts.append(&mut v);
                             }
-                            let mut vc = PointCloud::new(disp.name.clone());
-                            vc.origin = disp.origin;
-                            vc.points = pts;
-                            vc.bounds_min = disp.bounds_min;
-                            vc.bounds_max = disp.bounds_max;
-                            view_clouds.push(vc);
-                            if let Some(rs) = &mut self.render_state { rs.replace_cloud(self.app.active, &view_clouds[0]); }
+                            if let Some(rs) = &mut self.render_state { rs.update_detail(&pts); }
                             self.view_active = true;
                             self.view_center = center;
                             self.view_radius = radius;
@@ -292,26 +299,23 @@ impl ApplicationHandler for State {
                     }
                 } else if self.view_active {
                     self.view_active = false;
-                    if let (Some(rs), Some(disp)) = (&mut self.render_state, self.app.clouds.get(self.app.active)) {
-                        rs.replace_cloud(self.app.active, disp);
-                    }
+                    if let Some(rs) = &mut self.render_state { rs.clear_detail(); }
                 }
-                if let Some(rs) = &mut self.render_state {
-                    let slice: &[PointCloud] = if self.view_active && !view_clouds.is_empty() { &view_clouds } else { &self.app.clouds };
-                    rs.ensure_lod(slice, desired);
-                }
+                if let Some(rs) = &mut self.render_state { rs.ensure_lod(&self.app.clouds, ctx_level); }
 
-                // Удаление из GPU (индексы до сдвига)
                 if !self.app.pending_removals.is_empty() {
                     let rem = std::mem::take(&mut self.app.pending_removals);
                     if let Some(rs) = &mut self.render_state {
                         for i in rem { rs.remove_cloud(i); }
+                        rs.clear_detail();
                     }
+                    self.view_active = false;
                 }
 
                 if self.app.cloud_dirty {
                     if let Some(rs) = &mut self.render_state {
                         if let Some(disp) = self.app.clouds.get(self.app.active) { rs.replace_cloud(self.app.active, disp); }
+                        rs.clear_detail();
                     }
                     self.app.cloud_dirty = false;
                     self.view_active = false;
@@ -330,7 +334,7 @@ impl ApplicationHandler for State {
                     self.app.measure_dirty = false;
                 }
 
-                // Сфера-пивот
+                // Пивот: сфера + оси в точке вращения
                 let pr = (self.camera.distance * 0.03).clamp(0.02, 5.0);
                 let need_pivot = match self.last_pivot {
                     Some((c, r)) => (c - self.camera.target).length() > r * 0.1 || (r - pr).abs() > r * 0.1,
@@ -387,7 +391,7 @@ fn main() -> anyhow::Result<()> {
         egui_state: Some(egui_state), egui_context,
         last_middle: None, last_left: None, last_cursor: (0.0, 0.0),
         sys: sysinfo::System::new(), last_stats: Instant::now(), last_cursor_pick: Instant::now(),
-        keys: HashSet::new(), last_frame: Instant::now(), removals: Vec::new(),
+        keys: HashSet::new(), last_frame: Instant::now(),
         view_active: false, view_center: Vec3::ZERO, view_radius: 0.0, last_pivot: None,
     };
     event_loop.run_app(&mut state)?;
