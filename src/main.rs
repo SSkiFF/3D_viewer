@@ -113,7 +113,6 @@ impl ApplicationHandler for State {
                                     let now = Instant::now();
                                     let dbl = self.last_left.map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
                                     if ctrl || dbl {
-                                        // Двойной клик ЛКМ (или Ctrl+ЛКМ) — поставить ось вращения
                                         if let Some(c) = self.app.clouds.get(self.app.active) {
                                             let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
                                             if let Some(i) = interact::pick(c, o, d) {
@@ -133,6 +132,14 @@ impl ApplicationHandler for State {
                                     if let Some(c) = self.app.clouds.get(self.app.active) {
                                         let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
                                         if let Some(i) = interact::pick(c, o, d) { self.app.add_pick(Vec3::from(c.points[i].position)); }
+                                    }
+                                } else { self.camera.handle_button(button, state, pos); }
+                            }
+                            Tool::Section => {
+                                if button == MouseButton::Left {
+                                    if let Some(c) = self.app.clouds.get(self.app.active) {
+                                        let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
+                                        if let Some(i) = interact::pick(c, o, d) { self.app.add_section_pick(Vec3::from(c.points[i].position)); }
                                     }
                                 } else { self.camera.handle_button(button, state, pos); }
                             }
@@ -177,10 +184,9 @@ impl ApplicationHandler for State {
                 let dt = (frame_ms / 1000.0).clamp(0.001, 0.1);
                 self.last_frame = Instant::now();
 
-                // Адаптивный бюджет точек: держим кадр быстрым на любом железе
+                // Бюджет точек: 60% физической RAM при реальном GPU, иначе адаптивно
                 let hw = self.render_state.as_ref().map(|r| r.hardware).unwrap_or(false);
                 if hw {
-                    // 60% всей физической RAM под точки; GPU рисуем на полную
                     let ram_pts = (self.sys.total_memory() as f64 * 0.60 / 28.0) as f32;
                     self.budget = ram_pts.clamp(4_000_000.0, 400_000_000.0);
                 } else {
@@ -248,6 +254,17 @@ impl ApplicationHandler for State {
                     }
                     self.app.cloud_dirty = false;
                 }
+
+                if self.app.replan_all {
+                    for i in 0..self.app.clouds.len() {
+                        if let Some(d) = self.app.clouds.get(i) {
+                            let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
+                            if let Some(rs) = &mut self.render_state { rs.replace_cloud(i, plan); }
+                        }
+                    }
+                    self.app.replan_all = false;
+                }
+
                 if self.app.walls_dirty {
                     if let Some(rs) = &mut self.render_state { rs.update_walls(&self.app.walls); }
                     self.app.walls_dirty = false;
@@ -260,6 +277,11 @@ impl ApplicationHandler for State {
                 if self.app.measure_dirty {
                     if let Some(rs) = &mut self.render_state { rs.update_measures(&self.app.measurements); }
                     self.app.measure_dirty = false;
+                }
+                if self.app.section_dirty {
+                    self.app.compute_section();
+                    if let Some(rs) = &mut self.render_state { rs.update_section(self.app.section_seg()); }
+                    self.app.section_dirty = false;
                 }
 
                 if let Some(rs) = &mut self.render_state {

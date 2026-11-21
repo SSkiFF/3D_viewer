@@ -12,7 +12,7 @@ use crate::tools::{wall_finder, exporter, classify};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ViewCmd { Fit, Top, Front, Iso }
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Tool { Navigate, Measure, Select }
+pub enum Tool { Navigate, Measure, Select, Section }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode { Rgb, Bright, Height, Intensity, Mono }
 
@@ -32,10 +32,7 @@ fn ramp(t: f32) -> [f32; 3] {
 fn brighten(c: [f32; 3]) -> [f32; 3] {
     let l = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
     let mut o = [0.0f32; 3];
-    for i in 0..3 {
-        let s = l + (c[i] - l) * 1.7;
-        o[i] = (s * 1.45).clamp(0.0, 1.0);
-    }
+    for i in 0..3 { o[i] = ((l + (c[i] - l) * 1.7) * 1.45).clamp(0.0, 1.0); }
     o
 }
 
@@ -58,6 +55,7 @@ pub struct App {
     pub selection_dirty: bool,
     pub measure_dirty: bool,
     pub cloud_dirty: bool,
+    pub replan_all: bool,
     pub rect: Option<((f32, f32), (f32, f32))>,
     pub show_state: bool,
     pub show_legend: bool,
@@ -77,6 +75,13 @@ pub struct App {
     pub view_yaw: f32,
     pub view_pitch: f32,
     pub pending_removals: Vec<usize>,
+    pub section_a: Option<Vec3>,
+    pub section_b: Option<Vec3>,
+    section_picks: Vec<Vec3>,
+    pub section_thickness: f32,
+    pub show_section: bool,
+    pub section_dirty: bool,
+    pub section_pts: Vec<(f32, f32, [f32; 3])>,
     classify_rx: Option<Receiver<Vec<u8>>>,
     load_rx: Option<Receiver<Result<PointCloud, String>>>,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
@@ -103,12 +108,14 @@ impl App {
             status_message: "Готов.".to_string(), is_loading: false, is_processing: false,
             view_cmd: None, tool: Tool::Navigate, picks: Vec::new(), measurements: Vec::new(),
             selection: Vec::new(), selection_dirty: false, measure_dirty: false, cloud_dirty: false,
-            rect: None, show_state: false, show_legend: true, show_color_menu: false,
+            replan_all: false, rect: None, show_state: false, show_legend: true, show_color_menu: false,
             color_mode: ColorMode::Rgb, mono_colors: Vec::new(), shown_points: 0,
             cpu_usage: 0.0, mem_used: 0, mem_total: 0, cursor_world: None,
             is_classifying: false, classified: false, classes: Vec::new(),
             class_counts: [0; 8], class_visible: [true; 8],
             view_yaw: 0.7, view_pitch: 0.5, pending_removals: Vec::new(),
+            section_a: None, section_b: None, section_picks: Vec::new(),
+            section_thickness: 0.5, show_section: false, section_dirty: false, section_pts: Vec::new(),
             classify_rx: None, load_rx: None, temp_walls_ref: None, temp_status_ref: None,
         }
     }
@@ -149,30 +156,31 @@ impl App {
         Some((c.center(), c.size().length().max(1.0)))
     }
 
-    fn point_color(&self, idx: usize, i: usize, p: &Point, classified: bool, cl: usize, zmin: f32, zspan: f32) -> [f32; 3] {
-        if classified && cl < 8 && self.class_visible[cl] { return classify::CLASS_COLORS[cl]; }
-        match self.color_mode {
-            ColorMode::Rgb => p.color,
-            ColorMode::Bright => brighten(p.color),
-            ColorMode::Height => ramp((p.position[2] - zmin) / zspan),
-            ColorMode::Intensity => ramp(p.intensity.clamp(0.0, 1.0)),
-            ColorMode::Mono => self.mono_colors.get(idx).copied().unwrap_or([0.8, 0.8, 0.8]),
-        }
-    }
-
-    fn rebuild_display(&mut self) {
-        let idx = self.active;
+    fn rebuild_one(&mut self, idx: usize) {
         if idx >= self.full.len() { return; }
         let classified = self.classified;
         let vis = self.class_visible;
+        let mode = self.color_mode;
+        let mc = self.mono_colors.get(idx).copied().unwrap_or([0.8, 0.8, 0.8]);
         let src = &self.full[idx];
         let zmin = src.bounds_min.z;
         let zspan = (src.bounds_max.z - zmin).max(0.001);
+        let mut imax = 0.0f32;
+        for p in src.points.iter() { if p.intensity > imax { imax = p.intensity; } }
+        if imax <= 1e-6 { imax = 1.0; }
         let mut pts: Vec<Point> = Vec::with_capacity(src.points.len());
         for (i, p) in src.points.iter().enumerate() {
             let cl = if classified { self.classes.get(i).copied().unwrap_or(3) as usize } else { 0usize };
             if classified && cl < 8 && !vis[cl] { continue; }
-            let color = self.point_color(idx, i, p, classified, cl, zmin, zspan);
+            let color = if classified && cl < 8 { classify::CLASS_COLORS[cl] } else {
+                match mode {
+                    ColorMode::Rgb => p.color,
+                    ColorMode::Bright => brighten(p.color),
+                    ColorMode::Height => ramp((p.position[2] - zmin) / zspan),
+                    ColorMode::Intensity => ramp((p.intensity / imax).clamp(0.0, 1.0)),
+                    ColorMode::Mono => mc,
+                }
+            };
             pts.push(Point { position: p.position, color, intensity: p.intensity });
         }
         let d = &mut self.clouds[idx];
@@ -180,6 +188,60 @@ impl App {
         d.origin = src.origin;
         d.recalc_bounds();
         self.cloud_dirty = true;
+    }
+
+    fn rebuild_display(&mut self) { let i = self.active; self.rebuild_one(i); }
+
+    pub fn recolor_all(&mut self) {
+        let n = self.full.len();
+        for i in 0..n { self.rebuild_one(i); }
+        self.cloud_dirty = false;
+        self.replan_all = true;
+        self.status_message = "Раскраска применена ко всем облакам".to_string();
+    }
+
+    pub fn add_section_pick(&mut self, p: Vec3) {
+        self.section_picks.push(p);
+        if self.section_picks.len() == 2 {
+            self.section_a = Some(self.section_picks[0]);
+            self.section_b = Some(self.section_picks[1]);
+            self.section_picks.clear();
+            self.show_section = true;
+            self.section_dirty = true;
+            self.status_message = "Сечение построено".to_string();
+        } else { self.status_message = "Вторая точка сечения...".to_string(); }
+    }
+
+    pub fn section_len(&self) -> f32 {
+        match (self.section_a, self.section_b) {
+            (Some(a), Some(b)) => ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt(),
+            _ => 0.0,
+        }
+    }
+
+    pub fn section_seg(&self) -> Option<(Vec3, Vec3)> {
+        match (self.section_a, self.section_b) { (Some(a), Some(b)) => Some((a, b)), _ => None }
+    }
+
+    pub fn compute_section(&mut self) {
+        self.section_pts.clear();
+        let (Some(a), Some(b)) = (self.section_a, self.section_b) else { return; };
+        let Some(c) = self.clouds.get(self.active) else { return; };
+        let abx = b.x - a.x; let aby = b.y - a.y;
+        let len = (abx * abx + aby * aby).sqrt();
+        if len < 1e-4 { return; }
+        let dx = abx / len; let dy = aby / len;
+        let half = self.section_thickness * 0.5;
+        let step = (c.points.len() / 200_000).max(1);
+        for p in c.points.iter().step_by(step) {
+            let vx = p.position[0] - a.x; let vy = p.position[1] - a.y;
+            let t = vx * dx + vy * dy;
+            if t < 0.0 || t > len { continue; }
+            let px = vx - dx * t; let py = vy - dy * t;
+            if (px * px + py * py).sqrt() > half { continue; }
+            self.section_pts.push((t, p.position[2], p.color));
+            if self.section_pts.len() >= 60_000 { break; }
+        }
     }
 
     pub fn remove_cloud(&mut self, i: usize) {
@@ -407,6 +469,7 @@ impl App {
                 ui.selectable_value(&mut self.tool, Tool::Navigate, "🖱 Навигация");
                 ui.selectable_value(&mut self.tool, Tool::Measure, "📏 Измерить");
                 ui.selectable_value(&mut self.tool, Tool::Select, "⬚ Выделить");
+                ui.selectable_value(&mut self.tool, Tool::Section, "📐 Сечение");
                 ui.add_enabled_ui(!self.selection.is_empty(), |ui| {
                     if ui.button("✂ Оставить").clicked() { self.crop_keep(); }
                     if ui.button("🗑 Удалить").clicked() { self.crop_remove(); }
@@ -482,15 +545,11 @@ impl App {
             });
         }
 
-        // МЕНЮ РАСКРАСКА (плавающее)
         if self.show_color_menu {
             let mut open = true;
             egui::Window::new("Раскраска")
-                .open(&mut open)
-                .movable(true)
-                .collapsible(true)
-                .default_pos(egui::pos2(320.0, 460.0))
-                .default_size(egui::vec2(250.0, 220.0))
+                .open(&mut open).movable(true).collapsible(true)
+                .default_pos(egui::pos2(320.0, 460.0)).default_size(egui::vec2(250.0, 220.0))
                 .show(ctx, |ui| {
                     let mut changed = false;
                     changed |= ui.radio_value(&mut self.color_mode, ColorMode::Rgb, "В цвете (RGB)").changed();
@@ -509,19 +568,47 @@ impl App {
                             });
                         }
                     }
-                    if changed { self.rebuild_display(); }
+                    if changed { self.recolor_all(); }
                 });
             self.show_color_menu = open;
+        }
+
+        // ОКНО СЕЧЕНИЯ (второй экран)
+        if self.show_section && self.section_a.is_some() {
+            let mut open = true;
+            egui::Window::new("Сечение")
+                .open(&mut open).movable(true).collapsible(true)
+                .default_pos(egui::pos2(560.0, 120.0)).default_size(egui::vec2(600.0, 340.0))
+                .show(ctx, |ui| {
+                    let mut recalc = false;
+                    recalc |= ui.add(egui::Slider::new(&mut self.section_thickness, 0.05..=5.0).text("Толщина, м").logarithmic(true)).changed();
+                    ui.label(format!("Точек в сечении: {}   Длина: {:.2} м", self.section_pts.len(), self.section_len()));
+                    let (rect, _r) = ui.allocate_exact_size(egui::vec2(560.0, 240.0), egui::Sense::hover());
+                    let painter = ui.painter_at_rect(rect);
+                    painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(18, 18, 22));
+                    if self.section_pts.len() >= 2 {
+                        let len = self.section_len().max(1e-3);
+                        let mut zmin = f32::MAX; let mut zmax = f32::MIN;
+                        for p in &self.section_pts { if p.1 < zmin { zmin = p.1; } if p.1 > zmax { zmax = p.1; } }
+                        let zspan = (zmax - zmin).max(0.01);
+                        let stride = (self.section_pts.len() / 6000).max(1);
+                        for p in self.section_pts.iter().step_by(stride) {
+                            let x = rect.left() + (p.0 / len) * rect.width();
+                            let y = rect.bottom() - ((p.1 - zmin) / zspan) * rect.height();
+                            painter.rect_filled(egui::pos2(x, y), 0.0,
+                                egui::Color32::from_rgb((p.2[0] * 255.0) as u8, (p.2[1] * 255.0) as u8, (p.2[2] * 255.0) as u8));
+                        }
+                    }
+                    if recalc { self.section_dirty = true; }
+                });
+            self.show_section = open;
         }
 
         if self.show_legend {
             let mut open = true;
             egui::Window::new("Легенда")
-                .open(&mut open)
-                .movable(true)
-                .collapsible(true)
-                .default_pos(egui::pos2(300.0, 96.0))
-                .default_size(egui::vec2(260.0, 300.0))
+                .open(&mut open).movable(true).collapsible(true)
+                .default_pos(egui::pos2(300.0, 96.0)).default_size(egui::vec2(260.0, 300.0))
                 .show(ctx, |ui| {
                     if self.classified {
                         ui.label(egui::RichText::new("Классы (чекбокс = видимость)").strong());
@@ -545,6 +632,7 @@ impl App {
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(255, 204, 0)); ui.checkbox(&mut self.walls_visible, "Стены"); });
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(0, 255, 255)); ui.label("Выделение"); });
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(255, 0, 255)); ui.label("Измерения"); });
+                    ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(51, 255, 102)); ui.label("Линия сечения"); });
                     ui.separator();
                     if let Some(c) = self.clouds.get(self.active) {
                         ui.label(format!("Активное: {}", c.name));
@@ -570,13 +658,14 @@ impl App {
         }
 
         let hr = ctx.available_rect();
-        egui::Area::new(egui::Id::new("hints")).fixed_pos(egui::pos2(hr.left() + 12.0, hr.bottom() - 132.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Area::new(egui::Id::new("hints")).fixed_pos(egui::pos2(hr.left() + 12.0, hr.bottom() - 148.0)).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(&ctx.style()).show(ui, |ui| {
                 ui.label("ЛКМ — вращение / инструмент");
                 ui.label("ПКМ/СКМ — панорама");
                 ui.label("Колесо — зум / полёт сквозь облако");
                 ui.label("2×ЛКМ — центр вращения на точке");
                 ui.label("W/S/A/D — полёт, Q/E — вниз/вверх, Shift — быстрее");
+                ui.label("📐 Сечение: 2 клика по облаку");
                 ui.label("ПКМ по облаку в дереве — удалить / экспорт");
             });
         });
