@@ -86,6 +86,8 @@ pub struct App {
     load_rx: Option<Receiver<Result<PointCloud, String>>>,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
     pub temp_status_ref: Option<Arc<Mutex<String>>>,
+	pub show_splash: bool,
+    pub splash_start: Option<std::time::Instant>,
 }
 
 fn load_cloud(path: &Path) -> Result<PointCloud, String> {
@@ -117,6 +119,8 @@ impl App {
             section_a: None, section_b: None, section_picks: Vec::new(),
             section_thickness: 0.5, show_section: false, section_dirty: false, section_pts: Vec::new(),
             classify_rx: None, load_rx: None, temp_walls_ref: None, temp_status_ref: None,
+			show_splash: true,
+            splash_start: Some(std::time::Instant::now()),
         }
     }
 
@@ -424,6 +428,23 @@ impl App {
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {
+		 // Заставка "АртЁм!" 2 секунды
+        if self.show_splash {
+            let elapsed = self.splash_start.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+            if elapsed < 2.0 {
+                let sr = ctx.screen_rect();
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("splash")));
+                painter.rect_filled(sr, 0.0, egui::Color32::from_rgb(10, 10, 15));
+                let font = egui::FontId::proportional(72.0);
+                let galley = ctx.fonts(|f| f.layout_no_wrap("АртЁм!", font, egui::Color32::from_rgb(255, 200, 50)));
+                let pos = egui::pos2(sr.center().x - galley.size().x * 0.5, sr.center().y - galley.size().y * 0.5);
+                painter.galley(pos, galley, egui::Color32::WHITE);
+                ctx.request_repaint();
+                return;
+            } else {
+                self.show_splash = false;
+            }
+        }
         if self.is_processing {
             if let (Some(w), Some(s)) = (&self.temp_walls_ref, &self.temp_status_ref) {
                 if let Ok(st) = s.try_lock() {
@@ -584,7 +605,7 @@ impl App {
                     recalc |= ui.add(egui::Slider::new(&mut self.section_thickness, 0.05..=5.0).text("Толщина, м").logarithmic(true)).changed();
                     ui.label(format!("Точек в сечении: {}   Длина: {:.2} м", self.section_pts.len(), self.section_len()));
                     let (rect, _r) = ui.allocate_exact_size(egui::vec2(560.0, 240.0), egui::Sense::hover());
-                    let painter = ui.painter_at_rect(rect);
+                    let painter = ui.painter_at(rect);
                     painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(18, 18, 22));
                     if self.section_pts.len() >= 2 {
                         let len = self.section_len().max(1e-3);

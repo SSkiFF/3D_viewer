@@ -109,10 +109,11 @@ impl RenderState {
         let fmt = caps.formats.iter().find(|f| f.is_srgb()).copied().unwrap_or(caps.formats[0]);
         let present = if caps.present_modes.contains(&PresentMode::Fifo) { PresentMode::Fifo } else { caps.present_modes[0] };
         let max_dim = device.limits().max_texture_dimension_2d;
+        let ws = window.inner_size();
         let config = SurfaceConfiguration {
             usage: TextureUsages::RENDER_ATTACHMENT, format: fmt,
-            width: window.inner_size().width.max(1).min(max_dim),
-            height: window.inner_size().height.max(1).min(max_dim),
+            width: ws.width.max(1).min(max_dim),
+            height: ws.height.max(1).min(max_dim),
             present_mode: present, desired_maximum_frame_latency: 2,
             alpha_mode: caps.alpha_modes[0], view_formats: vec![],
         };
@@ -189,7 +190,7 @@ impl RenderState {
         }
     }
 
-    pub fn set_budget(&mut self, b: f32) { self.budget = b.clamp(4_000_000.0, 400_000_000.0); }
+    pub fn set_budget(&mut self, b: f32) { self.budget = b.clamp(4_000_000.0, 500_000_000.0); }
 
     pub fn resize(&mut self, s: winit::dpi::PhysicalSize<u32>) {
         if s.width > 0 && s.height > 0 {
@@ -324,7 +325,8 @@ impl RenderState {
                 let extent = (t.max - t.min).length().max(0.1);
                 let px = extent * sh / (2.0 * dist * tan_half);
                 let want = px * px * 0.5;
-                let d0 = (want / t.count as f32).min(1.0);
+                // БЕЗОПАСНО: min().max() вместо clamp (не паникует при маленьких тайлах)
+                let d0 = (want / t.count as f32).min(1.0).max(0.0);
                 total0 += t.count as f32 * d0;
                 list.push((ci, ti, d0, t.count));
             }

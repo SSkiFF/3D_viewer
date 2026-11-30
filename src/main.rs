@@ -187,12 +187,11 @@ impl ApplicationHandler for State {
                 // Бюджет точек: 60% физической RAM при реальном GPU, иначе адаптивно
                 let hw = self.render_state.as_ref().map(|r| r.hardware).unwrap_or(false);
                 if hw {
-                    let ram_pts = (self.sys.total_memory() as f64 * 0.60 / 28.0) as f32;
-                    self.budget = ram_pts.clamp(4_000_000.0, 400_000_000.0);
+                    let ram_pts = (self.sys.total_memory() as f64 * 0.80 / 28.0) as f32;
+                    self.budget = ram_pts.clamp(4_000_000.0, 500_000_000.0);
                 } else {
-                    if frame_ms > 45.0 { self.budget *= 0.90; }
-                    else if frame_ms < 22.0 { self.budget *= 1.04; }
-                    self.budget = self.budget.clamp(4_000_000.0, 12_000_000.0);
+                    let ram_pts = (self.sys.total_memory() as f64 * 0.60 / 28.0) as f32;
+                    self.budget = ram_pts.clamp(4_000_000.0, 100_000_000.0);
                 }
 
                 if !self.keys.is_empty() && !self.egui_context.wants_keyboard_input() {
@@ -336,6 +335,35 @@ fn main() -> anyhow::Result<()> {
         sys: sysinfo::System::new(), last_stats: Instant::now(), last_cursor_pick: Instant::now(),
         keys: HashSet::new(), last_frame: Instant::now(), budget: 6_000_000.0,
     };
+	    // Иконка окна
+    let icon_pixels = {
+        let size = 64u32;
+        let mut pixels = vec![0u8; (size * size * 4) as usize];
+        let cx = size as f32 / 2.0;
+        let cy = size as f32 / 2.0;
+        for y in 0..size {
+            for x in 0..size {
+                let dx = x as f32 - cx;
+                let dy = y as f32 - cy;
+                let d = (dx * dx + dy * dy).sqrt();
+                if d < cx - 2.0 {
+                    let t = d / cx;
+                    let r = (255.0 * (1.0 - t * 0.3)) as u8;
+                    let g = (200.0 * (1.0 - t * 0.5)) as u8;
+                    let b = (50.0 * (1.0 - t)) as u8;
+                    let idx = ((y * size + x) * 4) as usize;
+                    pixels[idx] = r;
+                    pixels[idx + 1] = g;
+                    pixels[idx + 2] = b;
+                    pixels[idx + 3] = 255;
+                }
+            }
+        }
+        pixels
+    };
+    if let Ok(icon) = winit::window::Icon::from_rgba(icon_pixels, 64, 64) {
+        window.set_window_icon(Some(icon));
+    }
     event_loop.run_app(&mut state)?;
     Ok(())
 }
