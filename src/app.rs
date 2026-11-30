@@ -1,13 +1,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc::{self, Receiver}};
 use std::io::{BufWriter, Write};
+use std::time::Instant;
 use las::Write as LasWrite;
 use glam::Vec3;
 use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::loaders::format_detect::{self, PointCloudFormat};
 use crate::loaders::{las_laz, txt, e57, dxf, dwg};
-use crate::tools::{wall_finder, exporter, classify};
+use crate::tools::{wall_finder, exporter, classify, dxf_reader};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ViewCmd { Fit, Top, Front, Iso }
@@ -15,6 +16,15 @@ pub enum ViewCmd { Fit, Top, Front, Iso }
 pub enum Tool { Navigate, Measure, Select, Section }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode { Rgb, Bright, Height, Intensity, Mono }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SectionMode { Frame, Polyline, Dxf }
+#[derive(Clone)]
+pub enum SectionState {
+    None,
+    Drawing(Vec<Vec3>),
+    Closed(Vec<Vec3>),
+    Frame { a: Vec3, b: Vec3 },
+}
 
 const MONO_PALETTE: [[f32; 3]; 6] = [
     [0.90, 0.90, 0.95], [0.30, 0.75, 1.00], [1.00, 0.65, 0.20],
@@ -49,6 +59,14 @@ pub struct App {
     pub is_processing: bool,
     pub view_cmd: Option<ViewCmd>,
     pub tool: Tool,
+    pub section_mode: SectionMode,
+    pub section_state: SectionState,
+    pub section_thickness: f32,
+    pub section_pts: Vec<(f32, f32, [f32; 3])>,
+    pub section_poly_2d: Vec<(f32, f32)>,
+    pub section_dirty: bool,
+    pub section_line_dirty: bool,
+    pub section_counter: u32,
     pub picks: Vec<Vec3>,
     pub measurements: Vec<(Vec3, Vec3)>,
     pub selection: Vec<usize>,
@@ -60,6 +78,10 @@ pub struct App {
     pub show_state: bool,
     pub show_legend: bool,
     pub show_color_menu: bool,
+    pub show_section_menu: bool,
+    pub show_section_window: bool,
+	pub show_polyline_menu: bool,
+    pub polyline_menu_pos: Option<(f32, f32)>,
     pub color_mode: ColorMode,
     pub mono_colors: Vec<[f32; 3]>,
     pub shown_points: u64,
@@ -75,19 +97,12 @@ pub struct App {
     pub view_yaw: f32,
     pub view_pitch: f32,
     pub pending_removals: Vec<usize>,
-    pub section_a: Option<Vec3>,
-    pub section_b: Option<Vec3>,
-    section_picks: Vec<Vec3>,
-    pub section_thickness: f32,
-    pub show_section: bool,
-    pub section_dirty: bool,
-    pub section_pts: Vec<(f32, f32, [f32; 3])>,
+    pub show_splash: bool,
+    pub splash_start: Option<Instant>,
     classify_rx: Option<Receiver<Vec<u8>>>,
     load_rx: Option<Receiver<Result<PointCloud, String>>>,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
     pub temp_status_ref: Option<Arc<Mutex<String>>>,
-	pub show_splash: bool,
-    pub splash_start: Option<std::time::Instant>,
 }
 
 fn load_cloud(path: &Path) -> Result<PointCloud, String> {
@@ -106,21 +121,25 @@ impl App {
     pub fn new() -> Self {
         Self {
             clouds: Vec::new(), full: Vec::new(), visible: Vec::new(), active: 0,
+			show_polyline_menu: false, polyline_menu_pos: None,
             walls: Vec::new(), walls_visible: true, walls_dirty: false,
             status_message: "Готов.".to_string(), is_loading: false, is_processing: false,
-            view_cmd: None, tool: Tool::Navigate, picks: Vec::new(), measurements: Vec::new(),
-            selection: Vec::new(), selection_dirty: false, measure_dirty: false, cloud_dirty: false,
-            replan_all: false, rect: None, show_state: false, show_legend: true, show_color_menu: false,
+            view_cmd: None, tool: Tool::Navigate, section_mode: SectionMode::Frame,
+            section_state: SectionState::None, section_thickness: 0.5,
+            section_pts: Vec::new(), section_poly_2d: Vec::new(),
+            section_dirty: false, section_line_dirty: false, section_counter: 0,
+            picks: Vec::new(), measurements: Vec::new(),
+            selection: Vec::new(), selection_dirty: false, measure_dirty: false,
+            cloud_dirty: false, replan_all: false, rect: None,
+            show_state: false, show_legend: true, show_color_menu: false,
+            show_section_menu: false, show_section_window: false,
             color_mode: ColorMode::Rgb, mono_colors: Vec::new(), shown_points: 0,
             cpu_usage: 0.0, mem_used: 0, mem_total: 0, cursor_world: None,
             is_classifying: false, classified: false, classes: Vec::new(),
             class_counts: [0; 8], class_visible: [true; 8],
             view_yaw: 0.7, view_pitch: 0.5, pending_removals: Vec::new(),
-            section_a: None, section_b: None, section_picks: Vec::new(),
-            section_thickness: 0.5, show_section: false, section_dirty: false, section_pts: Vec::new(),
+            show_splash: true, splash_start: Some(Instant::now()),
             classify_rx: None, load_rx: None, temp_walls_ref: None, temp_status_ref: None,
-			show_splash: true,
-            splash_start: Some(std::time::Instant::now()),
         }
     }
 
@@ -204,48 +223,154 @@ impl App {
         self.status_message = "Раскраска применена ко всем облакам".to_string();
     }
 
-    pub fn add_section_pick(&mut self, p: Vec3) {
-        self.section_picks.push(p);
-        if self.section_picks.len() == 2 {
-            self.section_a = Some(self.section_picks[0]);
-            self.section_b = Some(self.section_picks[1]);
-            self.section_picks.clear();
-            self.show_section = true;
-            self.section_dirty = true;
-            self.status_message = "Сечение построено".to_string();
-        } else { self.status_message = "Вторая точка сечения...".to_string(); }
-    }
-
-    pub fn section_len(&self) -> f32 {
-        match (self.section_a, self.section_b) {
-            (Some(a), Some(b)) => ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt(),
-            _ => 0.0,
+    // ===== СЕКЦИЯ =====
+    pub fn section_add_point(&mut self, p: Vec3) {
+        if self.section_mode != SectionMode::Polyline { return; }
+        match &mut self.section_state {
+            SectionState::Drawing(pts) => { pts.push(p); self.section_line_dirty = true; }
+            _ => { self.section_state = SectionState::Drawing(vec![p]); self.section_line_dirty = true; }
         }
     }
 
-    pub fn section_seg(&self) -> Option<(Vec3, Vec3)> {
-        match (self.section_a, self.section_b) { (Some(a), Some(b)) => Some((a, b)), _ => None }
+    pub fn section_undo_last(&mut self) {
+        if let SectionState::Drawing(pts) = &mut self.section_state {
+            pts.pop();
+            self.section_line_dirty = true;
+        }
+    }
+
+    pub fn section_cancel(&mut self) {
+        self.section_state = SectionState::None;
+        self.section_line_dirty = true;
+        self.status_message = "Полилиния отменена".to_string();
+    }
+
+    pub fn section_close(&mut self) {
+        if let SectionState::Drawing(pts) = &self.section_state {
+            if pts.len() >= 3 {
+                let mut closed = pts.clone();
+                closed.push(pts[0]);
+                self.section_state = SectionState::Closed(closed);
+                self.section_line_dirty = true;
+                self.status_message = "Полилиния замкнута. Используйте 'Удалить внутри/снаружи'.".to_string();
+            }
+        }
+    }
+
+    pub fn section_resume(&mut self) {
+        if let SectionState::Closed(pts) = &self.section_state {
+            let mut open = pts.clone();
+            open.pop(); // убираем замыкающую
+            self.section_state = SectionState::Drawing(open);
+            self.section_line_dirty = true;
+        }
+    }
+
+    pub fn section_from_frame(&mut self, a: Vec3, b: Vec3) {
+        self.section_state = SectionState::Frame { a, b };
+        self.section_line_dirty = true;
+        self.section_dirty = true;
+    }
+
+    pub fn section_from_dxf(&mut self, poly: Vec<(f32, f32)>) {
+        let pts3: Vec<Vec3> = poly.iter().map(|(x, y)| Vec3::new(*x, *y, 0.0)).collect();
+        self.section_poly_2d = poly;
+        self.section_state = SectionState::Closed(pts3);
+        self.section_line_dirty = true;
+        self.status_message = format!("Загружена полилиния DXF: {} вершин", poly.len());
+    }
+
+    pub fn section_poly_2d_points(&self) -> Vec<(f32, f32)> {
+        match &self.section_state {
+            SectionState::Closed(pts) => pts.iter().map(|p| (p.x, p.y)).collect(),
+            SectionState::Drawing(pts) => pts.iter().map(|p| (p.x, p.y)).collect(),
+            _ => Vec::new(),
+        }
     }
 
     pub fn compute_section(&mut self) {
         self.section_pts.clear();
-        let (Some(a), Some(b)) = (self.section_a, self.section_b) else { return; };
-        let Some(c) = self.clouds.get(self.active) else { return; };
-        let abx = b.x - a.x; let aby = b.y - a.y;
-        let len = (abx * abx + aby * aby).sqrt();
-        if len < 1e-4 { return; }
-        let dx = abx / len; let dy = aby / len;
-        let half = self.section_thickness * 0.5;
-        let step = (c.points.len() / 200_000).max(1);
-        for p in c.points.iter().step_by(step) {
-            let vx = p.position[0] - a.x; let vy = p.position[1] - a.y;
-            let t = vx * dx + vy * dy;
-            if t < 0.0 || t > len { continue; }
-            let px = vx - dx * t; let py = vy - dy * t;
-            if (px * px + py * py).sqrt() > half { continue; }
-            self.section_pts.push((t, p.position[2], p.color));
-            if self.section_pts.len() >= 60_000 { break; }
+        match &self.section_state {
+            SectionState::Frame { a, b } => {
+                let Some(c) = self.clouds.get(self.active) else { return; };
+                let abx = b.x - a.x; let aby = b.y - a.y;
+                let len = (abx * abx + aby * aby).sqrt();
+                if len < 1e-4 { return; }
+                let dx = abx / len; let dy = aby / len;
+                let half = self.section_thickness * 0.5;
+                let step = (c.points.len() / 200_000).max(1);
+                for p in c.points.iter().step_by(step) {
+                    let vx = p.position[0] - a.x; let vy = p.position[1] - a.y;
+                    let t = vx * dx + vy * dy;
+                    if t < 0.0 || t > len { continue; }
+                    let px = vx - dx * t; let py = vy - dy * t;
+                    if (px * px + py * py).sqrt() > half { continue; }
+                    self.section_pts.push((t, p.position[2], p.color));
+                    if self.section_pts.len() >= 60_000 { break; }
+                }
+            }
+            SectionState::Closed(pts) if pts.len() >= 3 => {
+                let Some(c) = self.clouds.get(self.active) else { return; };
+                let poly2d: Vec<(f32, f32)> = pts.iter().map(|p| (p.x, p.y)).collect();
+                let step = (c.points.len() / 200_000).max(1);
+                for p in c.points.iter().step_by(step) {
+                    if dxf_reader::point_in_polygon_2d(p.position[0], p.position[1], &poly2d) {
+                        self.section_pts.push((p.position[0], p.position[2], p.color));
+                        if self.section_pts.len() >= 60_000 { break; }
+                    }
+                }
+            }
+            _ => {}
         }
+    }
+
+    // ===== ВЫРЕЗКА (не трогает исходник, создаёт выр+N) =====
+    pub fn cut_inside(&mut self) {
+        let Some(c) = self.clouds.get(self.active) else { return; };
+        let poly = self.section_poly_2d();
+        if poly.len() < 3 { self.status_message = "Сначала замкните полилинию или выберите рамку".to_string(); return; }
+        self.section_counter += 1;
+        let name = format!("{}_выр{}", c.name, self.section_counter);
+        let mut new_pts: Vec<Point> = Vec::new();
+        let step = (c.points.len() / 500_000).max(1);
+        for p in c.points.iter().step_by(step) {
+            if dxf_reader::point_in_polygon_2d(p.position[0], p.position[1], &poly) {
+                new_pts.push(*p);
+            }
+        }
+        let mut nc = PointCloud::new(name);
+        nc.points = new_pts;
+        nc.origin = c.origin;
+        nc.recalc_bounds();
+        let (cc, ss) = self.add_cloud(nc);
+        self.visible[self.clouds.len() - 2] = false; // исходное скрываем
+        self.active = self.clouds.len() - 1;
+        self.rebuild_display();
+        self.status_message = format!("Создано выр{}: {} точек (внутри)", self.section_counter, new_pts.len());
+    }
+
+    pub fn cut_outside(&mut self) {
+        let Some(c) = self.clouds.get(self.active) else { return; };
+        let poly = self.section_poly_2d();
+        if poly.len() < 3 { self.status_message = "Сначала замкните полилинию".to_string(); return; }
+        self.section_counter += 1;
+        let name = format!("{}_выр{}", c.name, self.section_counter);
+        let mut new_pts: Vec<Point> = Vec::new();
+        let step = (c.points.len() / 500_000).max(1);
+        for p in c.points.iter().step_by(step) {
+            if !dxf_reader::point_in_polygon_2d(p.position[0], p.position[1], &poly) {
+                new_pts.push(*p);
+            }
+        }
+        let mut nc = PointCloud::new(name);
+        nc.points = new_pts;
+        nc.origin = c.origin;
+        nc.recalc_bounds();
+        self.add_cloud(nc);
+        self.visible[self.clouds.len() - 2] = false;
+        self.active = self.clouds.len() - 1;
+        self.rebuild_display();
+        self.status_message = format!("Создано выр{}: {} точек (снаружи)", self.section_counter, new_pts.len());
     }
 
     pub fn remove_cloud(&mut self, i: usize) {
@@ -428,7 +553,7 @@ impl App {
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {
-		 // Заставка "АртЁм!" 2 секунды
+        // Заставка
         if self.show_splash {
             let elapsed = self.splash_start.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
             if elapsed < 2.0 {
@@ -441,10 +566,9 @@ impl App {
                 painter.galley(pos, galley, egui::Color32::WHITE);
                 ctx.request_repaint();
                 return;
-            } else {
-                self.show_splash = false;
-            }
+            } else { self.show_splash = false; }
         }
+
         if self.is_processing {
             if let (Some(w), Some(s)) = (&self.temp_walls_ref, &self.temp_status_ref) {
                 if let Ok(st) = s.try_lock() {
@@ -471,39 +595,40 @@ impl App {
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                ui.button("📂 Открыть").on_hover_text("Загрузить облако точек или CAD").clicked();
                 if ui.button("📂 Открыть").clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("Cloud/CAD", &["las","laz","e57","txt","dxf","dwg"]).pick_file() { self.request_load(p); }
                 }
                 ui.add_enabled_ui(!self.is_processing && !self.clouds.is_empty(), |ui| {
-                    if ui.button("🧱 Стены").clicked() { self.start_wall_detection(); }
+                    if ui.button("🧱 Стены").on_hover_text("Найти стены в активном облаке").clicked() { self.start_wall_detection(); }
                 });
                 ui.add_enabled_ui(!self.is_classifying && !self.clouds.is_empty(), |ui| {
-                    if ui.button("🏷 Классификация").clicked() { self.start_classification(); }
+                    if ui.button("🏷 Классификация").on_hover_text("7 классов: шум/рельеф/здания/люки/машины/люди").clicked() { self.start_classification(); }
                 });
-                if ui.button("💾 DXF").clicked() {
+                if ui.button("💾 DXF").on_hover_text("Экспорт стен в DXF").clicked() {
                     if self.walls.is_empty() { self.status_message = "Нет стен!".to_string(); }
                     else if let Some(sp) = rfd::FileDialog::new().set_file_name("walls.dxf").add_filter("DXF", &["dxf"]).save_file() {
                         match exporter::export_walls_to_dxf(&self.walls, &sp) { Ok(_) => self.status_message = "DXF сохранён".to_string(), Err(e) => self.status_message = format!("Ошибка: {}", e) }
                     }
                 }
                 ui.separator();
-                ui.selectable_value(&mut self.tool, Tool::Navigate, "🖱 Навигация");
-                ui.selectable_value(&mut self.tool, Tool::Measure, "📏 Измерить");
-                ui.selectable_value(&mut self.tool, Tool::Select, "⬚ Выделить");
-                ui.selectable_value(&mut self.tool, Tool::Section, "📐 Сечение");
+                ui.selectable_value(&mut self.tool, Tool::Navigate, "🖱 Навигация").on_hover_text("ЛКМ вращение, ПКМ панорама, колесо зум/полёт");
+                ui.selectable_value(&mut self.tool, Tool::Measure, "📏 Измерить").on_hover_text("2 клика по точкам — расстояние");
+                ui.selectable_value(&mut self.tool, Tool::Select, "⬚ Выделить").on_hover_text("Рамка выделения ЛКМ");
+                ui.selectable_value(&mut self.tool, Tool::Section, "📐 Сечение").on_hover_text("Сечение облака: рамка / полилиния / DXF");
                 ui.add_enabled_ui(!self.selection.is_empty(), |ui| {
-                    if ui.button("✂ Оставить").clicked() { self.crop_keep(); }
-                    if ui.button("🗑 Удалить").clicked() { self.crop_remove(); }
+                    if ui.button("✂ Оставить").on_hover_text("Оставить только выделенные точки").clicked() { self.crop_keep(); }
+                    if ui.button("🗑 Удалить").on_hover_text("Удалить выделенные точки").clicked() { self.crop_remove(); }
                 });
                 ui.separator();
-                if ui.button("Вписать").clicked() { self.view_cmd = Some(ViewCmd::Fit); }
-                if ui.button("Сверху").clicked() { self.view_cmd = Some(ViewCmd::Top); }
-                if ui.button("Спереди").clicked() { self.view_cmd = Some(ViewCmd::Front); }
-                if ui.button("Изо").clicked() { self.view_cmd = Some(ViewCmd::Iso); }
+                if ui.button("Вписать").on_hover_text("Показать всё облако").clicked() { self.view_cmd = Some(ViewCmd::Fit); }
+                if ui.button("Сверху").on_hover_text("Вид сверху (Z+)").clicked() { self.view_cmd = Some(ViewCmd::Top); }
+                if ui.button("Спереди").on_hover_text("Вид спереди (Y+)").clicked() { self.view_cmd = Some(ViewCmd::Front); }
+                if ui.button("Изо").on_hover_text("Изометрия").clicked() { self.view_cmd = Some(ViewCmd::Iso); }
                 ui.separator();
-                if ui.button("🎨 Раскраска").clicked() { self.show_color_menu = !self.show_color_menu; }
-                if ui.button("📊 Состояние").clicked() { self.show_state = !self.show_state; }
-                if ui.button("🗂 Легенда").clicked() { self.show_legend = !self.show_legend; }
+                if ui.button("🎨 Раскраска").on_hover_text("RGB / яркий / высота / интенсивность / монохром").clicked() { self.show_color_menu = !self.show_color_menu; }
+                if ui.button("📊 Состояние").on_hover_text("RAM, CPU, количество точек").clicked() { self.show_state = !self.show_state; }
+                if ui.button("🗂 Легенда").on_hover_text("Слои и классы").clicked() { self.show_legend = !self.show_legend; }
                 ui.separator();
                 ui.label(&self.status_message);
             });
@@ -566,6 +691,7 @@ impl App {
             });
         }
 
+        // МЕНЮ РАСКРАСКА
         if self.show_color_menu {
             let mut open = true;
             egui::Window::new("Раскраска")
@@ -573,11 +699,11 @@ impl App {
                 .default_pos(egui::pos2(320.0, 460.0)).default_size(egui::vec2(250.0, 220.0))
                 .show(ctx, |ui| {
                     let mut changed = false;
-                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Rgb, "В цвете (RGB)").changed();
-                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Bright, "Яркий цвет").changed();
-                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Height, "По высоте (Z)").changed();
-                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Intensity, "По интенсивности").changed();
-                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Mono, "Монохром (своё облако)").changed();
+                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Rgb, "В цвете (RGB)").on_hover_text("Исходные RGB из файла").changed();
+                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Bright, "Яркий цвет").on_hover_text("Усиление контраста").changed();
+                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Height, "По высоте (Z)").on_hover_text("Цветовая рампа по Z").changed();
+                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Intensity, "По интенсивности").on_hover_text("Нормализация по максимуму облака").changed();
+                    changed |= ui.radio_value(&mut self.color_mode, ColorMode::Mono, "Монохром (своё облако)").on_hover_text("Каждое облако своим цветом").changed();
                     if self.color_mode == ColorMode::Mono {
                         ui.separator();
                         for i in 0..self.clouds.len() {
@@ -594,37 +720,113 @@ impl App {
             self.show_color_menu = open;
         }
 
-        // ОКНО СЕЧЕНИЯ (второй экран)
-        if self.show_section && self.section_a.is_some() {
+        // МЕНЮ СЕЧЕНИЕ (выбор режима)
+        if self.show_section_menu {
             let mut open = true;
             egui::Window::new("Сечение")
                 .open(&mut open).movable(true).collapsible(true)
-                .default_pos(egui::pos2(560.0, 120.0)).default_size(egui::vec2(600.0, 340.0))
+                .default_pos(egui::pos2(560.0, 120.0)).default_size(egui::vec2(320.0, 280.0))
                 .show(ctx, |ui| {
-                    let mut recalc = false;
-                    recalc |= ui.add(egui::Slider::new(&mut self.section_thickness, 0.05..=5.0).text("Толщина, м").logarithmic(true)).changed();
-                    ui.label(format!("Точек в сечении: {}   Длина: {:.2} м", self.section_pts.len(), self.section_len()));
-                    let (rect, _r) = ui.allocate_exact_size(egui::vec2(560.0, 240.0), egui::Sense::hover());
+                    ui.label(egui::RichText::new("Выберите режим сечения:").strong());
+                    if ui.radio_value(&mut self.section_mode, SectionMode::Frame, "1. Рамкой").on_hover_text("Два клика — линия сечения").clicked() {
+                        self.section_state = SectionState::None;
+                        self.section_line_dirty = true;
+                    }
+                    if ui.radio_value(&mut self.section_mode, SectionMode::Polyline, "2. Полилинией").on_hover_text("ЛКМ — точка, ПКМ — меню").clicked() {
+                        self.section_state = SectionState::None;
+                        self.section_line_dirty = true;
+                    }
+                    if ui.radio_value(&mut self.section_mode, SectionMode::Dxf, "3. Загрузить полилинию DXF").on_hover_text("Импортировать замкнутую LWPOLYLINE").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("DXF", &["dxf"]).pick_file() {
+                            match dxf_reader::read_lwpolylines(&p) {
+                                Ok(polys) => {
+                                    if let Some(poly) = polys.into_iter().max_by_key(|p| p.len()) {
+                                        self.section_from_dxf(poly);
+                                    }
+                                }
+                                Err(e) => self.status_message = format!("Ошибка DXF: {}", e),
+                            }
+                        }
+                    }
+                    ui.separator();
+                    ui.label("Действия:");
+                    match &self.section_state {
+                        SectionState::Drawing(pts) => {
+                            ui.label(format!("Рисуется: {} точек", pts.len()));
+                            if ui.button("✓ Закончить (замкнуть)").on_hover_text("Соединить с первой точкой").clicked() { self.section_close(); }
+                            if ui.button("✕ Отменить последнюю").on_hover_text("Убрать последнюю точку").clicked() { self.section_undo_last(); }
+                            if ui.button("✖ Отменить всё").on_hover_text("Удалить всю полилинию").clicked() { self.section_cancel(); }
+                        }
+                        SectionState::Closed(pts) => {
+                            ui.label(format!("Замкнута: {} вершин", pts.len()));
+                            if ui.button("⟳ Продолжить рисовать").on_hover_text("Добавить ещё точки").clicked() { self.section_resume(); }
+                            if ui.button("✖ Отменить").clicked() { self.section_cancel(); }
+                        }
+                        SectionState::Frame { a, b } => {
+                            ui.label(format!("Рамка: {:.2} м", (*a - *b).length()));
+                            if ui.button("✖ Сбросить").clicked() { self.section_state = SectionState::None; self.section_line_dirty = true; }
+                        }
+                        SectionState::None => { ui.label("(не начато)"); }
+                    }
+                    ui.separator();
+                    ui.add(egui::Slider::new(&mut self.section_thickness, 0.05..=5.0).text("Толщина, м").logarithmic(true));
+                    ui.label("Вырезка (создаёт выр+N, исходник не трогает):");
+                    ui.horizontal(|ui| {
+                        if ui.button("🟢 Удалить снаружи").on_hover_text("Оставить точки внутри полилинии, создать выр+N").clicked() { self.cut_inside(); }
+                        if ui.button("🔴 Удалить внутри").on_hover_text("Удалить точки внутри, создать выр+N").clicked() { self.cut_outside(); }
+                    });
+                });
+            self.show_section_menu = open;
+        }
+
+        // ОКНО ПРОФИЛЯ СЕЧЕНИЯ
+        if self.show_section_window && !self.section_pts.is_empty() {
+            let mut open = true;
+            egui::Window::new("Профиль сечения")
+                .open(&mut open).movable(true).collapsible(true)
+                .default_pos(egui::pos2(560.0, 420.0)).default_size(egui::vec2(600.0, 300.0))
+                .show(ctx, |ui| {
+                    ui.label(format!("Точек в сечении: {}   Толщина: {:.2} м", self.section_pts.len(), self.section_thickness));
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(560.0, 240.0), egui::Sense::hover());
                     let painter = ui.painter_at(rect);
                     painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(18, 18, 22));
                     if self.section_pts.len() >= 2 {
-                        let len = self.section_len().max(1e-3);
+                        let mut xmin = f32::MAX; let mut xmax = f32::MIN;
                         let mut zmin = f32::MAX; let mut zmax = f32::MIN;
-                        for p in &self.section_pts { if p.1 < zmin { zmin = p.1; } if p.1 > zmax { zmax = p.1; } }
+                        for p in &self.section_pts {
+                            if p.0 < xmin { xmin = p.0; } if p.0 > xmax { xmax = p.0; }
+                            if p.1 < zmin { zmin = p.1; } if p.1 > zmax { zmax = p.1; }
+                        }
+                        let xspan = (xmax - xmin).max(0.01);
                         let zspan = (zmax - zmin).max(0.01);
                         let stride = (self.section_pts.len() / 6000).max(1);
                         for p in self.section_pts.iter().step_by(stride) {
-                            let x = rect.left() + (p.0 / len) * rect.width();
+                            let x = rect.left() + ((p.0 - xmin) / xspan) * rect.width();
                             let y = rect.bottom() - ((p.1 - zmin) / zspan) * rect.height();
                             painter.circle_filled(egui::pos2(x, y), 1.5,
                                 egui::Color32::from_rgb((p.2[0] * 255.0) as u8, (p.2[1] * 255.0) as u8, (p.2[2] * 255.0) as u8));
                         }
+                        ui.label(format!("Дист: {:.2}–{:.2} м   Z: {:.2}–{:.2} м", xmin, xmax, zmin, zmax));
                     }
-                    if recalc { self.section_dirty = true; }
                 });
-            self.show_section = open;
+            self.show_section_window = open;
         }
-
+// Контекстное меню полилинии (ПКМ)
+        if self.show_polyline_menu {
+            if let Some((mx, my)) = self.polyline_menu_pos.take() {
+                let mut open = true;
+                egui::Window::new("Полилиния")
+                    .open(&mut open).movable(false).collapsible(false)
+                    .fixed_pos(egui::pos2(mx, my)).default_size(egui::vec2(200.0, 140.0))
+                    .show(ctx, |ui| {
+                        if ui.button("✓ Закончить (замкнуть)").on_hover_text("Соединить с первой точкой").clicked() { self.section_close(); self.show_section_window = true; self.section_dirty = true; open = false; }
+                        if ui.button("⟳ Продолжить рисовать").on_hover_text("Добавить ещё точки").clicked() { open = false; }
+                        if ui.button("↶ Отменить последнюю").on_hover_text("Убрать последнюю точку").clicked() { self.section_undo_last(); open = false; }
+                        if ui.button("✖ Отменить всё").on_hover_text("Удалить всю полилинию").clicked() { self.section_cancel(); open = false; }
+                    });
+                self.show_polyline_menu = open;
+            }
+        }
         if self.show_legend {
             let mut open = true;
             egui::Window::new("Легенда")
@@ -686,7 +888,7 @@ impl App {
                 ui.label("Колесо — зум / полёт сквозь облако");
                 ui.label("2×ЛКМ — центр вращения на точке");
                 ui.label("W/S/A/D — полёт, Q/E — вниз/вверх, Shift — быстрее");
-                ui.label("📐 Сечение: 2 клика по облаку");
+                ui.label("📐 Сечение: рамка/полилиния/DXF");
                 ui.label("ПКМ по облаку в дереве — удалить / экспорт");
             });
         });

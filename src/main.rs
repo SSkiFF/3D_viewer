@@ -137,11 +137,52 @@ impl ApplicationHandler for State {
                             }
                             Tool::Section => {
                                 if button == MouseButton::Left {
-                                    if let Some(c) = self.app.clouds.get(self.app.active) {
-                                        let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
-                                        if let Some(i) = interact::pick(c, o, d) { self.app.add_section_pick(Vec3::from(c.points[i].position)); }
+                                    match self.app.section_mode {
+                                        crate::app::SectionMode::Frame => {
+                                            if let Some(c) = self.app.clouds.get(self.app.active) {
+                                                let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
+                                                if let Some(i) = interact::pick(c, o, d) {
+                                                    let p = Vec3::from(c.points[i].position);
+                                                    match &self.app.section_state {
+                                                        crate::app::SectionState::None => {
+                                                            self.app.section_state = crate::app::SectionState::Drawing(vec![p]);
+                                                            self.app.section_line_dirty = true;
+                                                            self.app.status_message = "Первая точка рамки. Кликните вторую.".to_string();
+                                                        }
+                                                        crate::app::SectionState::Drawing(pts) if pts.len() == 1 => {
+                                                            self.app.section_from_frame(pts[0], p);
+                                                            self.app.show_section_window = true;
+                                                            self.app.section_dirty = true;
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        crate::app::SectionMode::Polyline => {
+                                            if let Some(c) = self.app.clouds.get(self.app.active) {
+                                                let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
+                                                if let Some(i) = interact::pick(c, o, d) {
+                                                    self.app.section_add_point(Vec3::from(c.points[i].position));
+                                                }
+                                            }
+                                        }
+                                        crate::app::SectionMode::Dxf => {}
                                     }
-                                } else { self.camera.handle_button(button, state, pos); }
+                                } else if button == MouseButton::Right {
+                                    // ПКМ в режиме полилинии — контекстное меню
+                                    if self.app.section_mode == crate::app::SectionMode::Polyline {
+                                        if let crate::app::SectionState::Drawing(_) = &self.app.section_state {
+                                            // Показываем меню через egui popup
+                                            self.app.show_polyline_menu = true;
+                                            self.app.polyline_menu_pos = Some((pos.0 as f32, pos.1 as f32));
+                                        }
+                                    } else {
+                                        self.camera.handle_button(button, state, pos);
+                                    }
+                                } else {
+                                    self.camera.handle_button(button, state, pos);
+                                }
                             }
                             Tool::Select => {
                                 if button == MouseButton::Left {
