@@ -184,7 +184,7 @@ impl ApplicationHandler for State {
                 let dt = (frame_ms / 1000.0).clamp(0.001, 0.1);
                 self.last_frame = Instant::now();
 
-                // Бюджет точек: 60% физической RAM при реальном GPU, иначе адаптивно
+                // Бюджет точек по RAM: 80% на дискретной GPU, 60% на интегрированной
                 let hw = self.render_state.as_ref().map(|r| r.hardware).unwrap_or(false);
                 if hw {
                     let ram_pts = (self.sys.total_memory() as f64 * 0.80 / 28.0) as f32;
@@ -322,20 +322,16 @@ fn main() -> anyhow::Result<()> {
         let _ = std::fs::write("viewer_crash.log", &msg);
         rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Ошибка").set_description(&msg).show();
     }));
+
     let event_loop = EventLoop::new()?;
-    let attrs = Window::default_attributes().with_title("3D Point Cloud Viewer").with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0)).with_drag_and_drop(true);
+    let attrs = Window::default_attributes()
+        .with_title("3D Point Cloud Viewer")
+        .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0))
+        .with_drag_and_drop(true);
     #[allow(deprecated)]
     let window = Arc::new(event_loop.create_window(attrs)?);
-    let egui_context = egui::Context::default();
-    let egui_state = egui_winit::State::new(egui_context.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, None);
-    let mut state = State {
-        window, app: app::App::new(), render_state: None, camera: Camera::new(),
-        egui_state: Some(egui_state), egui_context,
-        last_middle: None, last_left: None, last_cursor: (0.0, 0.0),
-        sys: sysinfo::System::new(), last_stats: Instant::now(), last_cursor_pick: Instant::now(),
-        keys: HashSet::new(), last_frame: Instant::now(), budget: 6_000_000.0,
-    };
-	    // Иконка окна
+
+    // Иконка окна (до перемещения window в State)
     let icon_pixels = {
         let size = 64u32;
         let mut pixels = vec![0u8; (size * size * 4) as usize];
@@ -364,6 +360,18 @@ fn main() -> anyhow::Result<()> {
     if let Ok(icon) = winit::window::Icon::from_rgba(icon_pixels, 64, 64) {
         window.set_window_icon(Some(icon));
     }
+
+    let egui_context = egui::Context::default();
+    let egui_state = egui_winit::State::new(egui_context.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, None);
+
+    let mut state = State {
+        window, app: app::App::new(), render_state: None, camera: Camera::new(),
+        egui_state: Some(egui_state), egui_context,
+        last_middle: None, last_left: None, last_cursor: (0.0, 0.0),
+        sys: sysinfo::System::new(), last_stats: Instant::now(), last_cursor_pick: Instant::now(),
+        keys: HashSet::new(), last_frame: Instant::now(), budget: 6_000_000.0,
+    };
+
     event_loop.run_app(&mut state)?;
     Ok(())
 }

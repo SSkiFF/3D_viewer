@@ -436,7 +436,7 @@ impl App {
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("splash")));
                 painter.rect_filled(sr, 0.0, egui::Color32::from_rgb(10, 10, 15));
                 let font = egui::FontId::proportional(72.0);
-                let galley = ctx.fonts(|f| f.layout_no_wrap("АртЁм!", font, egui::Color32::from_rgb(255, 200, 50)));
+                let galley = ctx.fonts(|f| f.layout_no_wrap("АртЁм!".to_string(), font, egui::Color32::from_rgb(255, 200, 50)));
                 let pos = egui::pos2(sr.center().x - galley.size().x * 0.5, sr.center().y - galley.size().y * 0.5);
                 painter.galley(pos, galley, egui::Color32::WHITE);
                 ctx.request_repaint();
@@ -616,7 +616,7 @@ impl App {
                         for p in self.section_pts.iter().step_by(stride) {
                             let x = rect.left() + (p.0 / len) * rect.width();
                             let y = rect.bottom() - ((p.1 - zmin) / zspan) * rect.height();
-                            painter.rect_filled(egui::pos2(x, y), 0.0,
+                            painter.circle_filled(egui::pos2(x, y), 1.5,
                                 egui::Color32::from_rgb((p.2[0] * 255.0) as u8, (p.2[1] * 255.0) as u8, (p.2[2] * 255.0) as u8));
                         }
                     }
