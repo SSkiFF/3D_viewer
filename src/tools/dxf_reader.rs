@@ -1,4 +1,3 @@
-use glam::Vec3;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 

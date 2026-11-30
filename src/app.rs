@@ -273,11 +273,12 @@ impl App {
     }
 
     pub fn section_from_dxf(&mut self, poly: Vec<(f32, f32)>) {
+        let n = poly.len();
         let pts3: Vec<Vec3> = poly.iter().map(|(x, y)| Vec3::new(*x, *y, 0.0)).collect();
         self.section_poly_2d = poly;
         self.section_state = SectionState::Closed(pts3);
         self.section_line_dirty = true;
-        self.status_message = format!("Загружена полилиния DXF: {} вершин", poly.len());
+        self.status_message = format!("Загружена полилиния DXF: {} вершин", n);
     }
 
     pub fn section_poly_2d_points(&self) -> Vec<(f32, f32)> {
@@ -327,7 +328,7 @@ impl App {
     // ===== ВЫРЕЗКА (не трогает исходник, создаёт выр+N) =====
     pub fn cut_inside(&mut self) {
         let Some(c) = self.clouds.get(self.active) else { return; };
-        let poly = self.section_poly_2d();
+        let poly = self.section_poly_2d_points();
         if poly.len() < 3 { self.status_message = "Сначала замкните полилинию или выберите рамку".to_string(); return; }
         self.section_counter += 1;
         let name = format!("{}_выр{}", c.name, self.section_counter);
@@ -351,7 +352,7 @@ impl App {
 
     pub fn cut_outside(&mut self) {
         let Some(c) = self.clouds.get(self.active) else { return; };
-        let poly = self.section_poly_2d();
+        let poly = self.section_poly_2d_points();
         if poly.len() < 3 { self.status_message = "Сначала замкните полилинию".to_string(); return; }
         self.section_counter += 1;
         let name = format!("{}_выр{}", c.name, self.section_counter);

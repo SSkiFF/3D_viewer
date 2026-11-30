@@ -320,8 +320,11 @@ impl ApplicationHandler for State {
                 }
                 if self.app.section_dirty {
                     self.app.compute_section();
-                    if let Some(rs) = &mut self.render_state { rs.update_section(self.app.section_seg()); }
                     self.app.section_dirty = false;
+                }
+                if self.app.section_line_dirty {
+                    if let Some(rs) = &mut self.render_state { rs.update_section(&self.app.section_state); }
+                    self.app.section_line_dirty = false;
                 }
 
                 if let Some(rs) = &mut self.render_state {
