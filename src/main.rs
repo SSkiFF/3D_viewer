@@ -21,7 +21,6 @@ use glam::{Vec3, Vec4};
 use crate::renderer::gpu::{RenderState, plan_tiles};
 use crate::renderer::camera::Camera;
 use crate::app::{ViewCmd, Tool, SelectMode, SelectState};
-use crate::tools::interact;
 use winit::platform::windows::WindowAttributesExtWindows;
 
 struct State {
@@ -43,11 +42,13 @@ struct State {
 }
 
 impl State {
-    /// Точка облака под курсором в ЛОКАЛЬНЫХ координатах (для инструментов)
-    fn pick_local(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<[f32; 3]> {
+    /// Ближайшая точка облака под курсором (экранный поиск, ЛОКАЛЬНЫЕ координаты).
+    /// Именно этот метод используется для всех кликов инструментов.
+    fn pick_point(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
         let c = self.app.clouds.get(self.app.active)?;
+        if c.points.is_empty() { return None; }
         let vp = self.camera.build_view_projection_matrix();
-        let step = (c.points.len() / 150_000).max(1);
+        let step = (c.points.len() / 200_000).max(1);
         let mut best: Option<(f32, [f32; 3])> = None;
         for p in c.points.iter().step_by(step) {
             let clip = vp * Vec4::new(p.position[0], p.position[1], p.position[2], 1.0);
@@ -61,14 +62,7 @@ impl State {
                 best = Some((d2, p.position));
             }
         }
-        best.map(|(_, p)| p)
-    }
-
-    fn pick_ray(&self, pos: (f64, f64), ww: f32, wh: f32) -> Option<Vec3> {
-        let c = self.app.clouds.get(self.app.active)?;
-        let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
-        let i = interact::pick(c, o, d)?;
-        Some(Vec3::from(c.points[i].position))
+        best.map(|(_, p)| Vec3::from(p))
     }
 }
 
@@ -113,19 +107,17 @@ impl ApplicationHandler for State {
                 let interval = if preview_active { 40 } else { 100 };
                 if self.last_cursor_pick.elapsed().as_millis() > interval {
                     self.last_cursor_pick = Instant::now();
-                    let local = self.pick_local(position.x, position.y, ww, wh);
-                    self.app.cursor_local = local;
+                    let local = self.pick_point(position.x, position.y, ww, wh);
+                    self.app.cursor_local = local.map(|v| v.to_array());
                     self.app.cursor_world = match (local, self.app.clouds.get(self.app.active)) {
                         (Some(p), Some(c)) => Some([
-                            p[0] as f64 + c.origin[0],
-                            p[1] as f64 + c.origin[1],
-                            p[2] as f64 + c.origin[2],
+                            p.x as f64 + c.origin[0],
+                            p.y as f64 + c.origin[1],
+                            p.z as f64 + c.origin[2],
                         ]),
                         _ => None,
                     };
-                    // Превью строится ТОЛЬКО в локальных координатах
-                    if let Some(p) = local {
-                        let v = Vec3::from(p);
+                    if let Some(v) = local {
                         if self.app.section_preview.is_some() { self.app.section_update_frame(v); }
                         if self.app.select_preview.is_some() { self.app.select_update_preview(v); }
                     }
@@ -145,7 +137,7 @@ impl ApplicationHandler for State {
                                     let dbl = self.last_left
                                         .map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
                                     if ctrl || dbl {
-                                        if let Some(p) = self.pick_ray(pos, ww, wh) {
+                                        if let Some(p) = self.pick_point(pos.0, pos.1, ww, wh) {
                                             self.camera.set_pivot(p);
                                             self.app.status_message = "Ось вращения установлена на точке".to_string();
                                         }
@@ -159,13 +151,17 @@ impl ApplicationHandler for State {
 
                             Tool::Measure => {
                                 if button == MouseButton::Left {
-                                    if let Some(p) = self.pick_ray(pos, ww, wh) { self.app.add_pick(p); }
+                                    if let Some(p) = self.pick_point(pos.0, pos.1, ww, wh) {
+                                        self.app.add_pick(p);
+                                    } else {
+                                        self.app.status_message = "Кликните по точкам облака".to_string();
+                                    }
                                 } else { self.camera.handle_button(button, state, pos); }
                             }
 
                             Tool::Section => {
                                 if button == MouseButton::Left {
-                                    if let Some(p) = self.pick_ray(pos, ww, wh) {
+                                    if let Some(p) = self.pick_point(pos.0, pos.1, ww, wh) {
                                         if self.app.section_preview.is_some() {
                                             self.app.section_finish_frame(p);
                                         } else {
@@ -181,12 +177,20 @@ impl ApplicationHandler for State {
 
                             Tool::Select => {
                                 if button == MouseButton::Left {
-                                    if self.app.select_mode == SelectMode::MapPolyline {
-                                        self.app.status_message = "Рисуйте контур в окне «Карта»".to_string();
-                                    } else if let Some(p) = self.pick_ray(pos, ww, wh) {
-                                        self.app.select_add_point(p);
-                                    } else {
-                                        self.app.status_message = "Кликните по точкам облака".to_string();
+                                    match self.app.select_mode {
+                                        SelectMode::Dxf => {
+                                            self.app.status_message = "Нажмите «Выбрать DXF...» в окне выделения".to_string();
+                                        }
+                                        SelectMode::MapPolyline => {
+                                            self.app.status_message = "Выберите контур из списка в окне выделения".to_string();
+                                        }
+                                        _ => {
+                                            if let Some(p) = self.pick_point(pos.0, pos.1, ww, wh) {
+                                                self.app.select_add_point(p);
+                                            } else {
+                                                self.app.status_message = "Кликните по точкам облака".to_string();
+                                            }
+                                        }
                                     }
                                 } else if button == MouseButton::Right {
                                     if self.app.select_mode == SelectMode::Polyline
@@ -326,7 +330,9 @@ impl ApplicationHandler for State {
                     self.app.section_dirty = false;
                 }
                 if self.app.section_preview_dirty {
-                    if let Some(rs) = &mut self.render_state { rs.update_section_preview(self.app.section_preview); }
+                    if let Some(rs) = &mut self.render_state {
+                        rs.update_section_preview(self.app.section_preview, true);
+                    }
                     self.app.section_preview_dirty = false;
                 }
                 if self.app.section_line_dirty {

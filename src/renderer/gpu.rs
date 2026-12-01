@@ -3,7 +3,6 @@ use wgpu::util::DeviceExt;
 use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::renderer::camera::Camera;
-use crate::renderer::lines::{self, LineSet, LineVertex};
 use crate::app::{SectionState, SelectState};
 use glam::{Mat4, Vec3, Vec4};
 use rayon::prelude::*;
@@ -21,7 +20,7 @@ pub fn plan_tiles(points: &[Point], min: Vec3, max: Vec3) -> TilePlan {
     let cell = extent / nx as f32;
     let idx = |p: &Point| -> usize {
         let ix = (((p.position[0] - min.x) / cell).floor() as usize).min(nx - 1);
-        let iy = (((p.position[1] - min.y) / cell).floor() as usize).min(ny_max(nx) - 1);
+        let iy = (((p.position[1] - min.y) / cell).floor() as usize).min(nx - 1);
         iy * nx + ix
     };
     let chunk = (points.len() / 16).max(1);
@@ -39,8 +38,6 @@ pub fn plan_tiles(points: &[Point], min: Vec3, max: Vec3) -> TilePlan {
     for c in cells.iter_mut() { rng.shuffle(c); }
     TilePlan { cells }
 }
-
-#[inline] fn ny_max(nx: usize) -> usize { nx }
 
 struct Tile { min: Vec3, max: Vec3, buffer: Buffer, count: u32 }
 
@@ -65,6 +62,27 @@ fn aabb_visible(pl: &[Vec4; 6], mn: Vec3, mx: Vec3) -> bool {
     true
 }
 
+fn rect_verts(a: Vec3, b: Vec3, color: [f32; 3]) -> Vec<LineVertex> {
+    let z = a.z.min(b.z);
+    let p = [
+        Vec3::new(a.x, a.y, z), Vec3::new(b.x, a.y, z),
+        Vec3::new(b.x, b.y, z), Vec3::new(a.x, b.y, z),
+    ];
+    let mut v = Vec::with_capacity(4);
+    for i in 0..4 {
+        v.push(LineVertex { start: p[i].to_array(), end: p[(i + 1) % 4].to_array(), color });
+    }
+    v
+}
+
+fn poly_verts(pts: &[Vec3], color: [f32; 3]) -> Vec<LineVertex> {
+    let mut v = Vec::new();
+    for i in 0..pts.len().saturating_sub(1) {
+        v.push(LineVertex { start: pts[i].to_array(), end: pts[i + 1].to_array(), color });
+    }
+    v
+}
+
 pub struct RenderState {
     pub surface: Surface<'static>,
     pub device: Device,
@@ -80,12 +98,12 @@ pub struct RenderState {
     cursors: Vec<usize>,
     budget: f32,
     selection_chunks: Vec<(Buffer, u32)>,
-    wall_lines: LineSet,
-    measure_lines: LineSet,
-    section_lines: LineSet,
-    section_preview: LineSet,
-    select_lines: LineSet,
-    select_preview: LineSet,
+    wall_line: Option<(Buffer, u32)>,
+    measure_line: Option<(Buffer, u32)>,
+    section_line: Option<(Buffer, u32)>,
+    section_preview_line: Option<(Buffer, u32)>,
+    select_line: Option<(Buffer, u32)>,
+    select_preview_line: Option<(Buffer, u32)>,
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
 }
@@ -193,9 +211,9 @@ impl RenderState {
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
             budget: 6_000_000.0,
             selection_chunks: Vec::new(),
-            wall_lines: LineSet::new(), measure_lines: LineSet::new(),
-            section_lines: LineSet::new(), section_preview: LineSet::new(),
-            select_lines: LineSet::new(), select_preview: LineSet::new(),
+            wall_line: None, measure_line: None,
+            section_line: None, section_preview_line: None,
+            select_line: None, select_preview_line: None,
             last_shown: 0, egui_renderer,
         }
     }
@@ -278,58 +296,69 @@ impl RenderState {
         self.selection_chunks = v;
     }
 
+    fn lines_buf(&self, v: &[LineVertex]) -> Option<(Buffer, u32)> {
+        if v.is_empty() { return None; }
+        let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("lines"), contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::VERTEX,
+        });
+        Some((b, v.len() as u32))
+    }
+
     pub fn update_walls(&mut self, walls: &[WallPolyline]) {
         let v: Vec<LineVertex> = walls.iter()
-            .map(|w| lines::seg(w.start, w.end, [1.0, 0.8, 0.0])).collect();
-        self.wall_lines.set(&self.device, &v);
+            .map(|w| LineVertex { start: w.start.to_array(), end: w.end.to_array(), color: [1.0, 0.8, 0.0] })
+            .collect();
+        self.wall_line = self.lines_buf(&v);
     }
 
     pub fn update_measures(&mut self, segs: &[(Vec3, Vec3)]) {
         let v: Vec<LineVertex> = segs.iter()
-            .map(|(a, b)| lines::seg(*a, *b, [1.0, 0.0, 1.0])).collect();
-        self.measure_lines.set(&self.device, &v);
+            .map(|(a, b)| LineVertex { start: a.to_array(), end: b.to_array(), color: [1.0, 0.0, 1.0] })
+            .collect();
+        self.measure_line = self.lines_buf(&v);
     }
 
     pub fn update_section(&mut self, state: &SectionState) {
         let col = [0.2, 1.0, 0.4];
         let v = match state {
-            SectionState::Frame { a, b } => lines::rect(*a, *b, col),
-            SectionState::Drawing(pts) => lines::polyline(pts, col, false),
-            SectionState::Closed(pts) => lines::polyline(pts, col, false),
+            SectionState::Frame { a, b } => rect_verts(*a, *b, col),
+            SectionState::Drawing(pts) | SectionState::Closed(pts) => poly_verts(pts, col),
             SectionState::None => Vec::new(),
         };
-        self.section_lines.set(&self.device, &v);
+        self.section_line = self.lines_buf(&v);
     }
 
-    pub fn update_section_preview(&mut self, line: Option<(Vec3, Vec3)>) {
+    pub fn update_section_preview(&mut self, line: Option<(Vec3, Vec3)>, rect_mode: bool) {
         match line {
             Some((a, b)) => {
-                let v = lines::rect(a, b, [1.0, 0.55, 0.0]);
-                self.section_preview.set(&self.device, &v);
+                let col = [1.0, 0.55, 0.0];
+                let v = if rect_mode { rect_verts(a, b, col) }
+                        else { vec![LineVertex { start: a.to_array(), end: b.to_array(), color: col }] };
+                self.section_preview_line = self.lines_buf(&v);
             }
-            None => self.section_preview.clear(),
+            None => { self.section_preview_line = None; }
         }
     }
 
     pub fn update_select_line(&mut self, state: &SelectState) {
         let col = [0.0, 1.0, 1.0];
         let v = match state {
-            SelectState::Frame { a, b } => lines::rect(*a, *b, col),
-            SelectState::Drawing(pts) => lines::polyline(pts, col, false),
-            SelectState::Closed(pts) => lines::polyline(pts, col, false),
+            SelectState::Frame { a, b } => rect_verts(*a, *b, col),
+            SelectState::Drawing(pts) | SelectState::Closed(pts) => poly_verts(pts, col),
             SelectState::None => Vec::new(),
         };
-        self.select_lines.set(&self.device, &v);
+        self.select_line = self.lines_buf(&v);
     }
 
     pub fn update_select_preview(&mut self, line: Option<(Vec3, Vec3)>, rect_mode: bool) {
         match line {
             Some((a, b)) => {
                 let col = [0.4, 1.0, 1.0];
-                let v = if rect_mode { lines::rect(a, b, col) } else { vec![lines::seg(a, b, col)] };
-                self.select_preview.set(&self.device, &v);
+                let v = if rect_mode { rect_verts(a, b, col) }
+                        else { vec![LineVertex { start: a.to_array(), end: b.to_array(), color: col }] };
+                self.select_preview_line = self.lines_buf(&v);
             }
-            None => self.select_preview.clear(),
+            None => { self.select_preview_line = None; }
         }
     }
 
@@ -406,12 +435,12 @@ impl RenderState {
                 rp.draw(0..*c, 0..1);
             }
             rp.set_pipeline(&self.line_pipeline);
-            if show_walls { self.wall_lines.draw(&mut rp); }
-            self.measure_lines.draw(&mut rp);
-            self.section_lines.draw(&mut rp);
-            self.section_preview.draw(&mut rp);
-            self.select_lines.draw(&mut rp);
-            self.select_preview.draw(&mut rp);
+            if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
+            if let Some((b, c)) = &self.measure_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+            if let Some((b, c)) = &self.section_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+            if let Some((b, c)) = &self.section_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+            if let Some((b, c)) = &self.select_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+            if let Some((b, c)) = &self.select_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
         }
         self.last_shown = shown;
 
@@ -437,3 +466,7 @@ impl RenderState {
 #[repr(C)]
 #[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniforms { view_proj: [[f32; 4]; 4], model: [[f32; 4]; 4], screen_size: [f32; 2], _pad: [f32; 2] }
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct LineVertex { start: [f32; 3], end: [f32; 3], color: [f32; 3] }

@@ -1,0 +1,427 @@
+pub mod color;
+pub mod tools;
+pub mod ui;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc::{self, Receiver}};
+use std::io::{BufWriter, Write};
+use std::time::Instant;
+use las::Write as LasWrite;
+use glam::Vec3;
+use crate::data::point_cloud::{Point, PointCloud};
+use crate::data::wall::WallPolyline;
+use crate::loaders::format_detect::{self, PointCloudFormat};
+use crate::loaders::{las_laz, txt, e57, dxf, dwg};
+use crate::tools::{wall_finder, exporter, classify};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ViewCmd { Fit, Top, Front, Iso }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tool { Navigate, Measure, Select, Section }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ColorMode { Rgb, Bright, Height, Intensity, Mono }
+
+/// Рамка / полилиния по 3D / загрузка DXF / выбор ранее загруженной полилинии
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SelectMode { Frame, Polyline, Dxf, MapPolyline }
+
+#[derive(Clone, PartialEq)]
+pub enum SectionState { None, Drawing(Vec<Vec3>), Closed(Vec<Vec3>), Frame { a: Vec3, b: Vec3 } }
+
+#[derive(Clone, PartialEq)]
+pub enum SelectState { None, Drawing(Vec<Vec3>), Closed(Vec<Vec3>), Frame { a: Vec3, b: Vec3 } }
+
+/// Ранее загруженный контур (локальные координаты XY)
+#[derive(Clone)]
+pub struct LoadedPoly {
+    pub name: String,
+    pub pts: Vec<(f32, f32)>,
+}
+
+pub struct App {
+    pub clouds: Vec<PointCloud>,
+    pub(crate) full: Vec<PointCloud>,
+    pub visible: Vec<bool>,
+    pub active: usize,
+    pub walls: Vec<WallPolyline>,
+    pub walls_visible: bool,
+    pub walls_dirty: bool,
+    pub status_message: String,
+    pub is_loading: bool,
+    pub is_processing: bool,
+    pub view_cmd: Option<ViewCmd>,
+    pub tool: Tool,
+    pub(crate) prev_tool: Tool,
+
+    // Сечение
+    pub section_state: SectionState,
+    pub section_thickness: f32,
+    pub section_preview: Option<(Vec3, Vec3)>,
+    pub section_preview_dirty: bool,
+    pub section_line_dirty: bool,
+    pub section_dirty: bool,
+    pub slice_points: Vec<crate::tools::slice::SlicePoint>,
+    pub show_slice_window: bool,
+    pub section_counter: u32,
+
+    // Выделение
+    pub select_mode: SelectMode,
+    pub select_state: SelectState,
+    pub select_preview: Option<(Vec3, Vec3)>,
+    pub select_preview_dirty: bool,
+    pub select_line_dirty: bool,
+    pub select_points: Vec<usize>,
+    pub loaded_polys: Vec<LoadedPoly>,
+
+    pub picks: Vec<Vec3>,
+    pub measurements: Vec<(Vec3, Vec3)>,
+    pub selection: Vec<usize>,
+    pub selection_dirty: bool,
+    pub measure_dirty: bool,
+    pub cloud_dirty: bool,
+    pub replan_all: bool,
+
+    pub show_state: bool,
+    pub show_legend: bool,
+    pub show_color_menu: bool,
+    pub color_mode: ColorMode,
+    pub brightness: f32,
+    pub saturation: f32,
+    pub(crate) applied_brightness: f32,
+    pub(crate) applied_saturation: f32,
+    pub mono_colors: Vec<[f32; 3]>,
+
+    pub shown_points: u64,
+    pub cpu_usage: f32,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub cursor_world: Option<[f64; 3]>,
+    pub cursor_local: Option<[f32; 3]>,
+
+    pub is_classifying: bool,
+    pub classified: bool,
+    pub classes: Vec<u8>,
+    pub class_counts: [u64; 8],
+    pub class_visible: [bool; 8],
+    pub view_yaw: f32,
+    pub view_pitch: f32,
+    pub pending_removals: Vec<usize>,
+    pub show_splash: bool,
+    pub splash_start: Option<Instant>,
+    pub show_polyline_menu: bool,
+    pub polyline_menu_pos: Option<(f32, f32)>,
+
+    pub(crate) classify_rx: Option<Receiver<Vec<u8>>>,
+    pub(crate) load_rx: Option<Receiver<Result<PointCloud, String>>>,
+    pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
+    pub temp_status_ref: Option<Arc<Mutex<String>>>,
+}
+
+fn load_cloud(path: &Path) -> Result<PointCloud, String> {
+    let format = format_detect::detect_format(path).map_err(|e| e.to_string())?;
+    match format {
+        PointCloudFormat::Las | PointCloudFormat::Laz => las_laz::load_las_laz(path),
+        PointCloudFormat::Txt => txt::load_txt(path),
+        PointCloudFormat::E57 => e57::load_e57(path),
+        PointCloudFormat::Dxf => dxf::load_dxf(path),
+        PointCloudFormat::Dwg => dwg::load_dwg(path),
+        PointCloudFormat::Unknown => Err(anyhow::anyhow!("Неизвестный формат")),
+    }.map_err(|e| format!("Ошибка загрузки: {}", e))
+}
+
+impl App {
+    pub fn new() -> Self {
+        Self {
+            clouds: Vec::new(), full: Vec::new(), visible: Vec::new(), active: 0,
+            walls: Vec::new(), walls_visible: true, walls_dirty: false,
+            status_message: "Готов.".to_string(), is_loading: false, is_processing: false,
+            view_cmd: None, tool: Tool::Navigate, prev_tool: Tool::Navigate,
+
+            section_state: SectionState::None, section_thickness: 0.5,
+            section_preview: None, section_preview_dirty: false, section_line_dirty: false,
+            section_dirty: false, slice_points: Vec::new(), show_slice_window: false,
+            section_counter: 0,
+
+            select_mode: SelectMode::Frame, select_state: SelectState::None,
+            select_preview: None, select_preview_dirty: false, select_line_dirty: false,
+            select_points: Vec::new(), loaded_polys: Vec::new(),
+
+            picks: Vec::new(), measurements: Vec::new(),
+            selection: Vec::new(), selection_dirty: false, measure_dirty: false,
+            cloud_dirty: false, replan_all: false,
+
+            show_state: false, show_legend: true, show_color_menu: false,
+            color_mode: ColorMode::Rgb,
+            brightness: 1.0, saturation: 1.0,
+            applied_brightness: 1.0, applied_saturation: 1.0,
+            mono_colors: Vec::new(),
+
+            shown_points: 0, cpu_usage: 0.0, mem_used: 0, mem_total: 0,
+            cursor_world: None, cursor_local: None,
+
+            is_classifying: false, classified: false, classes: Vec::new(),
+            class_counts: [0; 8], class_visible: [true; 8],
+            view_yaw: 0.7, view_pitch: 0.5, pending_removals: Vec::new(),
+            show_splash: true, splash_start: Some(Instant::now()),
+            show_polyline_menu: false, polyline_menu_pos: None,
+
+            classify_rx: None, load_rx: None, temp_walls_ref: None, temp_status_ref: None,
+        }
+    }
+
+    // ---------- загрузка ----------
+    pub fn request_load(&mut self, path: PathBuf) {
+        if self.is_loading { self.status_message = "Дождитесь загрузки...".to_string(); return; }
+        self.is_loading = true;
+        self.status_message = format!("Загрузка: {}...", path.file_name().unwrap_or_default().to_string_lossy());
+        let (tx, rx) = mpsc::channel();
+        self.load_rx = Some(rx);
+        std::thread::spawn(move || { let _ = tx.send(load_cloud(&path)); });
+    }
+
+    pub fn poll_load(&mut self) -> Option<Result<PointCloud, String>> {
+        if let Some(rx) = &self.load_rx {
+            match rx.try_recv() {
+                Ok(r) => { self.load_rx = None; self.is_loading = false; Some(r) }
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.load_rx = None; self.is_loading = false;
+                    Some(Err("Поток загрузки завершился".to_string()))
+                }
+            }
+        } else { None }
+    }
+
+    pub fn add_cloud(&mut self, cloud: PointCloud) -> (Vec3, f32) {
+        let c = cloud.center();
+        let s = cloud.size().length().max(1.0);
+        self.mono_colors.push(color::MONO_PALETTE[self.clouds.len() % color::MONO_PALETTE.len()]);
+        self.full.push(cloud.clone());
+        self.clouds.push(cloud);
+        self.visible.push(true);
+        self.active = self.clouds.len() - 1;
+        self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
+        self.class_visible = [true; 8];
+        (c, s)
+    }
+
+    pub fn center_active(&self) -> Option<(Vec3, f32)> {
+        let c = self.clouds.get(self.active)?;
+        Some((c.center(), c.size().length().max(1.0)))
+    }
+
+    pub fn remove_cloud(&mut self, i: usize) {
+        if i >= self.clouds.len() { return; }
+        self.pending_removals.push(i);
+        self.clouds.remove(i);
+        if i < self.full.len() { self.full.remove(i); }
+        self.visible.remove(i);
+        if i < self.mono_colors.len() { self.mono_colors.remove(i); }
+        self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
+        if self.clouds.is_empty() {
+            self.active = 0;
+        } else {
+            if self.active >= self.clouds.len() { self.active = self.clouds.len() - 1; }
+            self.rebuild_display();
+        }
+        self.selection.clear(); self.selection_dirty = true;
+        self.status_message = "Облако удалено из проекта".to_string();
+    }
+
+    // ---------- сброс инструментов ----------
+    pub(crate) fn reset_select(&mut self) {
+        self.select_state = SelectState::None;
+        self.select_preview = None;
+        self.select_points.clear();
+        self.select_preview_dirty = true;
+        self.select_line_dirty = true;
+        self.selection.clear();
+        self.selection_dirty = true;
+    }
+
+    pub(crate) fn reset_section(&mut self) {
+        self.section_state = SectionState::None;
+        self.section_preview = None;
+        self.section_preview_dirty = true;
+        self.section_line_dirty = true;
+        self.slice_points.clear();
+        self.show_slice_window = false;
+    }
+
+    /// Крестик в окне инструмента / отмена → возврат в просмотр
+    pub fn cancel_tool(&mut self) {
+        self.reset_select();
+        self.reset_section();
+        self.show_polyline_menu = false;
+        self.polyline_menu_pos = None;
+        self.tool = Tool::Navigate;
+        self.prev_tool = Tool::Navigate;
+        self.status_message = "Инструмент отменён. Режим просмотра.".to_string();
+    }
+
+    // ---------- измерения ----------
+    pub fn add_pick(&mut self, p: Vec3) {
+        self.picks.push(p);
+        if self.picks.len() == 2 {
+            let d = (self.picks[0] - self.picks[1]).length();
+            self.measurements.push((self.picks[0], self.picks[1]));
+            self.picks.clear();
+            self.measure_dirty = true;
+            self.status_message = format!("Расстояние: {:.3} м", d);
+        } else {
+            self.status_message = "Выберите вторую точку...".to_string();
+        }
+    }
+
+    pub fn selected_points(&self) -> Vec<Point> {
+        let Some(c) = self.clouds.get(self.active) else { return Vec::new(); };
+        self.selection.iter()
+            .filter_map(|&i| c.points.get(i).map(|p| Point {
+                position: p.position, color: [0.0, 1.0, 1.0], intensity: p.intensity,
+            }))
+            .collect()
+    }
+
+    pub fn crop_keep(&mut self) {
+        if self.selection.is_empty() { return; }
+        let idx = self.active;
+        let new: Vec<Point> = self.selection.iter()
+            .filter_map(|&i| self.clouds[idx].points.get(i).copied()).collect();
+        self.full[idx].points = new;
+        self.full[idx].recalc_bounds();
+        self.selection.clear(); self.select_points.clear();
+        self.selection_dirty = true;
+        self.classified = false; self.classes.clear();
+        self.rebuild_display();
+        self.status_message = "Оставлено только выделенное".to_string();
+    }
+
+    pub fn crop_remove(&mut self) {
+        if self.selection.is_empty() { return; }
+        let idx = self.active;
+        let n = self.full[idx].points.len();
+        let mut mask = vec![false; n];
+        for &i in &self.selection { if i < mask.len() { mask[i] = true; } }
+        let mut k = 0;
+        self.full[idx].points.retain(|_| {
+            let keep = !mask.get(k).copied().unwrap_or(false);
+            k += 1; keep
+        });
+        self.full[idx].recalc_bounds();
+        self.selection.clear(); self.select_points.clear();
+        self.selection_dirty = true;
+        self.classified = false; self.classes.clear();
+        self.rebuild_display();
+        self.status_message = "Выделенное удалено".to_string();
+    }
+
+    // ---------- анализ ----------
+    pub fn start_wall_detection(&mut self) {
+        if self.clouds.is_empty() { self.status_message = "Сначала загрузите облако!".to_string(); return; }
+        if self.is_processing { return; }
+        self.is_processing = true;
+        self.status_message = "Поиск стен...".to_string();
+        let points = self.clouds[self.active].points.clone();
+        let wr = Arc::new(Mutex::new(Vec::new()));
+        let sr = Arc::new(Mutex::new(String::new()));
+        let wc = Arc::clone(&wr); let sc = Arc::clone(&sr);
+        std::thread::spawn(move || {
+            let f = wall_finder::find_walls(&points, 0.1);
+            let n = f.len();
+            *wc.lock().unwrap() = f;
+            *sc.lock().unwrap() = format!("Найдено стен: {}. Готово.", n);
+        });
+        self.temp_walls_ref = Some(wr);
+        self.temp_status_ref = Some(sr);
+    }
+
+    pub fn start_classification(&mut self) {
+        if self.clouds.is_empty() { self.status_message = "Сначала загрузите облако!".to_string(); return; }
+        if self.is_classifying { return; }
+        self.is_classifying = true;
+        self.status_message = "Классификация...".to_string();
+        let c = &self.full[self.active];
+        let points = c.points.clone();
+        let mn = [c.bounds_min.x, c.bounds_min.y, c.bounds_min.z];
+        let mx = [c.bounds_max.x, c.bounds_max.y, c.bounds_max.z];
+        let (tx, rx) = mpsc::channel();
+        self.classify_rx = Some(rx);
+        std::thread::spawn(move || { let _ = tx.send(classify::classify(&points, mn, mx)); });
+    }
+
+    pub fn apply_classes(&mut self, classes: Vec<u8>) {
+        let mut counts = [0u64; 8];
+        for cl in &classes { let k = *cl as usize; if k < 8 { counts[k] += 1; } }
+        self.classes = classes;
+        self.class_counts = counts;
+        self.classified = true;
+        self.class_visible = [true; 8];
+        self.rebuild_display();
+        self.status_message = "Классификация завершена".to_string();
+    }
+
+    // ---------- экспорт ----------
+    pub fn export_active(&mut self) {
+        let Some(c) = self.clouds.get(self.active) else {
+            self.status_message = "Нет облака для экспорта".to_string(); return;
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name(format!("{}_view", c.name))
+            .add_filter("LAS", &["las"]).add_filter("LAZ", &["laz"]).add_filter("XYZ", &["xyz", "txt"])
+            .save_file() else { return; };
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("xyz").to_lowercase();
+        let n = c.points.len();
+        let res: Result<(), String> = if ext == "las" || ext == "laz" {
+            (|| -> Result<(), String> {
+                let mut builder = las::Builder::from(las::Header::default());
+                builder.version = las::Version::new(1, 2);
+                builder.point_format = las::point::Format::new(3).map_err(|e| e.to_string())?;
+                builder.transforms.x.offset = c.origin[0];
+                builder.transforms.y.offset = c.origin[1];
+                builder.transforms.z.offset = c.origin[2];
+                builder.transforms.x.scale = 0.001;
+                builder.transforms.y.scale = 0.001;
+                builder.transforms.z.scale = 0.001;
+                let header = builder.into_header().map_err(|e| e.to_string())?;
+                let mut w = las::Writer::from_path(&path, header).map_err(|e| e.to_string())?;
+                for p in &c.points {
+                    let pt = las::Point {
+                        x: p.position[0] as f64 + c.origin[0],
+                        y: p.position[1] as f64 + c.origin[1],
+                        z: p.position[2] as f64 + c.origin[2],
+                        color: Some(las::Color {
+                            red: (p.color[0] * 65535.0).clamp(0.0, 65535.0) as u16,
+                            green: (p.color[1] * 65535.0).clamp(0.0, 65535.0) as u16,
+                            blue: (p.color[2] * 65535.0).clamp(0.0, 65535.0) as u16,
+                        }),
+                        ..Default::default()
+                    };
+                    w.write(pt).map_err(|e| e.to_string())?;
+                }
+                w.close().map_err(|e| e.to_string())?;
+                Ok(())
+            })()
+        } else {
+            (|| -> Result<(), String> {
+                let mut w = BufWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
+                for p in &c.points {
+                    writeln!(w, "{:.3} {:.3} {:.3} {} {} {}",
+                        p.position[0] as f64 + c.origin[0],
+                        p.position[1] as f64 + c.origin[1],
+                        p.position[2] as f64 + c.origin[2],
+                        (p.color[0] * 255.0).clamp(0.0, 255.0) as u8,
+                        (p.color[1] * 255.0).clamp(0.0, 255.0) as u8,
+                        (p.color[2] * 255.0).clamp(0.0, 255.0) as u8
+                    ).map_err(|e| e.to_string())?;
+                }
+                w.flush().map_err(|e| e.to_string())
+            })()
+        };
+        self.status_message = match res {
+            Ok(_) => format!("Экспортировано {} точек в {}", n, ext.to_uppercase()),
+            Err(e) => format!("Ошибка экспорта: {}", e),
+        };
+    }
+}
