@@ -79,7 +79,7 @@ pub struct RenderState {
     wall_line: Option<(Buffer, u32)>,
     measure_line: Option<(Buffer, u32)>,
     section_line: Option<(Buffer, u32)>,
-	pub section_preview_line: Option<(Buffer, u32)>,
+    section_preview_line: Option<(Buffer, u32)>,
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
 }
@@ -186,7 +186,8 @@ impl RenderState {
             uniform_buffer, uniform_bind_group,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
             budget: 6_000_000.0,
-            selection_chunks: Vec::new(), wall_line: None, measure_line: None, section_line: None, section_preview_line: None,
+            selection_chunks: Vec::new(), wall_line: None, measure_line: None,
+            section_line: None, section_preview_line: None,
             last_shown: 0, egui_renderer,
         }
     }
@@ -284,35 +285,30 @@ impl RenderState {
     }
 
     pub fn update_section(&mut self, state: &crate::app::SectionState) {
-    let mut v: Vec<LineVertex> = Vec::new();
-    match state {
-        crate::app::SectionState::Frame { a, b } => {
-            v.push(LineVertex { start: a.to_array(), end: b.to_array(), color: [0.2, 1.0, 0.4] });
-        }
-        crate::app::SectionState::Drawing(pts) | crate::app::SectionState::Closed(pts) => {
-            for i in 0..pts.len().saturating_sub(1) {
-                v.push(LineVertex { start: pts[i].to_array(), end: pts[i+1].to_array(), color: [0.2, 1.0, 0.4] });
+        let mut v: Vec<LineVertex> = Vec::new();
+        match state {
+            crate::app::SectionState::Frame { a, b } => {
+                v.push(LineVertex { start: a.to_array(), end: b.to_array(), color: [0.2, 1.0, 0.4] });
             }
+            crate::app::SectionState::Drawing(pts) | crate::app::SectionState::Closed(pts) => {
+                for i in 0..pts.len().saturating_sub(1) {
+                    v.push(LineVertex { start: pts[i].to_array(), end: pts[i+1].to_array(), color: [0.2, 1.0, 0.4] });
+                }
+            }
+            crate::app::SectionState::None => {}
         }
-        crate::app::SectionState::None => {}
+        self.section_line = self.lines_buf(&v);
     }
-    self.section_line = self.lines_buf(&v);
-	    pub fn update_section_preview(&mut self, line: Option<(Vec3, Vec3)>) {
+
+    pub fn update_section_preview(&mut self, line: Option<(Vec3, Vec3)>) {
         match line {
             Some((a, b)) => {
-                let v = vec![LineVertex {
-                    start: a.to_array(),
-                    end: b.to_array(),
-                    color: [1.0, 0.5, 0.0],
-                }];
+                let v = vec![LineVertex { start: a.to_array(), end: b.to_array(), color: [1.0, 0.5, 0.0] }];
                 self.section_preview_line = self.lines_buf(&v);
             }
-            None => {
-                self.section_preview_line = None;
-            }
+            None => { self.section_preview_line = None; }
         }
     }
-}
 
     pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool, win_w: u32, _win_h: u32) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
@@ -379,7 +375,7 @@ impl RenderState {
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
             if let Some((b, c)) = &self.measure_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.section_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
-			if let Some((b, c)) = &self.section_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); }
+            if let Some((b, c)) = &self.section_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
         }
         self.last_shown = shown;
         if !paint_jobs.is_empty() {
