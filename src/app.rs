@@ -326,7 +326,7 @@ impl App {
     }
 
     // ===== ВЫРЕЗКА (не трогает исходник, создаёт выр+N) =====
-    pub fn cut_inside(&mut self) {
+        pub fn cut_inside(&mut self) {
         let Some(c) = self.clouds.get(self.active) else { return; };
         let poly = self.section_poly_2d_points();
         if poly.len() < 3 { self.status_message = "Сначала замкните полилинию или выберите рамку".to_string(); return; }
@@ -339,18 +339,19 @@ impl App {
                 new_pts.push(*p);
             }
         }
+        let count = new_pts.len(); // сохраняем ДО перемещения
         let mut nc = PointCloud::new(name);
         nc.points = new_pts;
         nc.origin = c.origin;
         nc.recalc_bounds();
-        let (cc, ss) = self.add_cloud(nc);
-        self.visible[self.clouds.len() - 2] = false; // исходное скрываем
+        self.add_cloud(nc);
+        self.visible[self.clouds.len() - 2] = false;
         self.active = self.clouds.len() - 1;
         self.rebuild_display();
-        self.status_message = format!("Создано выр{}: {} точек (внутри)", self.section_counter, new_pts.len());
+        self.status_message = format!("Создано выр{}: {} точек (внутри)", self.section_counter, count);
     }
 
-    pub fn cut_outside(&mut self) {
+        pub fn cut_outside(&mut self) {
         let Some(c) = self.clouds.get(self.active) else { return; };
         let poly = self.section_poly_2d_points();
         if poly.len() < 3 { self.status_message = "Сначала замкните полилинию".to_string(); return; }
@@ -363,6 +364,7 @@ impl App {
                 new_pts.push(*p);
             }
         }
+        let count = new_pts.len();
         let mut nc = PointCloud::new(name);
         nc.points = new_pts;
         nc.origin = c.origin;
@@ -371,7 +373,7 @@ impl App {
         self.visible[self.clouds.len() - 2] = false;
         self.active = self.clouds.len() - 1;
         self.rebuild_display();
-        self.status_message = format!("Создано выр{}: {} точек (снаружи)", self.section_counter, new_pts.len());
+        self.status_message = format!("Создано выр{}: {} точек (снаружи)", self.section_counter, count);
     }
 
     pub fn remove_cloud(&mut self, i: usize) {
@@ -812,20 +814,33 @@ impl App {
                 });
             self.show_section_window = open;
         }
-// Контекстное меню полилинии (ПКМ)
+        // Контекстное меню полилинии (ПКМ)
         if self.show_polyline_menu {
             if let Some((mx, my)) = self.polyline_menu_pos.take() {
-                let mut open = true;
+                let mut should_close = false;
                 egui::Window::new("Полилиния")
-                    .open(&mut open).movable(false).collapsible(false)
+                    .movable(false).collapsible(false)
                     .fixed_pos(egui::pos2(mx, my)).default_size(egui::vec2(200.0, 140.0))
                     .show(ctx, |ui| {
-                        if ui.button("✓ Закончить (замкнуть)").on_hover_text("Соединить с первой точкой").clicked() { self.section_close(); self.show_section_window = true; self.section_dirty = true; open = false; }
-                        if ui.button("⟳ Продолжить рисовать").on_hover_text("Добавить ещё точки").clicked() { open = false; }
-                        if ui.button("↶ Отменить последнюю").on_hover_text("Убрать последнюю точку").clicked() { self.section_undo_last(); open = false; }
-                        if ui.button("✖ Отменить всё").on_hover_text("Удалить всю полилинию").clicked() { self.section_cancel(); open = false; }
+                        if ui.button("✓ Закончить (замкнуть)").on_hover_text("Соединить с первой точкой").clicked() {
+                            self.section_close();
+                            self.show_section_window = true;
+                            self.section_dirty = true;
+                            should_close = true;
+                        }
+                        if ui.button("⟳ Продолжить рисовать").on_hover_text("Добавить ещё точки").clicked() {
+                            should_close = true;
+                        }
+                        if ui.button("↶ Отменить последнюю").on_hover_text("Убрать последнюю точку").clicked() {
+                            self.section_undo_last();
+                            should_close = true;
+                        }
+                        if ui.button("✖ Отменить всё").on_hover_text("Удалить всю полилинию").clicked() {
+                            self.section_cancel();
+                            should_close = true;
+                        }
                     });
-                self.show_polyline_menu = open;
+                if should_close { self.show_polyline_menu = false; }
             }
         }
         if self.show_legend {

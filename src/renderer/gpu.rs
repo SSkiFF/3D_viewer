@@ -282,15 +282,21 @@ impl RenderState {
         self.measure_line = self.lines_buf(&v);
     }
 
-    pub fn update_section(&mut self, seg: Option<(Vec3, Vec3)>) {
-        match seg {
-            Some((a, b)) => {
-                let v = vec![LineVertex { start: a.to_array(), end: b.to_array(), color: [0.2, 1.0, 0.4] }];
-                self.section_line = self.lines_buf(&v);
-            }
-            None => { self.section_line = None; }
+    pub fn update_section(&mut self, state: &crate::app::SectionState) {
+    let mut v: Vec<LineVertex> = Vec::new();
+    match state {
+        crate::app::SectionState::Frame { a, b } => {
+            v.push(LineVertex { start: a.to_array(), end: b.to_array(), color: [0.2, 1.0, 0.4] });
         }
+        crate::app::SectionState::Drawing(pts) | crate::app::SectionState::Closed(pts) => {
+            for i in 0..pts.len().saturating_sub(1) {
+                v.push(LineVertex { start: pts[i].to_array(), end: pts[i+1].to_array(), color: [0.2, 1.0, 0.4] });
+            }
+        }
+        crate::app::SectionState::None => {}
     }
+    self.section_line = self.lines_buf(&v);
+}
 
     pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool, win_w: u32, _win_h: u32) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
