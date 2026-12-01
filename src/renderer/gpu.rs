@@ -79,7 +79,8 @@ pub struct RenderState {
     wall_line: Option<(Buffer, u32)>,
     measure_line: Option<(Buffer, u32)>,
     section_line: Option<(Buffer, u32)>,
-    pub section_preview_line: Option<(Buffer, u32)>,
+    section_preview_line: Option<(Buffer, u32)>,
+    select_preview_line: Option<(Buffer, u32)>,
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
 }
@@ -187,7 +188,7 @@ impl RenderState {
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
             budget: 6_000_000.0,
             selection_chunks: Vec::new(), wall_line: None, measure_line: None,
-            section_line: None, section_preview_line: None,
+            section_line: None, section_preview_line: None, select_preview_line: None,
             last_shown: 0, egui_renderer,
         }
     }
@@ -310,6 +311,16 @@ impl RenderState {
         }
     }
 
+    pub fn update_select_preview(&mut self, line: Option<(Vec3, Vec3)>) {
+        match line {
+            Some((a, b)) => {
+                let v = vec![LineVertex { start: a.to_array(), end: b.to_array(), color: [0.0, 1.0, 1.0] }];
+                self.select_preview_line = self.lines_buf(&v);
+            }
+            None => { self.select_preview_line = None; }
+        }
+    }
+
     pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool, win_w: u32, _win_h: u32) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
@@ -375,6 +386,7 @@ impl RenderState {
             if let Some((b, c)) = &self.measure_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.section_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.section_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+            if let Some((b, c)) = &self.select_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
         }
         self.last_shown = shown;
         if !paint_jobs.is_empty() {

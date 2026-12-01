@@ -22,7 +22,7 @@ pub enum ColorMode { Rgb, Bright, Height, Intensity, Mono }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SectionMode { Frame, Polyline, Dxf }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum SectionState {
     None,
     Drawing(Vec<Vec3>),
@@ -33,7 +33,7 @@ pub enum SectionState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SelectMode { Frame, Polyline, Dxf, MapPolyline }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum SelectState {
     None,
     Drawing(Vec<Vec3>),
