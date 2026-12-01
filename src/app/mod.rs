@@ -23,9 +23,11 @@ pub enum Tool { Navigate, Measure, Select, Section }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode { Rgb, Bright, Height, Intensity, Mono }
 
-/// Рамка / полилиния по 3D / загрузка DXF / выбор ранее загруженной полилинии
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SelectMode { Frame, Polyline, Dxf, MapPolyline }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SecTool { View, Measure }
 
 #[derive(Clone, PartialEq)]
 pub enum SectionState { None, Drawing(Vec<Vec3>), Closed(Vec<Vec3>), Frame { a: Vec3, b: Vec3 } }
@@ -33,12 +35,14 @@ pub enum SectionState { None, Drawing(Vec<Vec3>), Closed(Vec<Vec3>), Frame { a: 
 #[derive(Clone, PartialEq)]
 pub enum SelectState { None, Drawing(Vec<Vec3>), Closed(Vec<Vec3>), Frame { a: Vec3, b: Vec3 } }
 
-/// Ранее загруженный контур (локальные координаты XY)
 #[derive(Clone)]
-pub struct LoadedPoly {
-    pub name: String,
-    pub pts: Vec<(f32, f32)>,
-}
+pub struct LoadedPoly { pub name: String, pub pts: Vec<(f32, f32)> }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LogLevel { Info, Ok, Warn }
+
+#[derive(Clone)]
+pub struct LogEntry { pub time: String, pub level: LogLevel, pub msg: String }
 
 pub struct App {
     pub clouds: Vec<PointCloud>,
@@ -55,6 +59,10 @@ pub struct App {
     pub tool: Tool,
     pub(crate) prev_tool: Tool,
 
+    // Привязка
+    pub snap_enabled: bool,
+    pub snap_marker: Option<Vec3>,
+
     // Сечение
     pub section_state: SectionState,
     pub section_thickness: f32,
@@ -65,6 +73,14 @@ pub struct App {
     pub slice_points: Vec<crate::tools::slice::SlicePoint>,
     pub show_slice_window: bool,
     pub section_counter: u32,
+
+    // Вид окна сечения
+    pub sec_zoom: f32,
+    pub sec_pan: [f32; 2],
+    pub sec_rot: f32,
+    pub sec_tool: SecTool,
+    pub sec_picks: Vec<[f32; 2]>,
+    pub sec_measures: Vec<([f32; 2], [f32; 2])>,
 
     // Выделение
     pub select_mode: SelectMode,
@@ -92,6 +108,12 @@ pub struct App {
     pub(crate) applied_brightness: f32,
     pub(crate) applied_saturation: f32,
     pub mono_colors: Vec<[f32; 3]>,
+
+    // Лог
+    pub log: Vec<LogEntry>,
+    pub show_log: bool,
+    pub(crate) last_status: String,
+    pub(crate) start: Instant,
 
     pub shown_points: u64,
     pub cpu_usage: f32,
@@ -139,10 +161,15 @@ impl App {
             status_message: "Готов.".to_string(), is_loading: false, is_processing: false,
             view_cmd: None, tool: Tool::Navigate, prev_tool: Tool::Navigate,
 
-            section_state: SectionState::None, section_thickness: 0.5,
+            snap_enabled: true, snap_marker: None,
+
+            section_state: SectionState::None, section_thickness: 1.0,
             section_preview: None, section_preview_dirty: false, section_line_dirty: false,
             section_dirty: false, slice_points: Vec::new(), show_slice_window: false,
             section_counter: 0,
+
+            sec_zoom: 1.0, sec_pan: [0.0, 0.0], sec_rot: 0.0,
+            sec_tool: SecTool::View, sec_picks: Vec::new(), sec_measures: Vec::new(),
 
             select_mode: SelectMode::Frame, select_state: SelectState::None,
             select_preview: None, select_preview_dirty: false, select_line_dirty: false,
@@ -158,6 +185,9 @@ impl App {
             applied_brightness: 1.0, applied_saturation: 1.0,
             mono_colors: Vec::new(),
 
+            log: Vec::new(), show_log: false,
+            last_status: String::new(), start: Instant::now(),
+
             shown_points: 0, cpu_usage: 0.0, mem_used: 0, mem_total: 0,
             cursor_world: None, cursor_local: None,
 
@@ -171,11 +201,48 @@ impl App {
         }
     }
 
+    // ---------- лог ----------
+    pub fn say(&mut self, m: impl Into<String>) { self.status_message = m.into(); }
+
+    pub(crate) fn sync_log(&mut self) {
+        if self.status_message == self.last_status { return; }
+        self.last_status = self.status_message.clone();
+        let t = self.start.elapsed().as_secs();
+        let time = format!("{:02}:{:02}", t / 60, t % 60);
+        let m = self.status_message.to_lowercase();
+        let level = if m.contains("ошибк") || m.contains("слишком") || m.contains("нет ") || m.contains("нужно") {
+            LogLevel::Warn
+        } else if m.contains("загруж") || m.contains("выделено") || m.contains("создано")
+            || m.contains("сохран") || m.contains("построено") || m.contains("замкнут")
+            || m.contains("расстояние") || m.contains("экспорт") {
+            LogLevel::Ok
+        } else { LogLevel::Info };
+        self.log.push(LogEntry { time, level, msg: self.status_message.clone() });
+        if self.log.len() > 600 { let n = self.log.len() - 600; self.log.drain(0..n); }
+    }
+
+    pub fn clear_log(&mut self) { self.log.clear(); self.last_status.clear(); }
+
+    /// Esc = крестик внутреннего окна
+    pub fn esc_action(&mut self) {
+        if self.show_polyline_menu {
+            self.show_polyline_menu = false; self.polyline_menu_pos = None;
+            self.say("Меню полилинии закрыто"); return;
+        }
+        if self.show_slice_window { self.show_slice_window = false; self.say("Окно сечения закрыто"); return; }
+        if self.tool != Tool::Navigate { self.cancel_tool(); return; }
+        if self.show_color_menu { self.show_color_menu = false; self.say("Раскраска закрыта"); return; }
+        if self.show_legend { self.show_legend = false; self.say("Легенда закрыта"); return; }
+        if self.show_state { self.show_state = false; self.say("Состояние закрыто"); return; }
+        if self.show_log { self.show_log = false; return; }
+        self.say("Нет открытых окон");
+    }
+
     // ---------- загрузка ----------
     pub fn request_load(&mut self, path: PathBuf) {
-        if self.is_loading { self.status_message = "Дождитесь загрузки...".to_string(); return; }
+        if self.is_loading { self.say("Дождитесь загрузки..."); return; }
         self.is_loading = true;
-        self.status_message = format!("Загрузка: {}...", path.file_name().unwrap_or_default().to_string_lossy());
+        self.say(format!("Загрузка: {}...", path.file_name().unwrap_or_default().to_string_lossy()));
         let (tx, rx) = mpsc::channel();
         self.load_rx = Some(rx);
         std::thread::spawn(move || { let _ = tx.send(load_cloud(&path)); });
@@ -220,17 +287,16 @@ impl App {
         self.visible.remove(i);
         if i < self.mono_colors.len() { self.mono_colors.remove(i); }
         self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
-        if self.clouds.is_empty() {
-            self.active = 0;
-        } else {
+        if self.clouds.is_empty() { self.active = 0; }
+        else {
             if self.active >= self.clouds.len() { self.active = self.clouds.len() - 1; }
             self.rebuild_display();
         }
         self.selection.clear(); self.selection_dirty = true;
-        self.status_message = "Облако удалено из проекта".to_string();
+        self.say("Облако удалено из проекта");
     }
 
-    // ---------- сброс инструментов ----------
+    // ---------- сброс ----------
     pub(crate) fn reset_select(&mut self) {
         self.select_state = SelectState::None;
         self.select_preview = None;
@@ -247,18 +313,20 @@ impl App {
         self.section_preview_dirty = true;
         self.section_line_dirty = true;
         self.slice_points.clear();
+        self.sec_measures.clear();
+        self.sec_picks.clear();
         self.show_slice_window = false;
     }
 
-    /// Крестик в окне инструмента / отмена → возврат в просмотр
     pub fn cancel_tool(&mut self) {
         self.reset_select();
         self.reset_section();
+        self.snap_marker = None;
         self.show_polyline_menu = false;
         self.polyline_menu_pos = None;
         self.tool = Tool::Navigate;
         self.prev_tool = Tool::Navigate;
-        self.status_message = "Инструмент отменён. Режим просмотра.".to_string();
+        self.say("Инструмент отменён. Режим просмотра.");
     }
 
     // ---------- измерения ----------
@@ -269,10 +337,16 @@ impl App {
             self.measurements.push((self.picks[0], self.picks[1]));
             self.picks.clear();
             self.measure_dirty = true;
-            self.status_message = format!("Расстояние: {:.3} м", d);
+            self.say(format!("Расстояние: {:.3} м", d));
         } else {
-            self.status_message = "Выберите вторую точку...".to_string();
+            self.say("Выберите вторую точку...");
         }
+    }
+
+    pub fn clear_measures(&mut self) {
+        self.measurements.clear(); self.picks.clear();
+        self.measure_dirty = true;
+        self.say("Измерения очищены");
     }
 
     pub fn selected_points(&self) -> Vec<Point> {
@@ -295,7 +369,7 @@ impl App {
         self.selection_dirty = true;
         self.classified = false; self.classes.clear();
         self.rebuild_display();
-        self.status_message = "Оставлено только выделенное".to_string();
+        self.say("Оставлено только выделенное");
     }
 
     pub fn crop_remove(&mut self) {
@@ -314,15 +388,15 @@ impl App {
         self.selection_dirty = true;
         self.classified = false; self.classes.clear();
         self.rebuild_display();
-        self.status_message = "Выделенное удалено".to_string();
+        self.say("Выделенное удалено");
     }
 
     // ---------- анализ ----------
     pub fn start_wall_detection(&mut self) {
-        if self.clouds.is_empty() { self.status_message = "Сначала загрузите облако!".to_string(); return; }
+        if self.clouds.is_empty() { self.say("Сначала загрузите облако!"); return; }
         if self.is_processing { return; }
         self.is_processing = true;
-        self.status_message = "Поиск стен...".to_string();
+        self.say("Поиск стен...");
         let points = self.clouds[self.active].points.clone();
         let wr = Arc::new(Mutex::new(Vec::new()));
         let sr = Arc::new(Mutex::new(String::new()));
@@ -338,10 +412,10 @@ impl App {
     }
 
     pub fn start_classification(&mut self) {
-        if self.clouds.is_empty() { self.status_message = "Сначала загрузите облако!".to_string(); return; }
+        if self.clouds.is_empty() { self.say("Сначала загрузите облако!"); return; }
         if self.is_classifying { return; }
         self.is_classifying = true;
-        self.status_message = "Классификация...".to_string();
+        self.say("Классификация...");
         let c = &self.full[self.active];
         let points = c.points.clone();
         let mn = [c.bounds_min.x, c.bounds_min.y, c.bounds_min.z];
@@ -359,14 +433,12 @@ impl App {
         self.classified = true;
         self.class_visible = [true; 8];
         self.rebuild_display();
-        self.status_message = "Классификация завершена".to_string();
+        self.say("Классификация завершена");
     }
 
     // ---------- экспорт ----------
     pub fn export_active(&mut self) {
-        let Some(c) = self.clouds.get(self.active) else {
-            self.status_message = "Нет облака для экспорта".to_string(); return;
-        };
+        let Some(c) = self.clouds.get(self.active) else { self.say("Нет облака для экспорта"); return; };
         let Some(path) = rfd::FileDialog::new()
             .set_file_name(format!("{}_view", c.name))
             .add_filter("LAS", &["las"]).add_filter("LAZ", &["laz"]).add_filter("XYZ", &["xyz", "txt"])
@@ -419,9 +491,9 @@ impl App {
                 w.flush().map_err(|e| e.to_string())
             })()
         };
-        self.status_message = match res {
-            Ok(_) => format!("Экспортировано {} точек в {}", n, ext.to_uppercase()),
-            Err(e) => format!("Ошибка экспорта: {}", e),
-        };
+        match res {
+            Ok(_) => self.say(format!("Экспортировано {} точек в {}", n, ext.to_uppercase())),
+            Err(e) => self.say(format!("Ошибка экспорта: {}", e)),
+        }
     }
 }

@@ -1,25 +1,22 @@
 use super::*;
 use crate::tools::dxf_reader;
 
-/// 4 угла прямоугольника по диагонали (локальные координаты)
 pub fn rect_corners(a: Vec3, b: Vec3) -> [Vec3; 4] {
     let z = a.z.min(b.z);
     [
-        Vec3::new(a.x, a.y, z),
-        Vec3::new(b.x, a.y, z),
-        Vec3::new(b.x, b.y, z),
-        Vec3::new(a.x, b.y, z),
+        Vec3::new(a.x, a.y, z), Vec3::new(b.x, a.y, z),
+        Vec3::new(b.x, b.y, z), Vec3::new(a.x, b.y, z),
     ]
 }
 
 impl App {
-    // ================= СЕЧЕНИЕ (рамка) =================
+    // ================= СЕЧЕНИЕ =================
     pub fn section_start_frame(&mut self, p: Vec3) {
         self.section_state = SectionState::Drawing(vec![p]);
         self.section_preview = Some((p, p));
         self.section_preview_dirty = true;
         self.section_line_dirty = true;
-        self.status_message = "Сечение: кликните второй угол рамки".to_string();
+        self.say("Сечение: кликните второй угол рамки");
     }
 
     pub fn section_update_frame(&mut self, p: Vec3) {
@@ -29,65 +26,91 @@ impl App {
         }
     }
 
+    /// Без ограничений на размер — как нарисовал, так и берём
     pub fn section_finish_frame(&mut self, p: Vec3) {
         let start = match &self.section_state {
             SectionState::Drawing(v) if !v.is_empty() => v[0],
             _ => match self.section_preview { Some((a, _)) => a, None => return },
         };
-        if (start - p).length() < 0.05 {
-            self.status_message = "Рамка слишком мала — кликните дальше".to_string();
-            return;
-        }
         self.section_state = SectionState::Frame { a: start, b: p };
+        let lx = (p.x - start.x).abs();
+        let ly = (p.y - start.y).abs();
+        self.section_thickness = lx.min(ly).max(0.01);
         self.section_preview = None;
         self.section_preview_dirty = true;
         self.section_line_dirty = true;
+        self.sec_zoom = 1.0; self.sec_pan = [0.0, 0.0]; self.sec_rot = 0.0;
         self.compute_section();
         self.show_slice_window = true;
-        self.status_message = format!("Сечение построено: {} точек", self.slice_points.len());
+        self.say(format!("Сечение построено: {} точек", self.slice_points.len()));
     }
 
     pub fn section_cancel_frame(&mut self) {
         self.reset_section();
-        self.status_message = "Сечение отменено".to_string();
+        self.say("Сечение отменено");
     }
 
-    /// Профиль: все точки внутри рамки/контура, t — вдоль длинной оси
+    /// Эффективный прямоугольник с учётом ползунка ширины
+    pub fn section_rect(&self) -> Option<(Vec3, Vec3)> {
+        if let SectionState::Frame { a, b } = &self.section_state {
+            let cx = (a.x + b.x) * 0.5;
+            let cy = (a.y + b.y) * 0.5;
+            let lx = (b.x - a.x).abs();
+            let ly = (b.y - a.y).abs();
+            let z = a.z.min(b.z);
+            let hw = (self.section_thickness * 0.5).max(0.0005);
+            let (hx, hy) = if lx >= ly { (lx * 0.5, hw) } else { (hw, ly * 0.5) };
+            Some((Vec3::new(cx - hx, cy - hy, z), Vec3::new(cx + hx, cy + hy, z)))
+        } else { None }
+    }
+
     pub fn compute_section(&mut self) {
         self.slice_points.clear();
+        let Some((r0, r1)) = self.section_rect() else { return; };
+        let (xmin, xmax, ymin, ymax) = (r0.x, r1.x, r0.y, r1.y);
+        let along_x = (xmax - xmin) >= (ymax - ymin);
         let idx = self.active;
-        let (xmin, xmax, ymin, ymax, along_x) = match &self.section_state {
-            SectionState::Frame { a, b } => (
-                a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y),
-                (b.x - a.x).abs() >= (b.y - a.y).abs(),
-            ),
-            SectionState::Closed(pts) if pts.len() >= 3 => {
-                let mut mn = Vec3::splat(f32::MAX);
-                let mut mx = Vec3::splat(f32::MIN);
-                for p in pts { mn = mn.min(*p); mx = mx.max(*p); }
-                (mn.x, mx.x, mn.y, mx.y, (mx.x - mn.x) >= (mx.y - mn.y))
-            }
-            _ => return,
-        };
-        let poly: Vec<(f32, f32)> = match &self.section_state {
-            SectionState::Closed(pts) => pts.iter().map(|p| (p.x, p.y)).collect(),
-            _ => Vec::new(),
-        };
         let Some(c) = self.clouds.get(idx) else { return; };
-        let step = (c.points.len() / 300_000).max(1);
+        let step = (c.points.len() / 400_000).max(1);
         for p in c.points.iter().step_by(step) {
             let x = p.position[0];
             let y = p.position[1];
-            let inside = if poly.is_empty() {
-                x >= xmin && x <= xmax && y >= ymin && y <= ymax
-            } else {
-                dxf_reader::point_in_polygon_2d(x, y, &poly)
-            };
-            if !inside { continue; }
+            if x < xmin || x > xmax || y < ymin || y > ymax { continue; }
             let t = if along_x { x - xmin } else { y - ymin };
             self.slice_points.push(crate::tools::slice::SlicePoint { t, z: p.position[2], color: p.color });
-            if self.slice_points.len() >= 120_000 { break; }
+            if self.slice_points.len() >= 200_000 { break; }
         }
+    }
+
+    pub fn set_section_thickness(&mut self, v: f32) {
+        self.section_thickness = v.max(0.001);
+        self.section_dirty = true;
+        self.section_line_dirty = true;
+    }
+
+    // ---- инструменты внутри окна сечения ----
+    pub fn sec_add_pick(&mut self, t: f32, z: f32) {
+        self.sec_picks.push([t, z]);
+        if self.sec_picks.len() == 2 {
+            let a = self.sec_picks[0];
+            let b = self.sec_picks[1];
+            let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+            self.sec_measures.push((a, b));
+            self.sec_picks.clear();
+            self.say(format!("Сечение: расстояние {:.3} м", d));
+        } else {
+            self.say("Сечение: выберите вторую точку");
+        }
+    }
+
+    pub fn sec_clear_measures(&mut self) {
+        self.sec_measures.clear();
+        self.sec_picks.clear();
+        self.say("Измерения сечения очищены");
+    }
+
+    pub fn sec_reset_view(&mut self) {
+        self.sec_zoom = 1.0; self.sec_pan = [0.0, 0.0]; self.sec_rot = 0.0;
     }
 
     // ================= ВЫДЕЛЕНИЕ =================
@@ -98,7 +121,7 @@ impl App {
         }
     }
 
-    /// ЛКМ по облаку: рамка (2 угла) или полилиния (набор вершин)
+    /// Никаких ограничений: рамка любого размера, полилиния любой длины
     pub fn select_add_point(&mut self, p: Vec3) {
         match self.select_mode {
             SelectMode::Frame => {
@@ -107,25 +130,22 @@ impl App {
                     _ => None,
                 };
                 if let Some(a) = first {
-                    if (a - p).length() < 0.05 {
-                        self.status_message = "Рамка слишком мала".to_string();
-                        return;
-                    }
                     self.select_state = SelectState::Frame { a, b: p };
                     self.select_preview = None;
                     self.select_preview_dirty = true;
                     self.select_line_dirty = true;
                     self.compute_select();
-                    self.status_message = format!("Выделено: {} точек", self.select_points.len());
+                    self.say(format!("Выделено: {} точек", self.select_points.len()));
                 } else {
                     self.select_state = SelectState::Drawing(vec![p]);
                     self.select_preview = Some((p, p));
                     self.select_preview_dirty = true;
                     self.select_line_dirty = true;
-                    self.status_message = "Рамка: кликните второй угол".to_string();
+                    self.say("Рамка: кликните второй угол");
                 }
             }
             SelectMode::Polyline => {
+                if matches!(self.select_state, SelectState::Closed(_)) { self.select_resume(); }
                 match &mut self.select_state {
                     SelectState::Drawing(v) => { v.push(p); }
                     _ => { self.select_state = SelectState::Drawing(vec![p]); }
@@ -134,7 +154,7 @@ impl App {
                 self.select_preview_dirty = true;
                 self.select_line_dirty = true;
                 let n = match &self.select_state { SelectState::Drawing(v) => v.len(), _ => 0 };
-                self.status_message = format!("Полилиния: {} вершин. ПКМ — меню", n);
+                self.say(format!("Полилиния: {} вершин. ПКМ — меню", n));
             }
             SelectMode::Dxf | SelectMode::MapPolyline => {}
         }
@@ -156,27 +176,33 @@ impl App {
         }
     }
 
+    /// Замкнуть можно с любого числа вершин: 2 → рамка, 3+ → контур
     pub fn select_close(&mut self) {
-        if let SelectState::Drawing(v) = &self.select_state {
-            if v.len() >= 3 {
-                let mut closed = v.clone();
-                closed.push(v[0]);
-                self.select_state = SelectState::Closed(closed);
-                self.select_preview = None;
-                self.select_preview_dirty = true;
-                self.select_line_dirty = true;
-                self.compute_select();
-                self.status_message = format!("Контур замкнут. Выделено: {} точек", self.select_points.len());
-            } else {
-                self.status_message = "Нужно минимум 3 вершины".to_string();
-            }
+        let pts = match &self.select_state {
+            SelectState::Drawing(v) => v.clone(),
+            _ => return,
+        };
+        if pts.len() >= 3 {
+            let mut closed = pts;
+            closed.push(closed[0]);
+            self.select_state = SelectState::Closed(closed);
+        } else if pts.len() == 2 {
+            self.select_state = SelectState::Frame { a: pts[0], b: pts[1] };
+        } else {
+            self.say("Нужно хотя бы 2 вершины");
+            return;
         }
+        self.select_preview = None;
+        self.select_preview_dirty = true;
+        self.select_line_dirty = true;
+        self.compute_select();
+        self.say(format!("Контур замкнут. Выделено: {} точек", self.select_points.len()));
     }
 
     pub fn select_resume(&mut self) {
         if let SelectState::Closed(v) = &self.select_state {
             let mut open = v.clone();
-            open.pop();
+            if open.len() > 1 { open.pop(); }
             let last = open.last().copied();
             self.select_state = SelectState::Drawing(open);
             self.select_preview = last.map(|p| (p, p));
@@ -187,63 +213,58 @@ impl App {
 
     pub fn select_cancel(&mut self) {
         self.reset_select();
-        self.status_message = "Выделение отменено".to_string();
+        self.say("Выделение отменено");
     }
 
-    /// Загрузка DXF: все замкнутые LWPOLYLINE → реестр (мировые → локальные)
     pub fn select_load_dxf(&mut self, path: &Path) {
         let origin = self.clouds.get(self.active).map(|c| c.origin).unwrap_or([0.0; 3]);
         let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         match dxf_reader::read_lwpolylines(path) {
             Ok(polys) => {
                 let total = polys.len();
+                if total == 0 { self.say("В DXF нет замкнутых LWPOLYLINE"); return; }
                 let mut biggest = 0usize;
                 let mut biggest_n = 0usize;
                 for (i, poly) in polys.into_iter().enumerate() {
                     let n = poly.len();
                     let local: Vec<(f32, f32)> = poly.iter()
-                        .map(|(x, y)| (*x - origin[0] as f32, *y - origin[1] as f32))
-                        .collect();
+                        .map(|(x, y)| (*x - origin[0] as f32, *y - origin[1] as f32)).collect();
                     self.loaded_polys.push(LoadedPoly {
                         name: format!("{} #{} ({} верш.)", fname, i + 1, n),
                         pts: local,
                     });
                     if n > biggest_n { biggest_n = n; biggest = self.loaded_polys.len() - 1; }
                 }
-                if total == 0 {
-                    self.status_message = "В DXF нет замкнутых LWPOLYLINE".to_string();
-                    return;
-                }
                 self.select_choose_loaded(biggest);
-                self.status_message = format!(
-                    "DXF: загружено {} контуров, применён самый большой ({} точек)",
-                    total, self.select_points.len()
-                );
+                self.say(format!("DXF: загружено {} контуров, выделено {} точек", total, self.select_points.len()));
             }
-            Err(e) => self.status_message = format!("Ошибка DXF: {}", e),
+            Err(e) => self.say(format!("Ошибка DXF: {}", e)),
         }
     }
 
-    /// Режим 4: применить ранее загруженный контур
     pub fn select_choose_loaded(&mut self, i: usize) {
         let Some(lp) = self.loaded_polys.get(i).cloned() else { return; };
-        if lp.pts.len() < 3 { self.status_message = "Контур вырожден".to_string(); return; }
+        if lp.pts.len() < 2 { self.say("Контур вырожден"); return; }
         let z = self.clouds.get(self.active).map(|c| c.bounds_min.z).unwrap_or(0.0);
         let mut pts: Vec<Vec3> = lp.pts.iter().map(|(x, y)| Vec3::new(*x, *y, z)).collect();
-        pts.push(pts[0]);
-        self.select_state = SelectState::Closed(pts);
+        if pts.len() == 2 {
+            self.select_state = SelectState::Frame { a: pts[0], b: pts[1] };
+        } else {
+            pts.push(pts[0]);
+            self.select_state = SelectState::Closed(pts);
+        }
         self.select_preview = None;
         self.select_preview_dirty = true;
         self.select_line_dirty = true;
         self.compute_select();
-        self.status_message = format!("Контур «{}»: выделено {} точек", lp.name, self.select_points.len());
+        self.say(format!("Контур «{}»: выделено {} точек", lp.name, self.select_points.len()));
     }
 
     pub fn compute_select(&mut self) {
         self.select_points.clear();
         let idx = self.active;
         let Some(c) = self.clouds.get(idx) else { return; };
-        let step = (c.points.len() / 800_000).max(1);
+        let step = (c.points.len() / 1_200_000).max(1);
         match &self.select_state {
             SelectState::Frame { a, b } => {
                 let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
@@ -274,10 +295,9 @@ impl App {
         match &self.select_state {
             SelectState::Frame { a, b } => rect_corners(*a, *b).iter().map(|p| (p.x, p.y)).collect(),
             SelectState::Closed(v) if v.len() >= 3 => v.iter().map(|p| (p.x, p.y)).collect(),
-            _ => match &self.section_state {
-                SectionState::Frame { a, b } => rect_corners(*a, *b).iter().map(|p| (p.x, p.y)).collect(),
-                SectionState::Closed(v) if v.len() >= 3 => v.iter().map(|p| (p.x, p.y)).collect(),
-                _ => Vec::new(),
+            _ => match self.section_rect() {
+                Some((a, b)) => rect_corners(a, b).iter().map(|p| (p.x, p.y)).collect(),
+                None => Vec::new(),
             },
         }
     }
@@ -286,16 +306,13 @@ impl App {
 
     fn make_cut(&mut self, inside: bool) {
         let poly = self.cut_region();
-        if poly.len() < 3 {
-            self.status_message = "Сначала постройте рамку или контур".to_string();
-            return;
-        }
+        if poly.len() < 3 { self.say("Сначала постройте рамку или контур"); return; }
         let idx = self.active;
         let (origin, src_name, total) = {
             let Some(c) = self.clouds.get(idx) else { return; };
             (c.origin, c.name.clone(), c.points.len())
         };
-        let step = (total / 1_000_000).max(1);
+        let step = (total / 1_500_000).max(1);
         let mut new_pts: Vec<Point> = Vec::new();
         {
             let c = &self.clouds[idx];
@@ -315,10 +332,8 @@ impl App {
         self.active = self.clouds.len() - 1;
         self.selection.clear(); self.select_points.clear();
         self.selection_dirty = true;
-        self.status_message = format!(
-            "Создано выр{}: {} точек ({})",
-            self.section_counter, count, if inside { "внутри" } else { "снаружи" }
-        );
+        self.say(format!("Создано выр{}: {} точек ({})",
+            self.section_counter, count, if inside { "внутри" } else { "снаружи" }));
     }
 
     pub fn cut_inside(&mut self) { self.make_cut(true); }

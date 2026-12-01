@@ -3,7 +3,7 @@ use wgpu::util::DeviceExt;
 use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::renderer::camera::Camera;
-use crate::app::{SectionState, SelectState};
+use crate::app::SelectState;
 use glam::{Mat4, Vec3, Vec4};
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -62,6 +62,10 @@ fn aabb_visible(pl: &[Vec4; 6], mn: Vec3, mx: Vec3) -> bool {
     true
 }
 
+fn seg(a: Vec3, b: Vec3, color: [f32; 3]) -> LineVertex {
+    LineVertex { start: a.to_array(), end: b.to_array(), color }
+}
+
 fn rect_verts(a: Vec3, b: Vec3, color: [f32; 3]) -> Vec<LineVertex> {
     let z = a.z.min(b.z);
     let p = [
@@ -69,16 +73,29 @@ fn rect_verts(a: Vec3, b: Vec3, color: [f32; 3]) -> Vec<LineVertex> {
         Vec3::new(b.x, b.y, z), Vec3::new(a.x, b.y, z),
     ];
     let mut v = Vec::with_capacity(4);
-    for i in 0..4 {
-        v.push(LineVertex { start: p[i].to_array(), end: p[(i + 1) % 4].to_array(), color });
-    }
+    for i in 0..4 { v.push(seg(p[i], p[(i + 1) % 4], color)); }
     v
 }
 
 fn poly_verts(pts: &[Vec3], color: [f32; 3]) -> Vec<LineVertex> {
     let mut v = Vec::new();
-    for i in 0..pts.len().saturating_sub(1) {
-        v.push(LineVertex { start: pts[i].to_array(), end: pts[i + 1].to_array(), color });
+    for i in 0..pts.len().saturating_sub(1) { v.push(seg(pts[i], pts[i + 1], color)); }
+    v
+}
+
+/// Масштабируемая «цель»: перекрестие по 3 осям + кольцо в плане
+fn target_verts(p: Vec3, s: f32, color: [f32; 3]) -> Vec<LineVertex> {
+    let mut v = Vec::with_capacity(27);
+    v.push(seg(p - Vec3::X * s, p + Vec3::X * s, color));
+    v.push(seg(p - Vec3::Y * s, p + Vec3::Y * s, color));
+    v.push(seg(p - Vec3::Z * s, p + Vec3::Z * s, color));
+    let n = 24;
+    for k in 0..n {
+        let a0 = (k as f32 / n as f32) * std::f32::consts::TAU;
+        let a1 = ((k + 1) as f32 / n as f32) * std::f32::consts::TAU;
+        let q0 = p + Vec3::new(a0.cos() * s * 0.6, a0.sin() * s * 0.6, 0.0);
+        let q1 = p + Vec3::new(a1.cos() * s * 0.6, a1.sin() * s * 0.6, 0.0);
+        v.push(seg(q0, q1, color));
     }
     v
 }
@@ -104,6 +121,8 @@ pub struct RenderState {
     section_preview_line: Option<(Buffer, u32)>,
     select_line: Option<(Buffer, u32)>,
     select_preview_line: Option<(Buffer, u32)>,
+    marker_line: Option<(Buffer, u32)>,
+    snap_line: Option<(Buffer, u32)>,
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
 }
@@ -214,6 +233,7 @@ impl RenderState {
             wall_line: None, measure_line: None,
             section_line: None, section_preview_line: None,
             select_line: None, select_preview_line: None,
+            marker_line: None, snap_line: None,
             last_shown: 0, egui_renderer,
         }
     }
@@ -305,25 +325,20 @@ impl RenderState {
     }
 
     pub fn update_walls(&mut self, walls: &[WallPolyline]) {
-        let v: Vec<LineVertex> = walls.iter()
-            .map(|w| LineVertex { start: w.start.to_array(), end: w.end.to_array(), color: [1.0, 0.8, 0.0] })
-            .collect();
+        let v: Vec<LineVertex> = walls.iter().map(|w| seg(w.start, w.end, [1.0, 0.8, 0.0])).collect();
         self.wall_line = self.lines_buf(&v);
     }
 
     pub fn update_measures(&mut self, segs: &[(Vec3, Vec3)]) {
-        let v: Vec<LineVertex> = segs.iter()
-            .map(|(a, b)| LineVertex { start: a.to_array(), end: b.to_array(), color: [1.0, 0.0, 1.0] })
-            .collect();
+        let v: Vec<LineVertex> = segs.iter().map(|(a, b)| seg(*a, *b, [1.0, 0.0, 1.0])).collect();
         self.measure_line = self.lines_buf(&v);
     }
 
-    pub fn update_section(&mut self, state: &SectionState) {
-        let col = [0.2, 1.0, 0.4];
-        let v = match state {
-            SectionState::Frame { a, b } => rect_verts(*a, *b, col),
-            SectionState::Drawing(pts) | SectionState::Closed(pts) => poly_verts(pts, col),
-            SectionState::None => Vec::new(),
+    /// Прямоугольник сечения с учётом ползунка ширины
+    pub fn update_section(&mut self, rect: Option<(Vec3, Vec3)>) {
+        let v = match rect {
+            Some((a, b)) => rect_verts(a, b, [0.2, 1.0, 0.4]),
+            None => Vec::new(),
         };
         self.section_line = self.lines_buf(&v);
     }
@@ -332,11 +347,10 @@ impl RenderState {
         match line {
             Some((a, b)) => {
                 let col = [1.0, 0.55, 0.0];
-                let v = if rect_mode { rect_verts(a, b, col) }
-                        else { vec![LineVertex { start: a.to_array(), end: b.to_array(), color: col }] };
+                let v = if rect_mode { rect_verts(a, b, col) } else { vec![seg(a, b, col)] };
                 self.section_preview_line = self.lines_buf(&v);
             }
-            None => { self.section_preview_line = None; }
+            None => self.section_preview_line = None,
         }
     }
 
@@ -354,11 +368,28 @@ impl RenderState {
         match line {
             Some((a, b)) => {
                 let col = [0.4, 1.0, 1.0];
-                let v = if rect_mode { rect_verts(a, b, col) }
-                        else { vec![LineVertex { start: a.to_array(), end: b.to_array(), color: col }] };
+                let v = if rect_mode { rect_verts(a, b, col) } else { vec![seg(a, b, col)] };
                 self.select_preview_line = self.lines_buf(&v);
             }
-            None => { self.select_preview_line = None; }
+            None => self.select_preview_line = None,
+        }
+    }
+
+    /// Цели на всех привязанных точках (масштабируются вместе с камерой)
+    pub fn update_markers(&mut self, pts: &[Vec3], size: f32) {
+        let mut v = Vec::new();
+        for &p in pts { v.extend(target_verts(p, size, [1.0, 0.9, 0.2])); }
+        self.marker_line = self.lines_buf(&v);
+    }
+
+    /// Живая цель под курсором
+    pub fn update_snap(&mut self, p: Option<Vec3>, size: f32) {
+        match p {
+            Some(p) => {
+                let v = target_verts(p, size * 1.25, [1.0, 1.0, 1.0]);
+                self.snap_line = self.lines_buf(&v);
+            }
+            None => self.snap_line = None,
         }
     }
 
@@ -441,6 +472,8 @@ impl RenderState {
             if let Some((b, c)) = &self.section_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.select_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.select_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+            if let Some((b, c)) = &self.marker_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+            if let Some((b, c)) = &self.snap_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
         }
         self.last_shown = shown;
 

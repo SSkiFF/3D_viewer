@@ -1,5 +1,4 @@
 use super::*;
-use crate::tools::classify;
 
 impl App {
     fn swatch(ui: &mut egui::Ui, color: egui::Color32) {
@@ -30,10 +29,15 @@ impl App {
                 painter.galley(pos, galley, egui::Color32::WHITE);
                 ctx.request_repaint();
                 return;
-            } else {
-                self.show_splash = false;
             }
+            self.show_splash = false;
         }
+
+        // Esc = крестик внутреннего окна
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { self.esc_action(); }
+
+        // Журнал: фиксируем каждое новое сообщение
+        self.sync_log();
 
         // ---------- Фоновые задачи ----------
         if self.is_processing {
@@ -61,10 +65,10 @@ impl App {
         }
         if self.is_loading { ctx.request_repaint(); }
 
-        // Смена инструмента — сброс состояний
         if self.tool != self.prev_tool {
             self.reset_select();
             self.reset_section();
+            self.snap_marker = None;
             self.show_polyline_menu = false;
             self.prev_tool = self.tool;
         }
@@ -79,32 +83,34 @@ impl App {
                     }
                 }
                 ui.add_enabled_ui(!self.is_processing && !self.clouds.is_empty(), |ui| {
-                    if ui.button("🧱 Стены").on_hover_text("Найти стены в активном облаке").clicked() { self.start_wall_detection(); }
+                    if ui.button("🧱 Стены").on_hover_text("Найти стены").clicked() { self.start_wall_detection(); }
                 });
                 ui.add_enabled_ui(!self.is_classifying && !self.clouds.is_empty(), |ui| {
-                    if ui.button("🏷 Классификация").on_hover_text("7 классов").clicked() { self.start_classification(); }
+                    if ui.button("🏷 Классификация").clicked() { self.start_classification(); }
                 });
                 if ui.button("💾 DXF").on_hover_text("Экспорт стен в DXF").clicked() {
-                    if self.walls.is_empty() { self.status_message = "Нет стен!".to_string(); }
+                    if self.walls.is_empty() { self.say("Нет стен!"); }
                     else if let Some(sp) = rfd::FileDialog::new().set_file_name("walls.dxf").add_filter("DXF", &["dxf"]).save_file() {
                         match exporter::export_walls_to_dxf(&self.walls, &sp) {
-                            Ok(_) => self.status_message = "DXF сохранён".to_string(),
-                            Err(e) => self.status_message = format!("Ошибка: {}", e),
+                            Ok(_) => self.say("DXF сохранён"),
+                            Err(e) => self.say(format!("Ошибка: {}", e)),
                         }
                     }
                 }
                 ui.separator();
-                ui.selectable_value(&mut self.tool, Tool::Navigate, "🖱 Навигация").on_hover_text("ЛКМ вращение, ПКМ панорама, колесо зум/полёт");
-                ui.selectable_value(&mut self.tool, Tool::Measure, "📏 Измерить").on_hover_text("2 клика по точкам — расстояние");
-                ui.selectable_value(&mut self.tool, Tool::Select, "⬚ Выделить").on_hover_text("Рамка / полилиния / DXF / выбор контура");
-                ui.selectable_value(&mut self.tool, Tool::Section, "📐 Сечение").on_hover_text("Рамка на облаке → профиль во втором окне");
+                ui.selectable_value(&mut self.tool, Tool::Navigate, "🖱 Навигация");
+                ui.selectable_value(&mut self.tool, Tool::Measure, "📏 Измерить");
+                ui.selectable_value(&mut self.tool, Tool::Select, "⬚ Выделить");
+                ui.selectable_value(&mut self.tool, Tool::Section, "📐 Сечение");
+                ui.checkbox(&mut self.snap_enabled, "🧲 Привязка")
+                    .on_hover_text("Вкл — клик цепляется к точке облака; Выкл — свободная точка");
                 ui.add_enabled_ui(!self.selection.is_empty(), |ui| {
-                    if ui.button("✂ Оставить").on_hover_text("Оставить только выделенные точки").clicked() { self.crop_keep(); }
-                    if ui.button("🗑 Удалить").on_hover_text("Удалить выделенные точки").clicked() { self.crop_remove(); }
+                    if ui.button("✂ Оставить").clicked() { self.crop_keep(); }
+                    if ui.button("🗑 Удалить").clicked() { self.crop_remove(); }
                 });
                 ui.add_enabled_ui(self.has_cut_region(), |ui| {
-                    if ui.button("🟢 Вырезать внутри").on_hover_text("Новое облако выр+N из точек внутри").clicked() { self.cut_inside(); }
-                    if ui.button("🔴 Вырезать снаружи").on_hover_text("Новое облако выр+N из точек снаружи").clicked() { self.cut_outside(); }
+                    if ui.button("🟢 Вырезать внутри").clicked() { self.cut_inside(); }
+                    if ui.button("🔴 Вырезать снаружи").clicked() { self.cut_outside(); }
                 });
                 ui.separator();
                 if ui.button("Вписать").clicked() { self.view_cmd = Some(ViewCmd::Fit); }
@@ -112,13 +118,55 @@ impl App {
                 if ui.button("Спереди").clicked() { self.view_cmd = Some(ViewCmd::Front); }
                 if ui.button("Изо").clicked() { self.view_cmd = Some(ViewCmd::Iso); }
                 ui.separator();
-                if ui.button("🎨 Раскраска").on_hover_text("Режимы цвета + яркость/насыщенность").clicked() { self.show_color_menu = !self.show_color_menu; }
+                if ui.button("🎨 Раскраска").clicked() { self.show_color_menu = !self.show_color_menu; }
                 if ui.button("📊 Состояние").clicked() { self.show_state = !self.show_state; }
                 if ui.button("🗂 Легенда").clicked() { self.show_legend = !self.show_legend; }
-                ui.separator();
-                ui.label(&self.status_message);
             });
         });
+
+        // ---------- Нижняя строка состояния ----------
+        egui::TopBottomPanel::bottom("statusbar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.small_button(if self.show_log { "📜 Лог ▲" } else { "📜 Лог ▼" }).clicked() {
+                    self.show_log = !self.show_log;
+                }
+                ui.separator();
+                ui.label(egui::RichText::new(&self.status_message).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(format!("Показано: {}", self.shown_points));
+                    ui.separator();
+                    ui.label(format!("CPU {:.0}%   RAM {:.1} ГБ",
+                        self.cpu_usage, self.mem_used as f64 / 1_073_741_824.0));
+                });
+            });
+        });
+
+        if self.show_log {
+            egui::TopBottomPanel::bottom("logpanel").resizable(true).default_height(150.0).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("Журнал");
+                    if ui.small_button("Очистить").clicked() { self.clear_log(); }
+                    if ui.small_button("Копировать").clicked() {
+                        let txt: String = self.log.iter()
+                            .map(|e| format!("[{}] {}", e.time, e.msg)).collect::<Vec<_>>().join("\n");
+                        ctx.output_mut(|o| o.copied_text = txt);
+                        self.say("Журнал скопирован");
+                    }
+                    ui.label(format!("{} записей", self.log.len()));
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                    for e in &self.log {
+                        let col = match e.level {
+                            LogLevel::Ok => egui::Color32::from_rgb(120, 220, 140),
+                            LogLevel::Warn => egui::Color32::from_rgb(240, 190, 90),
+                            LogLevel::Info => egui::Color32::from_rgb(190, 190, 200),
+                        };
+                        ui.label(egui::RichText::new(format!("[{}] {}", e.time, e.msg)).color(col).monospace());
+                    }
+                });
+            });
+        }
 
         // ---------- Дерево проекта ----------
         egui::SidePanel::left("tree").default_width(280.0).show(ctx, |ui| {
@@ -151,7 +199,10 @@ impl App {
             }
             ui.separator();
             ui.label(format!("Выделено: {}", self.selection.len()));
-            ui.label("Измерения:");
+            ui.horizontal(|ui| {
+                ui.label("Измерения:");
+                if !self.measurements.is_empty() && ui.small_button("очистить").clicked() { self.clear_measures(); }
+            });
             for (i, (a, b)) in self.measurements.iter().enumerate() {
                 ui.label(format!("#{}: {:.3} м", i + 1, (*a - *b).length()));
             }
@@ -178,13 +229,13 @@ impl App {
             });
         }
 
-        // ---------- Раскраска + ползунки ----------
+        // ---------- Раскраска ----------
         if self.show_color_menu {
             let mut open = true;
             let mut dragging = false;
             egui::Window::new("Раскраска")
                 .open(&mut open).movable(true).collapsible(true)
-                .default_pos(egui::pos2(320.0, 430.0)).default_size(egui::vec2(270.0, 260.0))
+                .default_pos(egui::pos2(320.0, 430.0)).default_size(egui::vec2(270.0, 270.0))
                 .show(ctx, |ui| {
                     let mut changed = false;
                     changed |= ui.radio_value(&mut self.color_mode, ColorMode::Rgb, "В цвете (RGB)").changed();
@@ -217,20 +268,20 @@ impl App {
             }
         }
 
-        // ---------- Выделение (4 режима) ----------
+        // ---------- Выделение ----------
         if self.tool == Tool::Select {
             let mut open = true;
             egui::Window::new("Выделение")
                 .open(&mut open).movable(true).collapsible(true)
-                .default_pos(egui::pos2(320.0, 150.0)).default_size(egui::vec2(280.0, 260.0))
+                .default_pos(egui::pos2(320.0, 150.0)).default_size(egui::vec2(280.0, 280.0))
                 .show(ctx, |ui| {
-                    ui.label(egui::RichText::new("Режим:").strong());
+                    ui.label(egui::RichText::new("Режим (без ограничений):").strong());
                     if ui.radio_value(&mut self.select_mode, SelectMode::Frame, "1. Рамка")
-                        .on_hover_text("2 клика по облаку — прямоугольник").changed() { self.set_select_mode(SelectMode::Frame); }
+                        .on_hover_text("2 клика — прямоугольник любого размера").changed() { self.set_select_mode(SelectMode::Frame); }
                     if ui.radio_value(&mut self.select_mode, SelectMode::Polyline, "2. Полилиния")
                         .on_hover_text("ЛКМ по облаку — вершины, ПКМ — меню").changed() { self.set_select_mode(SelectMode::Polyline); }
                     if ui.radio_value(&mut self.select_mode, SelectMode::Dxf, "3. Загрузить DXF")
-                        .on_hover_text("Импорт замкнутых LWPOLYLINE").changed() {
+                        .changed() {
                         self.set_select_mode(SelectMode::Dxf);
                         if let Some(p) = rfd::FileDialog::new().add_filter("DXF", &["dxf"]).pick_file() { self.select_load_dxf(&p); }
                     }
@@ -240,7 +291,11 @@ impl App {
                     match self.select_mode {
                         SelectMode::Frame => { ui.label("ЛКМ: 1-й угол, затем 2-й угол"); }
                         SelectMode::Polyline => {
-                            let n = match &self.select_state { SelectState::Drawing(v) => v.len(), SelectState::Closed(v) => v.len(), _ => 0 };
+                            let n = match &self.select_state {
+                                SelectState::Drawing(v) => v.len(),
+                                SelectState::Closed(v) => v.len(),
+                                _ => 0,
+                            };
                             ui.label(format!("Вершин: {}", n));
                             ui.horizontal(|ui| {
                                 if ui.button("✓ Замкнуть").clicked() { self.select_close(); }
@@ -260,45 +315,59 @@ impl App {
                             } else {
                                 ui.label("Ранее загруженные контуры:");
                                 let names: Vec<String> = self.loaded_polys.iter().map(|p| p.name.clone()).collect();
-                                for (i, name) in names.iter().enumerate() {
-                                    if ui.button(name).clicked() { self.select_choose_loaded(i); }
-                                }
+                                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                                    for (i, name) in names.iter().enumerate() {
+                                        if ui.button(name).clicked() { self.select_choose_loaded(i); }
+                                    }
+                                });
                             }
                         }
                     }
                     ui.separator();
+                    ui.checkbox(&mut self.snap_enabled, "🧲 Привязка к точкам");
                     ui.label(format!("Выделено точек: {}", self.select_points.len()));
                 });
             if !open { self.cancel_tool(); }
         }
 
-        // ---------- Сечение (рамка) ----------
+        // ---------- Сечение (инструмент) ----------
         if self.tool == Tool::Section {
             let mut open = true;
             egui::Window::new("Сечение")
                 .open(&mut open).movable(true).collapsible(true)
-                .default_pos(egui::pos2(620.0, 150.0)).default_size(egui::vec2(300.0, 190.0))
+                .default_pos(egui::pos2(620.0, 150.0)).default_size(egui::vec2(300.0, 210.0))
                 .show(ctx, |ui| {
                     ui.label(egui::RichText::new("Рамка сечения").strong());
-                    ui.label("ЛКМ — 1-й угол рамки");
-                    ui.label("ЛКМ — 2-й угол → профиль");
+                    ui.label("ЛКМ — 1-й угол, ЛКМ — 2-й угол");
                     ui.label("ПКМ — отменить");
+                    ui.checkbox(&mut self.snap_enabled, "🧲 Привязка к точкам");
                     ui.separator();
-                    let n = self.slice_points.len();
-                    ui.label(format!("Точек в сечении: {}", n));
-                    if ui.button("🔄 Новое сечение").clicked() { self.reset_section(); }
-                    if n > 0 && ui.button("📈 Показать профиль").clicked() { self.show_slice_window = true; }
+                    let mut w = self.section_thickness;
+                    ui.horizontal(|ui| {
+                        ui.label("Ширина:");
+                        if ui.add_sized([110.0, 18.0], egui::Slider::new(&mut w, 0.05..=200.0).logarithmic(true).show_value(false)).changed() {
+                            self.set_section_thickness(w);
+                        }
+                        if ui.add(egui::DragValue::new(&mut w).speed(0.05).suffix(" м").clamp_range(0.001..=1000.0)).changed() {
+                            self.set_section_thickness(w);
+                        }
+                    });
+                    ui.label(format!("Точек в сечении: {}", self.slice_points.len()));
+                    ui.horizontal(|ui| {
+                        if ui.button("🔄 Новое").clicked() { self.reset_section(); }
+                        if !self.slice_points.is_empty() && ui.button("📈 Профиль").clicked() { self.show_slice_window = true; }
+                    });
                 });
             if !open { self.cancel_tool(); }
         }
 
-        // ---------- Контекстное меню полилинии (ПКМ) ----------
+        // ---------- Контекстное меню полилинии ----------
         if self.show_polyline_menu {
             if let Some((mx, my)) = self.polyline_menu_pos {
                 let mut open = true;
                 egui::Window::new("Полилиния")
                     .open(&mut open).movable(false).collapsible(false).title_bar(true)
-                    .fixed_pos(egui::pos2(mx, my)).default_size(egui::vec2(210.0, 160.0))
+                    .fixed_pos(egui::pos2(mx, my)).default_size(egui::vec2(215.0, 165.0))
                     .show(ctx, |ui| {
                         if ui.button("✓ Закончить (замкнуть)").clicked() { self.select_close(); self.show_polyline_menu = false; }
                         if ui.button("⟳ Продолжить рисовать").clicked() { self.select_resume(); self.show_polyline_menu = false; }
@@ -310,22 +379,59 @@ impl App {
                     self.polyline_menu_pos = None;
                     self.cancel_tool();
                 }
-            } else {
-                self.show_polyline_menu = false;
-            }
+            } else { self.show_polyline_menu = false; }
         }
 
-        // ---------- Профиль сечения (второе окно) ----------
+        // ---------- ПРОФИЛЬ СЕЧЕНИЯ (второе окно) ----------
         if self.show_slice_window {
             let mut open = true;
             egui::Window::new("Профиль сечения")
                 .open(&mut open).movable(true).collapsible(true).resizable(true)
-                .default_pos(egui::pos2(120.0, 120.0)).default_size(egui::vec2(660.0, 430.0))
+                .default_pos(egui::pos2(120.0, 110.0)).default_size(egui::vec2(780.0, 540.0))
+                .min_width(380.0).min_height(260.0)
                 .show(ctx, |ui| {
-                    ui.label(format!("Точек: {}", self.slice_points.len()));
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(620.0, 340.0), egui::Sense::hover());
+                    // Слева сверху: ползунок + число ширины сечения
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new("Ширина:").strong());
+                        let mut w = self.section_thickness;
+                        if ui.add_sized([120.0, 18.0], egui::Slider::new(&mut w, 0.05..=200.0).logarithmic(true).show_value(false)).changed() {
+                            self.set_section_thickness(w);
+                        }
+                        if ui.add(egui::DragValue::new(&mut w).speed(0.05).suffix(" м").clamp_range(0.001..=1000.0)).changed() {
+                            self.set_section_thickness(w);
+                        }
+                        ui.separator();
+                        ui.checkbox(&mut self.snap_enabled, "🧲 Привязка");
+                        ui.separator();
+                        if ui.selectable_label(self.sec_tool == SecTool::View, "🖐 Обзор").clicked() { self.sec_tool = SecTool::View; }
+                        if ui.selectable_label(self.sec_tool == SecTool::Measure, "📏 Измерить").clicked() { self.sec_tool = SecTool::Measure; }
+                        if ui.button("🗑 Сброс измер.").clicked() { self.sec_clear_measures(); }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("Точек: {}", self.slice_points.len()));
+                        ui.separator();
+                        ui.label("Масштаб:");
+                        ui.add(egui::DragValue::new(&mut self.sec_zoom).speed(0.02).clamp_range(0.05..=400.0));
+                        ui.label("Поворот°:");
+                        let mut deg = self.sec_rot.to_degrees();
+                        if ui.add(egui::DragValue::new(&mut deg).speed(0.5)).changed() { self.sec_rot = deg.to_radians(); }
+                        if ui.button("🔄 Сброс вида").clicked() { self.sec_reset_view(); }
+                        ui.separator();
+                        if ui.button("📐 Новое сечение").clicked() { self.reset_section(); }
+                        ui.add_enabled_ui(self.has_cut_region(), |ui| {
+                            if ui.button("🟢 Внутри").clicked() { self.cut_inside(); }
+                            if ui.button("🔴 Снаружи").clicked() { self.cut_outside(); }
+                        });
+                    });
+                    ui.label(egui::RichText::new("ЛКМ-drag — пан · ПКМ-drag — поворот · колесо — зум · в режиме «Измерить» ЛКМ ставит точки").weak().small());
+                    ui.separator();
+
+                    let avail = ui.available_size();
+                    let size = egui::vec2((avail.x - 4.0).max(160.0), (avail.y - 6.0).max(140.0));
+                    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
                     let painter = ui.painter_at(rect);
-                    painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(20, 20, 25));
+                    painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(18, 18, 22));
+
                     if self.slice_points.len() >= 2 {
                         let mut t_min = f32::MAX; let mut t_max = f32::MIN;
                         let mut z_min = f32::MAX; let mut z_max = f32::MIN;
@@ -333,22 +439,95 @@ impl App {
                             t_min = t_min.min(p.t); t_max = t_max.max(p.t);
                             z_min = z_min.min(p.z); z_max = z_max.max(p.z);
                         }
+                        let t_mid = (t_min + t_max) * 0.5;
+                        let z_mid = (z_min + z_max) * 0.5;
                         let t_span = (t_max - t_min).max(0.01);
                         let z_span = (z_max - z_min).max(0.01);
-                        let stride = (self.slice_points.len() / 20_000).max(1);
+                        let base = ((rect.width() - 20.0) / t_span).min((rect.height() - 20.0) / z_span);
+                        let scale = (base * self.sec_zoom).max(1e-4);
+                        let (sn, cs) = self.sec_rot.sin_cos();
+                        let center = rect.center() + egui::vec2(self.sec_pan[0], self.sec_pan[1]);
+
+                        // точки
+                        let stride = (self.slice_points.len() / 24_000).max(1);
                         for p in self.slice_points.iter().step_by(stride) {
-                            let x = rect.left() + 4.0 + ((p.t - t_min) / t_span) * (rect.width() - 8.0);
-                            let y = rect.bottom() - 4.0 - ((p.z - z_min) / z_span) * (rect.height() - 8.0);
+                            let lx = (p.t - t_mid) * scale;
+                            let ly = -(p.z - z_mid) * scale;
+                            let sx = center.x + lx * cs - ly * sn;
+                            let sy = center.y + lx * sn + ly * cs;
+                            if !rect.contains(egui::pos2(sx, sy)) { continue; }
                             painter.rect_filled(
-                                egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(1.6, 1.6)), 0.0,
+                                egui::Rect::from_center_size(egui::pos2(sx, sy), egui::vec2(1.7, 1.7)), 0.0,
                                 egui::Color32::from_rgb(
                                     (p.color[0] * 255.0).clamp(0.0, 255.0) as u8,
                                     (p.color[1] * 255.0).clamp(0.0, 255.0) as u8,
                                     (p.color[2] * 255.0).clamp(0.0, 255.0) as u8));
                         }
-                        ui.label(format!("Дистанция: {:.2}–{:.2} м | Высота: {:.2}–{:.2} м", t_min, t_max, z_min, z_max));
+
+                        let to_screen = |t: f32, z: f32| -> egui::Pos2 {
+                            let lx = (t - t_mid) * scale;
+                            let ly = -(z - z_mid) * scale;
+                            egui::pos2(center.x + lx * cs - ly * sn, center.y + lx * sn + ly * cs)
+                        };
+
+                        // измерения профиля
+                        for (a, b) in &self.sec_measures {
+                            let pa = to_screen(a[0], a[1]);
+                            let pb = to_screen(b[0], b[1]);
+                            painter.line_segment([pa, pb], egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(255, 0, 255)));
+                            let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+                            painter.text((pa + pb.to_vec2()) * 0.5 + egui::vec2(6.0, -6.0),
+                                egui::Align2::LEFT_BOTTOM, format!("{:.3} м", d),
+                                egui::FontId::proportional(13.0), egui::Color32::from_rgb(255, 120, 255));
+                        }
+                        for p in &self.sec_picks {
+                            painter.circle_stroke(to_screen(p[0], p[1]), 5.0,
+                                egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(255, 220, 60)));
+                        }
+
+                        // взаимодействия
+                        if resp.dragged() {
+                            let d = resp.drag_delta();
+                            if ui.input(|i| i.pointer.secondary_down()) {
+                                self.sec_rot += d.x * 0.01;
+                            } else if self.sec_tool == SecTool::View {
+                                self.sec_pan[0] += d.x;
+                                self.sec_pan[1] += d.y;
+                            }
+                        }
+                        if resp.hovered() {
+                            let sc = ui.input(|i| i.raw_scroll_delta.y);
+                            if sc != 0.0 {
+                                self.sec_zoom = (self.sec_zoom * (sc * 0.0015).exp()).clamp(0.05, 400.0);
+                            }
+                        }
+                        if resp.clicked() && self.sec_tool == SecTool::Measure {
+                            if let Some(pp) = resp.interact_pointer_pos() {
+                                let dx = pp.x - center.x;
+                                let dy = pp.y - center.y;
+                                let lx = dx * cs + dy * sn;
+                                let ly = -dx * sn + dy * cs;
+                                let t = lx / scale + t_mid;
+                                let z = -ly / scale + z_mid;
+                                let mut pick = (t, z);
+                                if self.snap_enabled {
+                                    let mut best = f32::MAX;
+                                    for p in &self.slice_points {
+                                        let d2 = (p.t - t).powi(2) + (p.z - z).powi(2);
+                                        if d2 < best { best = d2; pick = (p.t, p.z); }
+                                    }
+                                }
+                                self.sec_add_pick(pick.0, pick.1);
+                            }
+                        }
+
+                        painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP,
+                            format!("Дист {:.2}–{:.2} м   Z {:.2}–{:.2} м", t_min, t_max, z_min, z_max),
+                            egui::FontId::proportional(12.0), egui::Color32::from_rgb(150, 150, 160));
                     } else {
-                        ui.label("Постройте рамку сечения (2 клика ЛКМ по облаку)");
+                        painter.text(rect.center(), egui::Align2::CENTER_CENTER,
+                            "Постройте рамку сечения (2 клика ЛКМ по облаку)",
+                            egui::FontId::proportional(15.0), egui::Color32::from_rgb(150, 150, 160));
                     }
                 });
             self.show_slice_window = open;
@@ -359,7 +538,7 @@ impl App {
             let mut open = true;
             egui::Window::new("Легенда")
                 .open(&mut open).movable(true).collapsible(true)
-                .default_pos(egui::pos2(300.0, 96.0)).default_size(egui::vec2(260.0, 300.0))
+                .default_pos(egui::pos2(300.0, 96.0)).default_size(egui::vec2(260.0, 320.0))
                 .show(ctx, |ui| {
                     if self.classified {
                         ui.label(egui::RichText::new("Классы (чекбокс = видимость)").strong());
@@ -385,6 +564,7 @@ impl App {
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(0, 255, 255)); ui.label("Выделение"); });
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(255, 0, 255)); ui.label("Измерения"); });
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(51, 255, 102)); ui.label("Рамка сечения"); });
+                    ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(255, 230, 60)); ui.label("Цель привязки"); });
                     ui.separator();
                     if let Some(c) = self.clouds.get(self.active) {
                         ui.label(format!("Активное: {}", c.name));
@@ -394,7 +574,7 @@ impl App {
             self.show_legend = open;
         }
 
-        // ---------- Координаты курсора ----------
+        // ---------- Координаты ----------
         {
             let text = match self.cursor_world {
                 Some([x, y, z]) => format!("X: {:.3}   Y: {:.3}   Z: {:.3}", x, y, z),
@@ -403,7 +583,7 @@ impl App {
             let font = egui::FontId::monospace(14.0);
             let sr = ctx.screen_rect();
             let galley = ctx.fonts(|f| f.layout_no_wrap(text, font, egui::Color32::WHITE));
-            let pos = egui::pos2(sr.right() - 14.0, sr.bottom() - 14.0);
+            let pos = egui::pos2(sr.right() - 14.0, sr.bottom() - 40.0);
             let rect = egui::Align2::RIGHT_BOTTOM.anchor_size(pos, galley.size());
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("coords")));
             painter.rect_filled(rect.expand(6.0), 4.0, egui::Color32::from_black_alpha(190));
@@ -413,17 +593,17 @@ impl App {
         // ---------- Подсказки ----------
         let hr = ctx.available_rect();
         egui::Area::new(egui::Id::new("hints"))
-            .fixed_pos(egui::pos2(hr.left() + 12.0, hr.bottom() - 132.0))
+            .fixed_pos(egui::pos2(hr.left() + 12.0, hr.bottom() - 128.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::popup(&ctx.style()).show(ui, |ui| {
                     ui.label("ЛКМ — вращение / инструмент");
                     ui.label("ПКМ/СКМ — панорама, колесо — зум/полёт");
-                    ui.label("2×ЛКМ — центр вращения на точке");
-                    ui.label("W/S/A/D — полёт, Q/E — вниз/вверх");
+                    ui.label("2×ЛКМ — центр вращения, W/S/A/D/Q/E — полёт");
+                    ui.label("🧲 Привязка — клик по точке или свободно");
                     ui.label("⬚ Выделить: рамка / полилиния / DXF / контур");
-                    ui.label("📐 Сечение: рамка → профиль");
-                    ui.label("Крестик в окне инструмента — отмена и просмотр");
+                    ui.label("📐 Сечение: рамка → профиль (пан/зум/поворот)");
+                    ui.label("Esc — закрыть окно / отменить инструмент");
                 });
             });
     }

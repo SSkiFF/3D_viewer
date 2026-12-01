@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 use glam::{Vec3, Vec4};
 use crate::renderer::gpu::{RenderState, plan_tiles};
 use crate::renderer::camera::Camera;
-use crate::app::{ViewCmd, Tool, SelectMode, SelectState};
+use crate::app::{ViewCmd, Tool, SelectMode, SelectState, SectionState};
+use crate::tools::interact;
 use winit::platform::windows::WindowAttributesExtWindows;
 
 struct State {
@@ -39,11 +40,15 @@ struct State {
     keys: HashSet<KeyCode>,
     last_frame: Instant,
     budget: f32,
+    mk_count: usize,
+    mk_size: f32,
+    mk_tail: Option<Vec3>,
+    snap_last: Option<Vec3>,
+    snap_size: f32,
 }
 
 impl State {
-    /// Ближайшая точка облака под курсором (экранный поиск, ЛОКАЛЬНЫЕ координаты).
-    /// Именно этот метод используется для всех кликов инструментов.
+    /// Ближайшая точка облака под курсором (экранный поиск, локальные координаты)
     fn pick_point(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
         let c = self.app.clouds.get(self.app.active)?;
         if c.points.is_empty() { return None; }
@@ -64,6 +69,49 @@ impl State {
         }
         best.map(|(_, p)| Vec3::from(p))
     }
+
+    /// Свободная точка (без привязки): луч × горизонтальная плоскость пивота
+    fn pick_free(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
+        let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, sx, sy);
+        if d.z.abs() < 1e-6 { return None; }
+        let t = (self.camera.target.z - o.z) / d.z;
+        if t <= 0.0 { return None; }
+        Some(o + d * t)
+    }
+
+    /// Точка для инструмента: с привязкой или свободная
+    fn pick_tool(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
+        if self.app.snap_enabled {
+            self.pick_point(sx, sy, ww, wh)
+        } else {
+            self.pick_free(sx, sy, ww, wh).or_else(|| self.pick_point(sx, sy, ww, wh))
+        }
+    }
+
+    /// Цели рисуются для всех инструментов, кроме режима «Рамка»
+    fn markers_wanted(&self) -> bool {
+        match self.app.tool {
+            Tool::Navigate => false,
+            Tool::Select => self.app.select_mode != SelectMode::Frame,
+            _ => true,
+        }
+    }
+
+    fn collect_markers(&self) -> Vec<Vec3> {
+        let mut v: Vec<Vec3> = Vec::new();
+        if !self.markers_wanted() { return v; }
+        for p in &self.app.picks { v.push(*p); }
+        for (a, b) in &self.app.measurements { v.push(*a); v.push(*b); }
+        if self.app.select_mode != SelectMode::Frame {
+            match &self.app.select_state {
+                SelectState::Drawing(pts) | SelectState::Closed(pts) => v.extend(pts.iter().copied()),
+                _ => {}
+            }
+        }
+        if let SectionState::Drawing(pts) = &self.app.section_state { v.extend(pts.iter().copied()); }
+        if v.len() > 64 { v.truncate(64); }
+        v
+    }
 }
 
 impl ApplicationHandler for State {
@@ -81,14 +129,15 @@ impl ApplicationHandler for State {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::HoveredFile(p) => {
-                self.app.status_message = format!("Отпустите: {}", p.file_name().unwrap_or_default().to_string_lossy());
+                self.app.say(format!("Отпустите: {}", p.file_name().unwrap_or_default().to_string_lossy()));
             }
-            WindowEvent::HoveredFileCancelled => { self.app.status_message = "Отмена".to_string(); }
+            WindowEvent::HoveredFileCancelled => { self.app.say("Отмена"); }
             WindowEvent::DroppedFile(p) => { self.app.request_load(p); }
 
             WindowEvent::KeyboardInput { event, .. } => {
                 if !event.repeat {
                     if let PhysicalKey::Code(code) = event.physical_key {
+                        // Esc обрабатывается в ui() — здесь не трогаем
                         if event.state == ElementState::Pressed { self.keys.insert(code); }
                         else { self.keys.remove(&code); }
                     }
@@ -103,13 +152,13 @@ impl ApplicationHandler for State {
                     self.window.request_redraw();
                 }
 
-                let preview_active = self.app.section_preview.is_some() || self.app.select_preview.is_some();
-                let interval = if preview_active { 40 } else { 100 };
+                let preview = self.app.section_preview.is_some() || self.app.select_preview.is_some();
+                let interval = if preview { 40 } else { 100 };
                 if self.last_cursor_pick.elapsed().as_millis() > interval {
                     self.last_cursor_pick = Instant::now();
-                    let local = self.pick_point(position.x, position.y, ww, wh);
-                    self.app.cursor_local = local.map(|v| v.to_array());
-                    self.app.cursor_world = match (local, self.app.clouds.get(self.app.active)) {
+                    let snapped = self.pick_point(position.x, position.y, ww, wh);
+                    self.app.cursor_local = snapped.map(|v| v.to_array());
+                    self.app.cursor_world = match (snapped, self.app.clouds.get(self.app.active)) {
                         (Some(p), Some(c)) => Some([
                             p.x as f64 + c.origin[0],
                             p.y as f64 + c.origin[1],
@@ -117,7 +166,9 @@ impl ApplicationHandler for State {
                         ]),
                         _ => None,
                     };
-                    if let Some(v) = local {
+                    self.app.snap_marker = if self.app.snap_enabled && self.markers_wanted() { snapped } else { None };
+
+                    if let Some(v) = self.pick_tool(position.x, position.y, ww, wh) {
                         if self.app.section_preview.is_some() { self.app.section_update_frame(v); }
                         if self.app.select_preview.is_some() { self.app.select_update_preview(v); }
                     }
@@ -139,7 +190,7 @@ impl ApplicationHandler for State {
                                     if ctrl || dbl {
                                         if let Some(p) = self.pick_point(pos.0, pos.1, ww, wh) {
                                             self.camera.set_pivot(p);
-                                            self.app.status_message = "Ось вращения установлена на точке".to_string();
+                                            self.app.say("Ось вращения установлена на точке");
                                         }
                                         self.last_left = None;
                                     } else {
@@ -151,25 +202,23 @@ impl ApplicationHandler for State {
 
                             Tool::Measure => {
                                 if button == MouseButton::Left {
-                                    if let Some(p) = self.pick_point(pos.0, pos.1, ww, wh) {
+                                    if let Some(p) = self.pick_tool(pos.0, pos.1, ww, wh) {
                                         self.app.add_pick(p);
-                                    } else {
-                                        self.app.status_message = "Кликните по точкам облака".to_string();
-                                    }
+                                    } else { self.app.say("Кликните по точкам облака"); }
+                                } else if button == MouseButton::Right {
+                                    self.app.clear_measures();
                                 } else { self.camera.handle_button(button, state, pos); }
                             }
 
                             Tool::Section => {
                                 if button == MouseButton::Left {
-                                    if let Some(p) = self.pick_point(pos.0, pos.1, ww, wh) {
+                                    if let Some(p) = self.pick_tool(pos.0, pos.1, ww, wh) {
                                         if self.app.section_preview.is_some() {
                                             self.app.section_finish_frame(p);
                                         } else {
                                             self.app.section_start_frame(p);
                                         }
-                                    } else {
-                                        self.app.status_message = "Кликните по точкам облака".to_string();
-                                    }
+                                    } else { self.app.say("Кликните по точкам облака"); }
                                 } else if button == MouseButton::Right {
                                     self.app.section_cancel_frame();
                                 } else { self.camera.handle_button(button, state, pos); }
@@ -178,18 +227,12 @@ impl ApplicationHandler for State {
                             Tool::Select => {
                                 if button == MouseButton::Left {
                                     match self.app.select_mode {
-                                        SelectMode::Dxf => {
-                                            self.app.status_message = "Нажмите «Выбрать DXF...» в окне выделения".to_string();
-                                        }
-                                        SelectMode::MapPolyline => {
-                                            self.app.status_message = "Выберите контур из списка в окне выделения".to_string();
-                                        }
+                                        SelectMode::Dxf => self.app.say("Нажмите «Выбрать DXF...» в окне выделения"),
+                                        SelectMode::MapPolyline => self.app.say("Выберите контур из списка в окне выделения"),
                                         _ => {
-                                            if let Some(p) = self.pick_point(pos.0, pos.1, ww, wh) {
+                                            if let Some(p) = self.pick_tool(pos.0, pos.1, ww, wh) {
                                                 self.app.select_add_point(p);
-                                            } else {
-                                                self.app.status_message = "Кликните по точкам облака".to_string();
-                                            }
+                                            } else { self.app.say("Кликните по точкам облака"); }
                                         }
                                     }
                                 } else if button == MouseButton::Right {
@@ -282,9 +325,9 @@ impl ApplicationHandler for State {
                             let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
                             if let Some(rs) = &mut self.render_state { rs.add_cloud(plan); }
                             self.camera.fit(c, s);
-                            self.app.status_message = format!("Загружено: {} точек", d.points.len());
+                            self.app.say(format!("Загружено: {} точек", d.points.len()));
                         }
-                        Err(e) => self.app.status_message = e,
+                        Err(e) => self.app.say(e),
                     }
                 }
 
@@ -336,7 +379,8 @@ impl ApplicationHandler for State {
                     self.app.section_preview_dirty = false;
                 }
                 if self.app.section_line_dirty {
-                    if let Some(rs) = &mut self.render_state { rs.update_section(&self.app.section_state); }
+                    let rect = self.app.section_rect();
+                    if let Some(rs) = &mut self.render_state { rs.update_section(rect); }
                     self.app.section_line_dirty = false;
                 }
                 if self.app.select_preview_dirty {
@@ -349,6 +393,24 @@ impl ApplicationHandler for State {
                 if self.app.select_line_dirty {
                     if let Some(rs) = &mut self.render_state { rs.update_select_line(&self.app.select_state); }
                     self.app.select_line_dirty = false;
+                }
+
+                // Масштабируемые цели: пересобираем при смене набора или масштаба
+                let msize = (self.camera.distance * 0.018).clamp(0.02, 10.0);
+                let marks = self.collect_markers();
+                let tail = marks.last().copied();
+                if marks.len() != self.mk_count || tail != self.mk_tail
+                    || (msize - self.mk_size).abs() > self.mk_size * 0.08 {
+                    if let Some(rs) = &mut self.render_state { rs.update_markers(&marks, msize); }
+                    self.mk_count = marks.len();
+                    self.mk_tail = tail;
+                    self.mk_size = msize;
+                }
+                let snap = self.app.snap_marker;
+                if snap != self.snap_last || (msize - self.snap_size).abs() > self.snap_size * 0.08 {
+                    if let Some(rs) = &mut self.render_state { rs.update_snap(snap, msize); }
+                    self.snap_last = snap;
+                    self.snap_size = msize;
                 }
 
                 if let Some(rs) = &mut self.render_state {
@@ -441,6 +503,7 @@ fn main() -> anyhow::Result<()> {
         last_middle: None, last_left: None, last_cursor: (0.0, 0.0),
         sys: sysinfo::System::new(), last_stats: Instant::now(), last_cursor_pick: Instant::now(),
         keys: HashSet::new(), last_frame: Instant::now(), budget: 6_000_000.0,
+        mk_count: 0, mk_size: 0.0, mk_tail: None, snap_last: None, snap_size: 0.0,
     };
 
     event_loop.run_app(&mut state)?;
