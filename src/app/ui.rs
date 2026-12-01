@@ -16,7 +16,7 @@ impl App {
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {
-        // ---------- Заставка ----------
+        // Заставка
         if self.show_splash {
             let elapsed = self.splash_start.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
             if elapsed < 2.0 {
@@ -36,10 +36,10 @@ impl App {
         // Esc = крестик внутреннего окна
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { self.esc_action(); }
 
-        // Журнал: фиксируем каждое новое сообщение
+        // Журнал
         self.sync_log();
 
-        // ---------- Фоновые задачи ----------
+        // Фоновые задачи
         if self.is_processing {
             if let (Some(w), Some(s)) = (&self.temp_walls_ref, &self.temp_status_ref) {
                 if let Ok(st) = s.try_lock() {
@@ -73,7 +73,7 @@ impl App {
             self.prev_tool = self.tool;
         }
 
-        // ---------- Верхняя панель ----------
+        // ---------- Верх ----------
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("📂 Открыть").on_hover_text("Загрузить облако точек или CAD").clicked() {
@@ -103,7 +103,7 @@ impl App {
                 ui.selectable_value(&mut self.tool, Tool::Select, "⬚ Выделить");
                 ui.selectable_value(&mut self.tool, Tool::Section, "📐 Сечение");
                 ui.checkbox(&mut self.snap_enabled, "🧲 Привязка")
-                    .on_hover_text("Вкл — клик цепляется к точке облака; Выкл — свободная точка");
+                    .on_hover_text("Вкл — клик к точке облака; выкл — свободная точка на плоскости земли");
                 ui.add_enabled_ui(!self.selection.is_empty(), |ui| {
                     if ui.button("✂ Оставить").clicked() { self.crop_keep(); }
                     if ui.button("🗑 Удалить").clicked() { self.crop_remove(); }
@@ -124,7 +124,7 @@ impl App {
             });
         });
 
-        // ---------- Нижняя строка состояния ----------
+        // ---------- Низ: строка состояния ----------
         egui::TopBottomPanel::bottom("statusbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.small_button(if self.show_log { "📜 Лог ▲" } else { "📜 Лог ▼" }).clicked() {
@@ -148,7 +148,8 @@ impl App {
                     if ui.small_button("Очистить").clicked() { self.clear_log(); }
                     if ui.small_button("Копировать").clicked() {
                         let txt: String = self.log.iter()
-                            .map(|e| format!("[{}] {}", e.time, e.msg)).collect::<Vec<_>>().join("\n");
+                            .map(|e| format!("[{}] {}", e.time, e.msg))
+                            .collect::<Vec<_>>().join("\n");
                         ctx.output_mut(|o| o.copied_text = txt);
                         self.say("Журнал скопирован");
                     }
@@ -168,7 +169,7 @@ impl App {
             });
         }
 
-        // ---------- Дерево проекта ----------
+        // ---------- Дерево ----------
         egui::SidePanel::left("tree").default_width(280.0).show(ctx, |ui| {
             ui.heading("Проект");
             ui.separator();
@@ -273,9 +274,9 @@ impl App {
             let mut open = true;
             egui::Window::new("Выделение")
                 .open(&mut open).movable(true).collapsible(true)
-                .default_pos(egui::pos2(320.0, 150.0)).default_size(egui::vec2(280.0, 280.0))
+                .default_pos(egui::pos2(320.0, 150.0)).default_size(egui::vec2(285.0, 290.0))
                 .show(ctx, |ui| {
-                    ui.label(egui::RichText::new("Режим (без ограничений):").strong());
+                    ui.label(egui::RichText::new("Режим (ограничений нет):").strong());
                     if ui.radio_value(&mut self.select_mode, SelectMode::Frame, "1. Рамка")
                         .on_hover_text("2 клика — прямоугольник любого размера").changed() { self.set_select_mode(SelectMode::Frame); }
                     if ui.radio_value(&mut self.select_mode, SelectMode::Polyline, "2. Полилиния")
@@ -330,15 +331,16 @@ impl App {
             if !open { self.cancel_tool(); }
         }
 
-        // ---------- Сечение (инструмент) ----------
+        // ---------- Сечение ----------
         if self.tool == Tool::Section {
             let mut open = true;
             egui::Window::new("Сечение")
                 .open(&mut open).movable(true).collapsible(true)
-                .default_pos(egui::pos2(620.0, 150.0)).default_size(egui::vec2(300.0, 210.0))
+                .default_pos(egui::pos2(620.0, 150.0)).default_size(egui::vec2(300.0, 215.0))
                 .show(ctx, |ui| {
-                    ui.label(egui::RichText::new("Рамка сечения").strong());
-                    ui.label("ЛКМ — 1-й угол, ЛКМ — 2-й угол");
+                    ui.label(egui::RichText::new("Линия сечения").strong());
+                    ui.label("ЛКМ — начало линии");
+                    ui.label("ЛКМ — конец линии → профиль");
                     ui.label("ПКМ — отменить");
                     ui.checkbox(&mut self.snap_enabled, "🧲 Привязка к точкам");
                     ui.separator();
@@ -361,7 +363,7 @@ impl App {
             if !open { self.cancel_tool(); }
         }
 
-        // ---------- Контекстное меню полилинии ----------
+        // ---------- Меню полилинии (ПКМ) ----------
         if self.show_polyline_menu {
             if let Some((mx, my)) = self.polyline_menu_pos {
                 let mut open = true;
@@ -382,7 +384,7 @@ impl App {
             } else { self.show_polyline_menu = false; }
         }
 
-        // ---------- ПРОФИЛЬ СЕЧЕНИЯ (второе окно) ----------
+        // ---------- ПРОФИЛЬ СЕЧЕНИЯ ----------
         if self.show_slice_window {
             let mut open = true;
             egui::Window::new("Профиль сечения")
@@ -390,7 +392,6 @@ impl App {
                 .default_pos(egui::pos2(120.0, 110.0)).default_size(egui::vec2(780.0, 540.0))
                 .min_width(380.0).min_height(260.0)
                 .show(ctx, |ui| {
-                    // Слева сверху: ползунок + число ширины сечения
                     ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new("Ширина:").strong());
                         let mut w = self.section_thickness;
@@ -423,7 +424,7 @@ impl App {
                             if ui.button("🔴 Снаружи").clicked() { self.cut_outside(); }
                         });
                     });
-                    ui.label(egui::RichText::new("ЛКМ-drag — пан · ПКМ-drag — поворот · колесо — зум · в режиме «Измерить» ЛКМ ставит точки").weak().small());
+                    ui.label(egui::RichText::new("ЛКМ-drag — пан · ПКМ-drag — поворот · колесо — зум · «Измерить»: ЛКМ ставит точки").weak().small());
                     ui.separator();
 
                     let avail = ui.available_size();
@@ -448,7 +449,6 @@ impl App {
                         let (sn, cs) = self.sec_rot.sin_cos();
                         let center = rect.center() + egui::vec2(self.sec_pan[0], self.sec_pan[1]);
 
-                        // точки
                         let stride = (self.slice_points.len() / 24_000).max(1);
                         for p in self.slice_points.iter().step_by(stride) {
                             let lx = (p.t - t_mid) * scale;
@@ -470,7 +470,6 @@ impl App {
                             egui::pos2(center.x + lx * cs - ly * sn, center.y + lx * sn + ly * cs)
                         };
 
-                        // измерения профиля
                         for (a, b) in &self.sec_measures {
                             let pa = to_screen(a[0], a[1]);
                             let pb = to_screen(b[0], b[1]);
@@ -485,7 +484,6 @@ impl App {
                                 egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(255, 220, 60)));
                         }
 
-                        // взаимодействия
                         if resp.dragged() {
                             let d = resp.drag_delta();
                             if ui.input(|i| i.pointer.secondary_down()) {
@@ -526,7 +524,7 @@ impl App {
                             egui::FontId::proportional(12.0), egui::Color32::from_rgb(150, 150, 160));
                     } else {
                         painter.text(rect.center(), egui::Align2::CENTER_CENTER,
-                            "Постройте рамку сечения (2 клика ЛКМ по облаку)",
+                            "Постройте линию сечения (2 клика ЛКМ по облаку)",
                             egui::FontId::proportional(15.0), egui::Color32::from_rgb(150, 150, 160));
                     }
                 });
@@ -563,7 +561,7 @@ impl App {
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(255, 204, 0)); ui.checkbox(&mut self.walls_visible, "Стены"); });
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(0, 255, 255)); ui.label("Выделение"); });
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(255, 0, 255)); ui.label("Измерения"); });
-                    ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(51, 255, 102)); ui.label("Рамка сечения"); });
+                    ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(51, 255, 102)); ui.label("Коридор сечения"); });
                     ui.horizontal(|ui| { Self::swatch(ui, egui::Color32::from_rgb(255, 230, 60)); ui.label("Цель привязки"); });
                     ui.separator();
                     if let Some(c) = self.clouds.get(self.active) {
@@ -600,9 +598,9 @@ impl App {
                     ui.label("ЛКМ — вращение / инструмент");
                     ui.label("ПКМ/СКМ — панорама, колесо — зум/полёт");
                     ui.label("2×ЛКМ — центр вращения, W/S/A/D/Q/E — полёт");
-                    ui.label("🧲 Привязка — клик по точке или свободно");
+                    ui.label("🧲 Привязка — клик по точке или свободно (плоскость земли)");
                     ui.label("⬚ Выделить: рамка / полилиния / DXF / контур");
-                    ui.label("📐 Сечение: рамка → профиль (пан/зум/поворот)");
+                    ui.label("📐 Сечение: ЛИНИЯ + ширина → профиль (пан/зум/поворот)");
                     ui.label("Esc — закрыть окно / отменить инструмент");
                 });
             });

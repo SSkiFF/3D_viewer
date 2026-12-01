@@ -59,11 +59,10 @@ pub struct App {
     pub tool: Tool,
     pub(crate) prev_tool: Tool,
 
-    // Привязка
     pub snap_enabled: bool,
     pub snap_marker: Option<Vec3>,
+    pub ground_z: f32,
 
-    // Сечение
     pub section_state: SectionState,
     pub section_thickness: f32,
     pub section_preview: Option<(Vec3, Vec3)>,
@@ -74,7 +73,6 @@ pub struct App {
     pub show_slice_window: bool,
     pub section_counter: u32,
 
-    // Вид окна сечения
     pub sec_zoom: f32,
     pub sec_pan: [f32; 2],
     pub sec_rot: f32,
@@ -82,7 +80,6 @@ pub struct App {
     pub sec_picks: Vec<[f32; 2]>,
     pub sec_measures: Vec<([f32; 2], [f32; 2])>,
 
-    // Выделение
     pub select_mode: SelectMode,
     pub select_state: SelectState,
     pub select_preview: Option<(Vec3, Vec3)>,
@@ -109,7 +106,6 @@ pub struct App {
     pub(crate) applied_saturation: f32,
     pub mono_colors: Vec<[f32; 3]>,
 
-    // Лог
     pub log: Vec<LogEntry>,
     pub show_log: bool,
     pub(crate) last_status: String,
@@ -161,7 +157,7 @@ impl App {
             status_message: "Готов.".to_string(), is_loading: false, is_processing: false,
             view_cmd: None, tool: Tool::Navigate, prev_tool: Tool::Navigate,
 
-            snap_enabled: true, snap_marker: None,
+            snap_enabled: true, snap_marker: None, ground_z: 0.0,
 
             section_state: SectionState::None, section_thickness: 1.0,
             section_preview: None, section_preview_dirty: false, section_line_dirty: false,
@@ -201,7 +197,6 @@ impl App {
         }
     }
 
-    // ---------- лог ----------
     pub fn say(&mut self, m: impl Into<String>) { self.status_message = m.into(); }
 
     pub(crate) fn sync_log(&mut self) {
@@ -210,7 +205,7 @@ impl App {
         let t = self.start.elapsed().as_secs();
         let time = format!("{:02}:{:02}", t / 60, t % 60);
         let m = self.status_message.to_lowercase();
-        let level = if m.contains("ошибк") || m.contains("слишком") || m.contains("нет ") || m.contains("нужно") {
+        let level = if m.contains("ошибк") || m.contains("нужно") || m.contains("нет ") {
             LogLevel::Warn
         } else if m.contains("загруж") || m.contains("выделено") || m.contains("создано")
             || m.contains("сохран") || m.contains("построено") || m.contains("замкнут")
@@ -223,7 +218,6 @@ impl App {
 
     pub fn clear_log(&mut self) { self.log.clear(); self.last_status.clear(); }
 
-    /// Esc = крестик внутреннего окна
     pub fn esc_action(&mut self) {
         if self.show_polyline_menu {
             self.show_polyline_menu = false; self.polyline_menu_pos = None;
@@ -238,7 +232,6 @@ impl App {
         self.say("Нет открытых окон");
     }
 
-    // ---------- загрузка ----------
     pub fn request_load(&mut self, path: PathBuf) {
         if self.is_loading { self.say("Дождитесь загрузки..."); return; }
         self.is_loading = true;
@@ -264,6 +257,14 @@ impl App {
     pub fn add_cloud(&mut self, cloud: PointCloud) -> (Vec3, f32) {
         let c = cloud.center();
         let s = cloud.size().length().max(1.0);
+        {
+            let step = (cloud.points.len() / 20_000).max(1);
+            let mut zs: Vec<f32> = cloud.points.iter().step_by(step).map(|p| p.position[2]).collect();
+            if !zs.is_empty() {
+                zs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                self.ground_z = zs[zs.len() / 10];
+            }
+        }
         self.mono_colors.push(color::MONO_PALETTE[self.clouds.len() % color::MONO_PALETTE.len()]);
         self.full.push(cloud.clone());
         self.clouds.push(cloud);
@@ -296,7 +297,6 @@ impl App {
         self.say("Облако удалено из проекта");
     }
 
-    // ---------- сброс ----------
     pub(crate) fn reset_select(&mut self) {
         self.select_state = SelectState::None;
         self.select_preview = None;
@@ -329,7 +329,6 @@ impl App {
         self.say("Инструмент отменён. Режим просмотра.");
     }
 
-    // ---------- измерения ----------
     pub fn add_pick(&mut self, p: Vec3) {
         self.picks.push(p);
         if self.picks.len() == 2 {
@@ -338,9 +337,7 @@ impl App {
             self.picks.clear();
             self.measure_dirty = true;
             self.say(format!("Расстояние: {:.3} м", d));
-        } else {
-            self.say("Выберите вторую точку...");
-        }
+        } else { self.say("Выберите вторую точку..."); }
     }
 
     pub fn clear_measures(&mut self) {
@@ -391,7 +388,6 @@ impl App {
         self.say("Выделенное удалено");
     }
 
-    // ---------- анализ ----------
     pub fn start_wall_detection(&mut self) {
         if self.clouds.is_empty() { self.say("Сначала загрузите облако!"); return; }
         if self.is_processing { return; }
@@ -436,7 +432,6 @@ impl App {
         self.say("Классификация завершена");
     }
 
-    // ---------- экспорт ----------
     pub fn export_active(&mut self) {
         let Some(c) = self.clouds.get(self.active) else { self.say("Нет облака для экспорта"); return; };
         let Some(path) = rfd::FileDialog::new()

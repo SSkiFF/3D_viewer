@@ -83,7 +83,7 @@ fn poly_verts(pts: &[Vec3], color: [f32; 3]) -> Vec<LineVertex> {
     v
 }
 
-/// Масштабируемая «цель»: перекрестие по 3 осям + кольцо в плане
+/// Масштабируемая цель: перекрестие по 3 осям + кольцо в плане
 fn target_verts(p: Vec3, s: f32, color: [f32; 3]) -> Vec<LineVertex> {
     let mut v = Vec::with_capacity(27);
     v.push(seg(p - Vec3::X * s, p + Vec3::X * s, color));
@@ -334,20 +334,25 @@ impl RenderState {
         self.measure_line = self.lines_buf(&v);
     }
 
-    /// Прямоугольник сечения с учётом ползунка ширины
-    pub fn update_section(&mut self, rect: Option<(Vec3, Vec3)>) {
-        let v = match rect {
-            Some((a, b)) => rect_verts(a, b, [0.2, 1.0, 0.4]),
+    /// Коридор сечения (4 угла вокруг линии)
+    pub fn update_section(&mut self, corners: Option<[Vec3; 4]>) {
+        let v = match corners {
+            Some(c) => {
+                let col = [0.2, 1.0, 0.4];
+                let mut t = Vec::with_capacity(4);
+                for i in 0..4 { t.push(seg(c[i], c[(i + 1) % 4], col)); }
+                t
+            }
             None => Vec::new(),
         };
         self.section_line = self.lines_buf(&v);
     }
 
-    pub fn update_section_preview(&mut self, line: Option<(Vec3, Vec3)>, rect_mode: bool) {
+    /// Превью сечения — ЛИНИЯ
+    pub fn update_section_preview(&mut self, line: Option<(Vec3, Vec3)>) {
         match line {
             Some((a, b)) => {
-                let col = [1.0, 0.55, 0.0];
-                let v = if rect_mode { rect_verts(a, b, col) } else { vec![seg(a, b, col)] };
+                let v = vec![seg(a, b, [1.0, 0.55, 0.0])];
                 self.section_preview_line = self.lines_buf(&v);
             }
             None => self.section_preview_line = None,
@@ -375,14 +380,12 @@ impl RenderState {
         }
     }
 
-    /// Цели на всех привязанных точках (масштабируются вместе с камерой)
     pub fn update_markers(&mut self, pts: &[Vec3], size: f32) {
         let mut v = Vec::new();
         for &p in pts { v.extend(target_verts(p, size, [1.0, 0.9, 0.2])); }
         self.marker_line = self.lines_buf(&v);
     }
 
-    /// Живая цель под курсором
     pub fn update_snap(&mut self, p: Option<Vec3>, size: f32) {
         match p {
             Some(p) => {

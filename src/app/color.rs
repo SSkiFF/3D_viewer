@@ -85,6 +85,6 @@ impl App {
         self.replan_all = true;
         self.applied_brightness = self.brightness;
         self.applied_saturation = self.saturation;
-        self.status_message = "Раскраска применена ко всем облакам".to_string();
+        self.say("Раскраска применена ко всем облакам");
     }
 }
