@@ -651,10 +651,9 @@ impl App {
         }
         if self.is_loading { ctx.request_repaint(); }
 
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+                egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.button("📂 Открыть").on_hover_text("Загрузить облако точек или CAD").clicked();
-                if ui.button("📂 Открыть").clicked() {
+                if ui.button("📂 Открыть").on_hover_text("Загрузить облако точек или CAD").clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("Cloud/CAD", &["las","laz","e57","txt","dxf","dwg"]).pick_file() { self.request_load(p); }
                 }
                 ui.add_enabled_ui(!self.is_processing && !self.clouds.is_empty(), |ui| {
