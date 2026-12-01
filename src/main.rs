@@ -48,7 +48,7 @@ struct State {
 }
 
 impl State {
-    /// Ближайшая точка облака под курсором (экранный поиск, локальные координаты)
+    /// Ближайшая точка облака под курсором (экранный поиск)
     fn pick_point(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
         let c = self.app.clouds.get(self.app.active)?;
         if c.points.is_empty() { return None; }
@@ -70,16 +70,24 @@ impl State {
         best.map(|(_, p)| Vec3::from(p))
     }
 
-    /// Невидимая плоскость земли: луч × z = ground_z
+    /// Свободная точка: невидимая плоскость земли, иначе плоскость через пивот.
+    /// Работает ВСЕГДА, даже там, где нет ни одной точки.
     fn pick_free(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
         let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, sx, sy);
-        if d.z.abs() < 1e-6 { return None; }
-        let t = (self.app.ground_z - o.z) / d.z;
-        if t <= 0.0 { return None; }
-        Some(o + d * t)
+        if d.length_squared() < 1e-12 { return None; }
+        if d.z.abs() > 1e-4 {
+            let t = (self.app.ground_z - o.z) / d.z;
+            if t > 0.0 && t < 1.0e6 { return Some(o + d * t); }
+        }
+        let n = self.camera.forward();
+        let denom = d.dot(n);
+        if denom.abs() > 1e-6 {
+            let t = (self.camera.target - o).dot(n) / denom;
+            if t > 0.0 { return Some(o + d * t); }
+        }
+        Some(o + d * self.camera.distance.max(1.0))
     }
 
-    /// С привязкой — точка облака (иначе плоскость); без привязки — только плоскость
     fn pick_tool(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
         if self.app.snap_enabled {
             self.pick_point(sx, sy, ww, wh).or_else(|| self.pick_free(sx, sy, ww, wh))
@@ -88,7 +96,6 @@ impl State {
         }
     }
 
-    /// Цели для всех инструментов, кроме режима «Рамка»
     fn markers_wanted(&self) -> bool {
         match self.app.tool {
             Tool::Navigate => false,
@@ -137,7 +144,6 @@ impl ApplicationHandler for State {
             WindowEvent::KeyboardInput { event, .. } => {
                 if !event.repeat {
                     if let PhysicalKey::Code(code) = event.physical_key {
-                        // Esc обрабатывается в ui()
                         if event.state == ElementState::Pressed { self.keys.insert(code); }
                         else { self.keys.remove(&code); }
                     }
@@ -157,8 +163,10 @@ impl ApplicationHandler for State {
                 if self.last_cursor_pick.elapsed().as_millis() > interval {
                     self.last_cursor_pick = Instant::now();
                     let snapped = self.pick_point(position.x, position.y, ww, wh);
-                    self.app.cursor_local = snapped.map(|v| v.to_array());
-                    self.app.cursor_world = match (snapped, self.app.clouds.get(self.app.active)) {
+                    let tool_pt = self.pick_tool(position.x, position.y, ww, wh);
+                    let shown_pt = tool_pt.or(snapped);
+                    self.app.cursor_local = shown_pt.map(|v| v.to_array());
+                    self.app.cursor_world = match (shown_pt, self.app.clouds.get(self.app.active)) {
                         (Some(p), Some(c)) => Some([
                             p.x as f64 + c.origin[0],
                             p.y as f64 + c.origin[1],
@@ -166,9 +174,9 @@ impl ApplicationHandler for State {
                         ]),
                         _ => None,
                     };
-                    self.app.snap_marker = if self.app.snap_enabled && self.markers_wanted() { snapped } else { None };
+                    self.app.snap_marker = if self.markers_wanted() { tool_pt } else { None };
 
-                    if let Some(v) = self.pick_tool(position.x, position.y, ww, wh) {
+                    if let Some(v) = tool_pt {
                         if self.app.section_preview.is_some() { self.app.section_update_frame(v); }
                         if self.app.select_preview.is_some() { self.app.select_update_preview(v); }
                     }
@@ -188,7 +196,7 @@ impl ApplicationHandler for State {
                                     let dbl = self.last_left
                                         .map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
                                     if ctrl || dbl {
-                                        if let Some(p) = self.pick_point(pos.0, pos.1, ww, wh) {
+                                        if let Some(p) = self.pick_tool(pos.0, pos.1, ww, wh) {
                                             self.camera.set_pivot(p);
                                             self.app.say("Ось вращения установлена на точке");
                                         }
@@ -204,7 +212,7 @@ impl ApplicationHandler for State {
                                 if button == MouseButton::Left {
                                     if let Some(p) = self.pick_tool(pos.0, pos.1, ww, wh) {
                                         self.app.add_pick(p);
-                                    } else { self.app.say("Кликните по облаку"); }
+                                    }
                                 } else if button == MouseButton::Right {
                                     self.app.clear_measures();
                                 } else { self.camera.handle_button(button, state, pos); }
@@ -218,7 +226,7 @@ impl ApplicationHandler for State {
                                         } else {
                                             self.app.section_start_frame(p);
                                         }
-                                    } else { self.app.say("Кликните по облаку"); }
+                                    }
                                 } else if button == MouseButton::Right {
                                     self.app.section_cancel_frame();
                                 } else { self.camera.handle_button(button, state, pos); }
@@ -232,7 +240,7 @@ impl ApplicationHandler for State {
                                         _ => {
                                             if let Some(p) = self.pick_tool(pos.0, pos.1, ww, wh) {
                                                 self.app.select_add_point(p);
-                                            } else { self.app.say("Кликните по облаку"); }
+                                            }
                                         }
                                     }
                                 } else if button == MouseButton::Right {
@@ -395,7 +403,6 @@ impl ApplicationHandler for State {
                     self.app.select_line_dirty = false;
                 }
 
-                // Масштабируемые цели
                 let msize = (self.camera.distance * 0.018).clamp(0.02, 10.0);
                 let marks = self.collect_markers();
                 let tail = marks.last().copied();

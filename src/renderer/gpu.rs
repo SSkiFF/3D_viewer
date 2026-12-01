@@ -83,7 +83,6 @@ fn poly_verts(pts: &[Vec3], color: [f32; 3]) -> Vec<LineVertex> {
     v
 }
 
-/// Масштабируемая цель: перекрестие по 3 осям + кольцо в плане
 fn target_verts(p: Vec3, s: f32, color: [f32; 3]) -> Vec<LineVertex> {
     let mut v = Vec::with_capacity(27);
     v.push(seg(p - Vec3::X * s, p + Vec3::X * s, color));
