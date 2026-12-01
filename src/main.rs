@@ -24,6 +24,8 @@ use crate::renderer::camera::Camera;
 use crate::app::{ViewCmd, Tool, SelectMode, SelectState, SectionState};
 use winit::platform::windows::WindowAttributesExtWindows;
 
+const GRID: f32 = 24.0;
+
 struct State {
     window: Arc<Window>,
     app: app::App,
@@ -49,7 +51,6 @@ struct State {
 }
 
 impl State {
-    /// Обратная проекция экрана в мир на заданной глубине NDC
     fn unproject(&self, sx: f64, sy: f64, ww: f32, wh: f32, depth: f32) -> Option<Vec3> {
         let inv = self.camera.build_view_projection_matrix().inverse();
         let nx = (sx as f32 / ww.max(1.0)) * 2.0 - 1.0;
@@ -59,28 +60,41 @@ impl State {
         Some(Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))
     }
 
-    /// Свободная точка: невидимая плоскость земли, затем плоскость через пивот.
-    /// Работает ВСЕГДА, в любом пустом месте.
+    /// Свободная точка: плоскость земли; вне габаритов — центр ячейки сетки. Работает ВСЕГДА.
     fn pick_free(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
         let a = self.unproject(sx, sy, ww, wh, 0.0)?;
         let b = self.unproject(sx, sy, ww, wh, 1.0)?;
         let dv = b - a;
         if dv.length_squared() < 1e-12 { return None; }
         let d = dv.normalize();
+        let mut p: Option<Vec3> = None;
         if d.z.abs() > 1e-5 {
             let t = (self.app.ground_z - a.z) / d.z;
-            if t > 0.0 && t < 1.0e7 { return Some(a + d * t); }
+            if t > 0.0 && t < 1.0e7 { p = Some(a + d * t); }
         }
-        let n = (self.camera.target - self.camera.eye).normalize_or_zero();
-        let den = d.dot(n);
-        if den.abs() > 1e-6 {
-            let t = (self.camera.target - a).dot(n) / den;
-            if t > 0.0 { return Some(a + d * t); }
+        if p.is_none() {
+            let n = (self.camera.target - self.camera.eye).normalize_or_zero();
+            let den = d.dot(n);
+            if den.abs() > 1e-6 {
+                let t = (self.camera.target - a).dot(n) / den;
+                if t > 0.0 { p = Some(a + d * t); }
+            }
         }
-        Some(a + d * self.camera.distance.max(1.0))
+        let mut p = p.unwrap_or(a + d * self.camera.distance.max(1.0));
+        if let Some(c) = self.app.clouds.get(self.app.active) {
+            let (mn, mx) = (c.bounds_min, c.bounds_max);
+            let inside = p.x >= mn.x && p.x <= mx.x && p.y >= mn.y && p.y <= mx.y;
+            if !inside {
+                let ext = (mx.x - mn.x).max(mx.y - mn.y).max(1.0);
+                let cell = ext / GRID;
+                let cx = (((p.x - mn.x) / cell).floor() + 0.5) * cell + mn.x;
+                let cy = (((p.y - mn.y) / cell).floor() + 0.5) * cell + mn.y;
+                p = Vec3::new(cx, cy, self.app.ground_z);
+            }
+        }
+        Some(p)
     }
 
-    /// Ближайшая точка облака + квадрат расстояния в пикселях
     fn pick_point_d(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<(Vec3, f32)> {
         let c = self.app.clouds.get(self.app.active)?;
         if c.points.is_empty() { return None; }
@@ -102,7 +116,7 @@ impl State {
         best.map(|(d2, p)| (Vec3::from(p), d2))
     }
 
-    /// Привязка только если курсор ближе 12 px к точке; иначе — свободная плоскость
+    /// Привязка к точке только ближе 12 px; иначе свободная плоскость/ячейка.
     fn pick_tool(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
         if self.app.snap_enabled {
             if let Some((p, d2)) = self.pick_point_d(sx, sy, ww, wh) {
@@ -207,15 +221,16 @@ impl ApplicationHandler for State {
                         match self.app.tool {
                             Tool::Navigate => {
                                 if button == MouseButton::Left {
-                                    let ctrl = self.keys.contains(&KeyCode::ControlLeft)
-                                        || self.keys.contains(&KeyCode::ControlRight);
                                     let now = Instant::now();
                                     let dbl = self.last_left
-                                        .map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
-                                    if ctrl || dbl {
+                                        .map(|p| now.duration_since(p).as_millis() < 400)
+                                        .unwrap_or(false);
+                                    if dbl {
+                                        // ДВОЙНОЙ КЛИК = ось вращения (пивот)
                                         if let Some(p) = self.pick_tool(pos.0, pos.1, ww, wh) {
+                                            self.camera.handle_button(button, ElementState::Released, pos);
                                             self.camera.set_pivot(p);
-                                            self.app.say("Ось вращения установлена на точке");
+                                            self.app.say("Ось вращения установлена (двойной клик)");
                                         }
                                         self.last_left = None;
                                     } else {
@@ -418,7 +433,8 @@ impl ApplicationHandler for State {
                     self.ov_key = ov;
                 }
 
-                let msize = (self.camera.distance * 0.018).clamp(0.02, 10.0);
+                // Цели и привязка: размер = distance * 0.018 * point_size
+                let msize = (self.camera.distance * 0.018 * self.app.point_size).clamp(0.02, 12.0);
                 let marks = self.collect_markers();
                 let tail = marks.last().copied();
                 if marks.len() != self.mk_count || tail != self.mk_tail
@@ -437,7 +453,6 @@ impl ApplicationHandler for State {
 
                 if let Some(rs) = &mut self.render_state {
                     rs.set_budget(self.budget);
-                    rs.set_point_style(self.app.point_size, self.app.round_points);
                     rs.tick_uploads(&self.app.clouds);
                     if rs.pending() > 0 { self.window.request_redraw(); }
                 }
@@ -447,8 +462,8 @@ impl ApplicationHandler for State {
 
                 let raw = self.egui_state.as_mut().unwrap().take_egui_input(&self.window);
                 let out = self.egui_context.run(raw, |ctx| {
-                    self.app.properties_panel(ctx);
                     self.app.ui(ctx);
+                    self.app.properties_panel(ctx);
                     let avail = ctx.available_rect();
                     self.app.viewcube(ctx, avail);
                 });
