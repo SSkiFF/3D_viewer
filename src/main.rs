@@ -21,6 +21,7 @@ use glam::{Vec3, Vec4};
 use crate::renderer::gpu::{RenderState, plan_tiles};
 use crate::renderer::camera::Camera;
 use crate::app::{ViewCmd, Tool};
+use crate::app::SectionState;
 use crate::tools::interact;
 use winit::platform::windows::WindowAttributesExtWindows;
 
@@ -98,7 +99,12 @@ impl ApplicationHandler for State {
                         self.app.cursor_world = best.map(|(_, p)| [
                             p[0] as f64 + c.origin[0], p[1] as f64 + c.origin[1], p[2] as f64 + c.origin[2],
                         ]);
+						
                     } else { self.app.cursor_world = None; }
+                }
+                // Обновление предварительной линии сечения
+                if self.app.section_line_preview.is_some() {
+                    self.app.section_update_line_from_cursor(self.app.cursor_world);
                 }
             }
 
@@ -135,51 +141,26 @@ impl ApplicationHandler for State {
                                     }
                                 } else { self.camera.handle_button(button, state, pos); }
                             }
-                            Tool::Section => {
+                                                        Tool::Section => {
                                 if button == MouseButton::Left {
-                                    match self.app.section_mode {
-                                        crate::app::SectionMode::Frame => {
-                                            if let Some(c) = self.app.clouds.get(self.app.active) {
-                                                let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
-                                                if let Some(i) = interact::pick(c, o, d) {
-                                                    let p = Vec3::from(c.points[i].position);
-                                                    match &self.app.section_state {
-                                                        crate::app::SectionState::None => {
-                                                            self.app.section_state = crate::app::SectionState::Drawing(vec![p]);
-                                                            self.app.section_line_dirty = true;
-                                                            self.app.status_message = "Первая точка рамки. Кликните вторую.".to_string();
-                                                        }
-                                                        crate::app::SectionState::Drawing(pts) if pts.len() == 1 => {
-                                                            self.app.section_from_frame(pts[0], p);
-                                                            self.app.show_section_window = true;
-                                                            self.app.section_dirty = true;
-                                                        }
-                                                        _ => {}
-                                                    }
+                                    if let Some(c) = self.app.clouds.get(self.app.active) {
+                                        let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
+                                        if let Some(i) = interact::pick(c, o, d) {
+                                            let p = Vec3::from(c.points[i].position);
+                                            match &self.app.section_state {
+                                                SectionState::None => {
+                                                    self.app.section_start_line(p);
                                                 }
+                                                SectionState::Frame { .. } => {
+                                                    // Уже есть линия — начинаем новую
+                                                    self.app.section_start_line(p);
+                                                }
+                                                _ => {}
                                             }
                                         }
-                                        crate::app::SectionMode::Polyline => {
-                                            if let Some(c) = self.app.clouds.get(self.app.active) {
-                                                let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, pos.0, pos.1);
-                                                if let Some(i) = interact::pick(c, o, d) {
-                                                    self.app.section_add_point(Vec3::from(c.points[i].position));
-                                                }
-                                            }
-                                        }
-                                        crate::app::SectionMode::Dxf => {}
                                     }
                                 } else if button == MouseButton::Right {
-                                    // ПКМ в режиме полилинии — контекстное меню
-                                    if self.app.section_mode == crate::app::SectionMode::Polyline {
-                                        if let crate::app::SectionState::Drawing(_) = &self.app.section_state {
-                                            // Показываем меню через egui popup
-                                            self.app.show_polyline_menu = true;
-                                            self.app.polyline_menu_pos = Some((pos.0 as f32, pos.1 as f32));
-                                        }
-                                    } else {
-                                        self.camera.handle_button(button, state, pos);
-                                    }
+                                    self.app.section_cancel_line();
                                 } else {
                                     self.camera.handle_button(button, state, pos);
                                 }
@@ -321,6 +302,12 @@ impl ApplicationHandler for State {
                 if self.app.section_dirty {
                     self.app.compute_section();
                     self.app.section_dirty = false;
+                }
+				if self.app.slice_preview_dirty {
+                    if let Some(rs) = &mut self.render_state {
+                        rs.update_section_preview(self.app.section_line_preview);
+                    }
+                    self.app.slice_preview_dirty = false;
                 }
                 if self.app.section_line_dirty {
                     if let Some(rs) = &mut self.render_state { rs.update_section(&self.app.section_state); }
