@@ -287,7 +287,7 @@ impl App {
                 x: p.position[0] as f64 + cloud.origin[0],
                 y: p.position[1] as f64 + cloud.origin[1],
                 z: p.position[2] as f64 + cloud.origin[2],
-                color: Some(las::Color {
+                color: Some(las::color {
                     red: (p.color[0] * 65535.0).clamp(0.0, 65535.0) as u16,
                     green: (p.color[1] * 65535.0).clamp(0.0, 65535.0) as u16,
                     blue: (p.color[2] * 65535.0).clamp(0.0, 65535.0) as u16,
@@ -308,7 +308,7 @@ impl App {
         let mut w = BufWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
         for p in &self.slice_points {
             writeln!(w, "{:.3} {:.3} {:.3} {} {} {}",
-                p.t + origin[0], origin[1], p.z + origin[2],
+                p.t + origin[0] as f32, origin[1] as f32, p.z + origin[2] as f32,
                 (p.color[0] * 255.0).clamp(0.0, 255.0) as u8,
                 (p.color[1] * 255.0).clamp(0.0, 255.0) as u8,
                 (p.color[2] * 255.0).clamp(0.0, 255.0) as u8
@@ -575,7 +575,7 @@ impl App {
                         x: p.position[0] as f64 + c.origin[0],
                         y: p.position[1] as f64 + c.origin[1],
                         z: p.position[2] as f64 + c.origin[2],
-                        color: Some(las::Color {
+                        color: Some(las::color {
                             red: (p.color[0] * 65535.0).clamp(0.0, 65535.0) as u16,
                             green: (p.color[1] * 65535.0).clamp(0.0, 65535.0) as u16,
                             blue: (p.color[2] * 65535.0).clamp(0.0, 65535.0) as u16,
