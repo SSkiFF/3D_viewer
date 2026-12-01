@@ -5,12 +5,31 @@ pub const MONO_PALETTE: [[f32; 3]; 6] = [
     [0.55, 0.95, 0.45], [0.95, 0.45, 0.75], [1.00, 0.90, 0.30],
 ];
 
-pub fn ramp(t: f32) -> [f32; 3] {
+pub fn ramp_bgyr(t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
     if t < 0.25 { let k = t / 0.25; [0.0, k, 1.0] }
     else if t < 0.5 { let k = (t - 0.25) / 0.25; [0.0, 1.0, 1.0 - k] }
     else if t < 0.75 { let k = (t - 0.5) / 0.25; [k, 1.0, 0.0] }
     else { let k = (t - 0.75) / 0.25; [1.0, 1.0 - k, 0.0] }
+}
+
+pub fn ramp_for(kind: Ramp, t: f32) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0);
+    match kind {
+        Ramp::Bgyr => ramp_bgyr(t),
+        Ramp::Gray => [t, t, t],
+        Ramp::Thermal => {
+            if t < 0.5 { let k = t / 0.5; [k, 0.0, 0.0] }
+            else if t < 0.8 { let k = (t - 0.5) / 0.3; [1.0, k, 0.0] }
+            else { let k = (t - 0.8) / 0.2; [1.0, 1.0, k] }
+        }
+        Ramp::Viridis => {
+            if t < 0.25 { let k = t / 0.25; [0.267 + k * 0.05, 0.005 + k * 0.32, 0.329 + k * 0.23] }
+            else if t < 0.5 { let k = (t - 0.25) / 0.25; [0.283 - k * 0.10, 0.325 + k * 0.20, 0.559 - k * 0.10] }
+            else if t < 0.75 { let k = (t - 0.5) / 0.25; [0.183 + k * 0.30, 0.525 + k * 0.20, 0.459 - k * 0.20] }
+            else { let k = (t - 0.75) / 0.25; [0.483 + k * 0.51, 0.725 + k * 0.19, 0.259 - k * 0.13] }
+        }
+    }
 }
 
 fn brighten(c: [f32; 3]) -> [f32; 3] {
@@ -26,6 +45,7 @@ impl App {
         let classified = self.classified;
         let vis = self.class_visible;
         let mode = self.color_mode;
+        let ramp_kind = self.ramp;
         let mc = self.mono_colors.get(idx).copied().unwrap_or([0.8, 0.8, 0.8]);
         let bright = self.brightness;
         let sat = self.saturation;
@@ -57,8 +77,8 @@ impl App {
                 match mode {
                     ColorMode::Rgb => p.color,
                     ColorMode::Bright => brighten(p.color),
-                    ColorMode::Height => ramp((p.position[2] - zmin) / zspan),
-                    ColorMode::Intensity => ramp((p.intensity / imax).clamp(0.0, 1.0)),
+                    ColorMode::Height => ramp_for(ramp_kind, (p.position[2] - zmin) / zspan),
+                    ColorMode::Intensity => ramp_for(ramp_kind, (p.intensity / imax).clamp(0.0, 1.0)),
                     ColorMode::Mono => mc,
                 }
             };

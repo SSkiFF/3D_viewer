@@ -1,6 +1,10 @@
+#![allow(deprecated)]
+
 pub mod color;
 pub mod tools;
 pub mod ui;
+pub mod viewcube;
+pub mod properties;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc::{self, Receiver}};
@@ -15,13 +19,16 @@ use crate::loaders::{las_laz, txt, e57, dxf, dwg};
 use crate::tools::{wall_finder, exporter, classify};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ViewCmd { Fit, Top, Front, Iso }
+pub enum ViewCmd { Fit, Top, Bottom, Front, Back, Left, Right, Iso }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tool { Navigate, Measure, Select, Section }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode { Rgb, Bright, Height, Intensity, Mono }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Ramp { Bgyr, Viridis, Gray, Thermal }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SelectMode { Frame, Polyline, Dxf, MapPolyline }
@@ -62,6 +69,24 @@ pub struct App {
     pub snap_enabled: bool,
     pub snap_marker: Option<Vec3>,
     pub ground_z: f32,
+
+    pub base_dir: PathBuf,
+    pub cuts_dir: PathBuf,
+    pub autosave: bool,
+    pub tree_remove: Option<usize>,
+
+    pub show_props: bool,
+    pub point_size: f32,
+    pub round_points: bool,
+    pub show_bounds: bool,
+    pub show_octree: bool,
+    pub ramp: Ramp,
+    pub hist: Vec<f32>,
+    pub hist_key: (usize, usize),
+    pub hist_max: f32,
+    pub shift_vals: [f32; 3],
+    pub scale_val: f32,
+    pub show_shift_dialog: bool,
 
     pub section_state: SectionState,
     pub section_thickness: f32,
@@ -156,43 +181,39 @@ impl App {
             walls: Vec::new(), walls_visible: true, walls_dirty: false,
             status_message: "Готов.".to_string(), is_loading: false, is_processing: false,
             view_cmd: None, tool: Tool::Navigate, prev_tool: Tool::Navigate,
-
             snap_enabled: true, snap_marker: None, ground_z: 0.0,
-
+            base_dir: PathBuf::from("."), cuts_dir: PathBuf::from("./viewer_cuts"),
+            autosave: true, tree_remove: None,
+            show_props: true, point_size: 1.0, round_points: false,
+            show_bounds: false, show_octree: false,
+            ramp: Ramp::Bgyr, hist: Vec::new(), hist_key: (usize::MAX, 0), hist_max: 1.0,
+            shift_vals: [0.0; 3], scale_val: 1.0, show_shift_dialog: false,
             section_state: SectionState::None, section_thickness: 1.0,
             section_preview: None, section_preview_dirty: false, section_line_dirty: false,
             section_dirty: false, slice_points: Vec::new(), show_slice_window: false,
             section_counter: 0,
-
             sec_zoom: 1.0, sec_pan: [0.0, 0.0], sec_rot: 0.0,
             sec_tool: SecTool::View, sec_picks: Vec::new(), sec_measures: Vec::new(),
-
             select_mode: SelectMode::Frame, select_state: SelectState::None,
             select_preview: None, select_preview_dirty: false, select_line_dirty: false,
             select_points: Vec::new(), loaded_polys: Vec::new(),
-
             picks: Vec::new(), measurements: Vec::new(),
             selection: Vec::new(), selection_dirty: false, measure_dirty: false,
             cloud_dirty: false, replan_all: false,
-
             show_state: false, show_legend: true, show_color_menu: false,
             color_mode: ColorMode::Rgb,
             brightness: 1.0, saturation: 1.0,
             applied_brightness: 1.0, applied_saturation: 1.0,
             mono_colors: Vec::new(),
-
             log: Vec::new(), show_log: false,
             last_status: String::new(), start: Instant::now(),
-
             shown_points: 0, cpu_usage: 0.0, mem_used: 0, mem_total: 0,
             cursor_world: None, cursor_local: None,
-
             is_classifying: false, classified: false, classes: Vec::new(),
             class_counts: [0; 8], class_visible: [true; 8],
             view_yaw: 0.7, view_pitch: 0.5, pending_removals: Vec::new(),
             show_splash: true, splash_start: Some(Instant::now()),
             show_polyline_menu: false, polyline_menu_pos: None,
-
             classify_rx: None, load_rx: None, temp_walls_ref: None, temp_status_ref: None,
         }
     }
@@ -205,11 +226,11 @@ impl App {
         let t = self.start.elapsed().as_secs();
         let time = format!("{:02}:{:02}", t / 60, t % 60);
         let m = self.status_message.to_lowercase();
-        let level = if m.contains("ошибк") || m.contains("нужно") || m.contains("нет ") {
+        let level = if m.contains("ошибк") || m.contains("нужно") || m.contains("нет ") || m.contains("пуст") {
             LogLevel::Warn
         } else if m.contains("загруж") || m.contains("выделено") || m.contains("создано")
             || m.contains("сохран") || m.contains("построено") || m.contains("замкнут")
-            || m.contains("расстояние") || m.contains("экспорт") {
+            || m.contains("расстояние") || m.contains("экспорт") || m.contains("применен") {
             LogLevel::Ok
         } else { LogLevel::Info };
         self.log.push(LogEntry { time, level, msg: self.status_message.clone() });
@@ -219,6 +240,7 @@ impl App {
     pub fn clear_log(&mut self) { self.log.clear(); self.last_status.clear(); }
 
     pub fn esc_action(&mut self) {
+        if self.show_shift_dialog { self.show_shift_dialog = false; self.say("Окно сдвига закрыто"); return; }
         if self.show_polyline_menu {
             self.show_polyline_menu = false; self.polyline_menu_pos = None;
             self.say("Меню полилинии закрыто"); return;
@@ -226,15 +248,97 @@ impl App {
         if self.show_slice_window { self.show_slice_window = false; self.say("Окно сечения закрыто"); return; }
         if self.tool != Tool::Navigate { self.cancel_tool(); return; }
         if self.show_color_menu { self.show_color_menu = false; self.say("Раскраска закрыта"); return; }
+        if self.show_props { self.show_props = false; self.say("Свойства закрыты (F2 — вернуть)"); return; }
         if self.show_legend { self.show_legend = false; self.say("Легенда закрыта"); return; }
         if self.show_state { self.show_state = false; self.say("Состояние закрыто"); return; }
         if self.show_log { self.show_log = false; return; }
         self.say("Нет открытых окон");
     }
 
+    pub fn set_base_from(&mut self, file: &Path) {
+        if let Some(p) = file.parent() {
+            self.base_dir = p.to_path_buf();
+            self.cuts_dir = p.join("viewer_cuts");
+        }
+    }
+
+    pub fn ensure_cuts_dir(&self) -> Result<PathBuf, String> {
+        std::fs::create_dir_all(&self.cuts_dir).map_err(|e| e.to_string())?;
+        Ok(self.cuts_dir.clone())
+    }
+
+    pub fn write_cloud_file(&self, cloud: &PointCloud, name: &str) -> Result<PathBuf, String> {
+        let dir = self.ensure_cuts_dir()?;
+        let safe: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
+        let path = dir.join(format!("{}.las", safe));
+        let mut builder = las::Builder::from(las::Header::default());
+        builder.version = las::Version::new(1, 2);
+        builder.point_format = las::point::Format::new(3).map_err(|e| e.to_string())?;
+        builder.transforms.x.offset = cloud.origin[0];
+        builder.transforms.y.offset = cloud.origin[1];
+        builder.transforms.z.offset = cloud.origin[2];
+        builder.transforms.x.scale = 0.001;
+        builder.transforms.y.scale = 0.001;
+        builder.transforms.z.scale = 0.001;
+        let header = builder.into_header().map_err(|e| e.to_string())?;
+        let mut w = las::Writer::from_path(&path, header).map_err(|e| e.to_string())?;
+        for p in &cloud.points {
+            let pt = las::Point {
+                x: p.position[0] as f64 + cloud.origin[0],
+                y: p.position[1] as f64 + cloud.origin[1],
+                z: p.position[2] as f64 + cloud.origin[2],
+                color: Some(las::Color {
+                    red: (p.color[0] * 65535.0).clamp(0.0, 65535.0) as u16,
+                    green: (p.color[1] * 65535.0).clamp(0.0, 65535.0) as u16,
+                    blue: (p.color[2] * 65535.0).clamp(0.0, 65535.0) as u16,
+                }),
+                ..Default::default()
+            };
+            w.write(pt).map_err(|e| e.to_string())?;
+        }
+        w.close().map_err(|e| e.to_string())?;
+        Ok(path)
+    }
+
+    pub fn save_profile_file(&self, name: &str) -> Result<PathBuf, String> {
+        let dir = self.ensure_cuts_dir()?;
+        let safe: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
+        let path = dir.join(format!("{}_profile.xyz", safe));
+        let origin = self.clouds.get(self.active).map(|c| c.origin).unwrap_or([0.0; 3]);
+        let mut w = BufWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
+        for p in &self.slice_points {
+            writeln!(w, "{:.3} {:.3} {:.3} {} {} {}",
+                p.t + origin[0], origin[1], p.z + origin[2],
+                (p.color[0] * 255.0).clamp(0.0, 255.0) as u8,
+                (p.color[1] * 255.0).clamp(0.0, 255.0) as u8,
+                (p.color[2] * 255.0).clamp(0.0, 255.0) as u8
+            ).map_err(|e| e.to_string())?;
+        }
+        w.flush().map_err(|e| e.to_string())?;
+        Ok(path)
+    }
+
+    pub fn apply_shift_scale(&mut self) {
+        let idx = self.active;
+        if idx >= self.clouds.len() || idx >= self.full.len() { return; }
+        let s = self.scale_val;
+        if !s.is_finite() || s.abs() < 1e-6 { self.say("Масштаб должен быть > 0"); return; }
+        let d = self.shift_vals;
+        for p in self.full[idx].points.iter_mut() {
+            p.position[0] = p.position[0] * s + d[0];
+            p.position[1] = p.position[1] * s + d[1];
+            p.position[2] = p.position[2] * s + d[2];
+        }
+        self.full[idx].recalc_bounds();
+        self.rebuild_display();
+        self.hist_key = (usize::MAX, 0);
+        self.say(format!("Применено: сдвиг [{:.3} {:.3} {:.3}], масштаб {}", d[0], d[1], d[2], s));
+    }
+
     pub fn request_load(&mut self, path: PathBuf) {
         if self.is_loading { self.say("Дождитесь загрузки..."); return; }
         self.is_loading = true;
+        self.set_base_from(&path);
         self.say(format!("Загрузка: {}...", path.file_name().unwrap_or_default().to_string_lossy()));
         let (tx, rx) = mpsc::channel();
         self.load_rx = Some(rx);
@@ -280,20 +384,33 @@ impl App {
         Some((c.center(), c.size().length().max(1.0)))
     }
 
+    pub fn apply_tree_removal(&mut self) {
+        let Some(i) = self.tree_remove.take() else { return; };
+        self.remove_cloud(i);
+    }
+
     pub fn remove_cloud(&mut self, i: usize) {
         if i >= self.clouds.len() { return; }
         self.pending_removals.push(i);
         self.clouds.remove(i);
         if i < self.full.len() { self.full.remove(i); }
-        self.visible.remove(i);
+        if i < self.visible.len() { self.visible.remove(i); }
         if i < self.mono_colors.len() { self.mono_colors.remove(i); }
         self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
-        if self.clouds.is_empty() { self.active = 0; }
-        else {
+        if self.clouds.is_empty() {
+            self.active = 0;
+            self.selection.clear(); self.select_points.clear(); self.slice_points.clear();
+            self.section_state = SectionState::None;
+            self.select_state = SelectState::None;
+            self.section_line_dirty = true;
+            self.select_line_dirty = true;
+        } else {
             if self.active >= self.clouds.len() { self.active = self.clouds.len() - 1; }
+            self.selection.clear(); self.select_points.clear();
             self.rebuild_display();
         }
-        self.selection.clear(); self.selection_dirty = true;
+        self.selection_dirty = true;
+        self.hist_key = (usize::MAX, 0);
         self.say("Облако удалено из проекта");
     }
 

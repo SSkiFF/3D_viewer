@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+#![allow(deprecated)]
 
 mod app;
 mod data;
@@ -21,7 +22,6 @@ use glam::{Vec3, Vec4};
 use crate::renderer::gpu::{RenderState, plan_tiles};
 use crate::renderer::camera::Camera;
 use crate::app::{ViewCmd, Tool, SelectMode, SelectState, SectionState};
-use crate::tools::interact;
 use winit::platform::windows::WindowAttributesExtWindows;
 
 struct State {
@@ -49,7 +49,39 @@ struct State {
 }
 
 impl State {
-    fn pick_point(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
+    /// Обратная проекция экрана в мир на заданной глубине NDC
+    fn unproject(&self, sx: f64, sy: f64, ww: f32, wh: f32, depth: f32) -> Option<Vec3> {
+        let inv = self.camera.build_view_projection_matrix().inverse();
+        let nx = (sx as f32 / ww.max(1.0)) * 2.0 - 1.0;
+        let ny = 1.0 - (sy as f32 / wh.max(1.0)) * 2.0;
+        let p = inv * Vec4::new(nx, ny, depth, 1.0);
+        if p.w.abs() < 1e-9 { return None; }
+        Some(Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))
+    }
+
+    /// Свободная точка: невидимая плоскость земли, затем плоскость через пивот.
+    /// Работает ВСЕГДА, в любом пустом месте.
+    fn pick_free(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
+        let a = self.unproject(sx, sy, ww, wh, 0.0)?;
+        let b = self.unproject(sx, sy, ww, wh, 1.0)?;
+        let dv = b - a;
+        if dv.length_squared() < 1e-12 { return None; }
+        let d = dv.normalize();
+        if d.z.abs() > 1e-5 {
+            let t = (self.app.ground_z - a.z) / d.z;
+            if t > 0.0 && t < 1.0e7 { return Some(a + d * t); }
+        }
+        let n = (self.camera.target - self.camera.eye).normalize_or_zero();
+        let den = d.dot(n);
+        if den.abs() > 1e-6 {
+            let t = (self.camera.target - a).dot(n) / den;
+            if t > 0.0 { return Some(a + d * t); }
+        }
+        Some(a + d * self.camera.distance.max(1.0))
+    }
+
+    /// Ближайшая точка облака + квадрат расстояния в пикселях
+    fn pick_point_d(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<(Vec3, f32)> {
         let c = self.app.clouds.get(self.app.active)?;
         if c.points.is_empty() { return None; }
         let vp = self.camera.build_view_projection_matrix();
@@ -63,35 +95,21 @@ impl State {
             let dx = px - sx as f32;
             let dy = py - sy as f32;
             let d2 = dx * dx + dy * dy;
-            if d2 < 900.0 && best.map(|(b, _)| d2 < b).unwrap_or(true) {
+            if d2 < 1600.0 && best.map(|(b, _)| d2 < b).unwrap_or(true) {
                 best = Some((d2, p.position));
             }
         }
-        best.map(|(_, p)| Vec3::from(p))
+        best.map(|(d2, p)| (Vec3::from(p), d2))
     }
 
-    fn pick_free(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
-        let (o, d) = interact::screen_to_ray(&self.camera, ww, wh, sx, sy);
-        if d.length_squared() < 1e-12 { return None; }
-        if d.z.abs() > 1e-4 {
-            let t = (self.app.ground_z - o.z) / d.z;
-            if t > 0.0 && t < 1.0e6 { return Some(o + d * t); }
-        }
-        let n = self.camera.forward();
-        let denom = d.dot(n);
-        if denom.abs() > 1e-6 {
-            let t = (self.camera.target - o).dot(n) / denom;
-            if t > 0.0 { return Some(o + d * t); }
-        }
-        Some(o + d * self.camera.distance.max(1.0))
-    }
-
+    /// Привязка только если курсор ближе 12 px к точке; иначе — свободная плоскость
     fn pick_tool(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
         if self.app.snap_enabled {
-            self.pick_point(sx, sy, ww, wh).or_else(|| self.pick_free(sx, sy, ww, wh))
-        } else {
-            self.pick_free(sx, sy, ww, wh)
+            if let Some((p, d2)) = self.pick_point_d(sx, sy, ww, wh) {
+                if d2 < 144.0 { return Some(p); }
+            }
         }
+        self.pick_free(sx, sy, ww, wh)
     }
 
     fn markers_wanted(&self) -> bool {
@@ -142,8 +160,13 @@ impl ApplicationHandler for State {
             WindowEvent::KeyboardInput { event, .. } => {
                 if !event.repeat {
                     if let PhysicalKey::Code(code) = event.physical_key {
-                        if event.state == ElementState::Pressed { self.keys.insert(code); }
-                        else { self.keys.remove(&code); }
+                        if event.state == ElementState::Pressed {
+                            if code == KeyCode::F2 {
+                                self.app.show_props = !self.app.show_props;
+                                self.app.say(if self.app.show_props { "Свойства открыты" } else { "Свойства скрыты" });
+                            }
+                            self.keys.insert(code);
+                        } else { self.keys.remove(&code); }
                     }
                 }
                 self.window.request_redraw();
@@ -159,11 +182,9 @@ impl ApplicationHandler for State {
                 let interval = if preview { 40 } else { 100 };
                 if self.last_cursor_pick.elapsed().as_millis() > interval {
                     self.last_cursor_pick = Instant::now();
-                    let snapped = self.pick_point(position.x, position.y, ww, wh);
                     let tool_pt = self.pick_tool(position.x, position.y, ww, wh);
-                    let shown_pt = tool_pt.or(snapped);
-                    self.app.cursor_local = shown_pt.map(|v| v.to_array());
-                    self.app.cursor_world = match (shown_pt, self.app.clouds.get(self.app.active)) {
+                    self.app.cursor_local = tool_pt.map(|v| v.to_array());
+                    self.app.cursor_world = match (tool_pt, self.app.clouds.get(self.app.active)) {
                         (Some(p), Some(c)) => Some([
                             p.x as f64 + c.origin[0],
                             p.y as f64 + c.origin[1],
@@ -388,7 +409,6 @@ impl ApplicationHandler for State {
                     self.app.select_line_dirty = false;
                 }
 
-                // габариты + сетка
                 let ov = (self.app.active, self.app.show_bounds, self.app.show_octree, self.app.clouds.len());
                 if ov != self.ov_key {
                     let b = if self.app.show_bounds || self.app.show_octree {
