@@ -106,7 +106,7 @@ fn box_verts(mn: Vec3, mx: Vec3, color: [f32; 3]) -> Vec<LineVertex> {
     e.iter().map(|&(a, b)| seg(c[a], c[b], color)).collect()
 }
 
-/// Аккуратный «прицел»: 3 оси RGB + горизонтальное кольцо + вертикальное кольцо + белый центр
+/// Аккуратный прицел: оси RGB + горизонтальное кольцо + вертикальное кольцо + белый центр
 fn marker_verts(p: Vec3, s: f32, base: [f32; 3]) -> Vec<LineVertex> {
     let mut v = Vec::with_capacity(64);
     v.push(seg(p - Vec3::X * s * 0.5, p + Vec3::X * s * 0.5, [1.0, 0.4, 0.4]));
@@ -118,26 +118,6 @@ fn marker_verts(p: Vec3, s: f32, base: [f32; 3]) -> Vec<LineVertex> {
     let d = s * 0.14;
     v.push(seg(p - Vec3::new(d, d, 0.0), p + Vec3::new(d, d, 0.0), [1.0, 1.0, 1.0]));
     v.push(seg(p - Vec3::new(-d, d, 0.0), p + Vec3::new(-d, d, 0.0), [1.0, 1.0, 1.0]));
-    v
-}
-
-/// Гизмо оси вращения: 3 оси + 3 кольца-«сфера» + ядро; масштабируется с дистанцией
-fn pivot_gizmo_verts(p: Vec3, s: f32) -> Vec<LineVertex> {
-    let mut v = Vec::with_capacity(128);
-    let al = s * 1.25;
-    v.push(seg(p - Vec3::X * al, p + Vec3::X * al, [1.0, 0.4, 0.4]));
-    v.push(seg(p - Vec3::Y * al, p + Vec3::Y * al, [0.4, 1.0, 0.5]));
-    v.push(seg(p - Vec3::Z * al, p + Vec3::Z * al, [0.5, 0.75, 1.0]));
-    let r = s * 0.75;
-    v.extend(ring(p, Vec3::X, Vec3::Y, r, [1.0, 0.92, 0.35], 40));
-    v.extend(ring(p, Vec3::X, Vec3::Z, r, [1.0, 0.65, 0.85], 40));
-    v.extend(ring(p, Vec3::Y, Vec3::Z, r, [0.55, 0.95, 1.0], 40));
-    let d = s * 0.16;
-    for sx in [-1.0f32, 1.0] {
-        for sy in [-1.0f32, 1.0] {
-            v.push(seg(p + Vec3::new(sx * d, sy * d, d), p + Vec3::new(sx * d, sy * d, -d), [1.0, 1.0, 1.0]));
-        }
-    }
     v
 }
 
@@ -165,8 +145,6 @@ pub struct RenderState {
     marker_line: Option<(Buffer, u32)>,
     snap_line: Option<(Buffer, u32)>,
     overlay_line: Option<(Buffer, u32)>,
-    pivot_line: Option<(Buffer, u32)>,
-    pivot_key: (u64, u32),
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
 }
@@ -278,7 +256,6 @@ impl RenderState {
             section_line: None, section_preview_line: None,
             select_line: None, select_preview_line: None,
             marker_line: None, snap_line: None, overlay_line: None,
-            pivot_line: None, pivot_key: (u64::MAX, 0),
             last_shown: 0, egui_renderer,
         }
     }
@@ -379,7 +356,6 @@ impl RenderState {
         self.measure_line = self.lines_buf(&v);
     }
 
-    /// Коридор сечения (4 угла вокруг линии)
     pub fn update_section(&mut self, corners: Option<[Vec3; 4]>) {
         let v = match corners {
             Some(c) => {
@@ -393,7 +369,6 @@ impl RenderState {
         self.section_line = self.lines_buf(&v);
     }
 
-    /// Превью сечения — ЛИНИЯ
     pub fn update_section_preview(&mut self, line: Option<(Vec3, Vec3)>) {
         match line {
             Some((a, b)) => { self.section_preview_line = self.lines_buf(&[seg(a, b, [1.0, 0.55, 0.0])]); }
@@ -475,19 +450,6 @@ impl RenderState {
             size_in_pixels: [self.config.width, self.config.height], pixels_per_point: eff_ppp,
         };
 
-        // Гизмо оси вращения (пивот) — масштабируемая «сфера»
-        let gs = (camera.distance * 0.03).clamp(0.05, 6.0);
-        let key = (
-            (camera.target.x.to_bits() as u64)
-                ^ (camera.target.y.to_bits() as u64).rotate_left(21)
-                ^ (camera.target.z.to_bits() as u64).rotate_left(42),
-            (gs * 50.0) as u32,
-        );
-        if key != self.pivot_key {
-            self.pivot_line = self.lines_buf(&pivot_gizmo_verts(camera.target, gs));
-            self.pivot_key = key;
-        }
-
         let planes = frustum(&vp);
         let sh = self.config.height as f32;
         let tan_half = (camera.fovy * 0.5).tan().max(0.01);
@@ -549,7 +511,6 @@ impl RenderState {
             if let Some((b, c)) = &self.select_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.marker_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.snap_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
-            if let Some((b, c)) = &self.pivot_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
         }
         self.last_shown = shown;
 

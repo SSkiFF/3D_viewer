@@ -60,7 +60,6 @@ impl State {
         Some(Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))
     }
 
-    /// Свободная точка: плоскость земли; вне габаритов — центр ячейки сетки. Работает ВСЕГДА.
     fn pick_free(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
         let a = self.unproject(sx, sy, ww, wh, 0.0)?;
         let b = self.unproject(sx, sy, ww, wh, 1.0)?;
@@ -116,7 +115,6 @@ impl State {
         best.map(|(d2, p)| (Vec3::from(p), d2))
     }
 
-    /// Привязка к точке только ближе 12 px; иначе свободная плоскость/ячейка.
     fn pick_tool(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
         if self.app.snap_enabled {
             if let Some((p, d2)) = self.pick_point_d(sx, sy, ww, wh) {
@@ -226,7 +224,6 @@ impl ApplicationHandler for State {
                                         .map(|p| now.duration_since(p).as_millis() < 400)
                                         .unwrap_or(false);
                                     if dbl {
-                                        // ДВОЙНОЙ КЛИК = ось вращения (пивот)
                                         if let Some(p) = self.pick_tool(pos.0, pos.1, ww, wh) {
                                             self.camera.handle_button(button, ElementState::Released, pos);
                                             self.camera.set_pivot(p);
@@ -433,7 +430,6 @@ impl ApplicationHandler for State {
                     self.ov_key = ov;
                 }
 
-                // Цели и привязка: размер = distance * 0.018 * point_size
                 let msize = (self.camera.distance * 0.018 * self.app.point_size).clamp(0.02, 12.0);
                 let marks = self.collect_markers();
                 let tail = marks.last().copied();
