@@ -3,6 +3,8 @@ use wgpu::util::DeviceExt;
 use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::renderer::camera::Camera;
+use crate::renderer::lines::{self, LineSet, LineVertex};
+use crate::app::{SectionState, SelectState};
 use glam::{Mat4, Vec3, Vec4};
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -19,7 +21,7 @@ pub fn plan_tiles(points: &[Point], min: Vec3, max: Vec3) -> TilePlan {
     let cell = extent / nx as f32;
     let idx = |p: &Point| -> usize {
         let ix = (((p.position[0] - min.x) / cell).floor() as usize).min(nx - 1);
-        let iy = (((p.position[1] - min.y) / cell).floor() as usize).min(nx - 1);
+        let iy = (((p.position[1] - min.y) / cell).floor() as usize).min(ny_max(nx) - 1);
         iy * nx + ix
     };
     let chunk = (points.len() / 16).max(1);
@@ -37,6 +39,8 @@ pub fn plan_tiles(points: &[Point], min: Vec3, max: Vec3) -> TilePlan {
     for c in cells.iter_mut() { rng.shuffle(c); }
     TilePlan { cells }
 }
+
+#[inline] fn ny_max(nx: usize) -> usize { nx }
 
 struct Tile { min: Vec3, max: Vec3, buffer: Buffer, count: u32 }
 
@@ -76,11 +80,12 @@ pub struct RenderState {
     cursors: Vec<usize>,
     budget: f32,
     selection_chunks: Vec<(Buffer, u32)>,
-    wall_line: Option<(Buffer, u32)>,
-    measure_line: Option<(Buffer, u32)>,
-    section_line: Option<(Buffer, u32)>,
-    section_preview_line: Option<(Buffer, u32)>,
-    select_preview_line: Option<(Buffer, u32)>,
+    wall_lines: LineSet,
+    measure_lines: LineSet,
+    section_lines: LineSet,
+    section_preview: LineSet,
+    select_lines: LineSet,
+    select_preview: LineSet,
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
 }
@@ -187,8 +192,10 @@ impl RenderState {
             uniform_buffer, uniform_bind_group,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
             budget: 6_000_000.0,
-            selection_chunks: Vec::new(), wall_line: None, measure_line: None,
-            section_line: None, section_preview_line: None, select_preview_line: None,
+            selection_chunks: Vec::new(),
+            wall_lines: LineSet::new(), measure_lines: LineSet::new(),
+            section_lines: LineSet::new(), section_preview: LineSet::new(),
+            select_lines: LineSet::new(), select_preview: LineSet::new(),
             last_shown: 0, egui_renderer,
         }
     }
@@ -219,7 +226,9 @@ impl RenderState {
     }
 
     pub fn pending(&self) -> usize {
-        self.plans.iter().enumerate().map(|(i, p)| p.as_ref().map(|pl| pl.cells.len().saturating_sub(self.cursors[i])).unwrap_or(0)).sum()
+        self.plans.iter().enumerate()
+            .map(|(i, p)| p.as_ref().map(|pl| pl.cells.len().saturating_sub(self.cursors[i])).unwrap_or(0))
+            .sum()
     }
 
     pub fn tick_uploads(&mut self, clouds: &[PointCloud]) {
@@ -254,74 +263,81 @@ impl RenderState {
         }
     }
 
-    fn make_buf(&self, pts: &[Point]) -> (Buffer, u32) {
-        let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("sel"), contents: bytemuck::cast_slice(pts), usage: wgpu::BufferUsages::VERTEX,
-        });
-        (b, pts.len() as u32)
-    }
-
     pub fn update_selection(&mut self, pts: &[Point]) {
         const CH: usize = 4_000_000;
         let mut v = Vec::new();
         let mut s = 0;
-        while s < pts.len() { let e = (s + CH).min(pts.len()); v.push(self.make_buf(&pts[s..e])); s = e; }
+        while s < pts.len() {
+            let e = (s + CH).min(pts.len());
+            let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("sel"), contents: bytemuck::cast_slice(&pts[s..e]), usage: wgpu::BufferUsages::VERTEX,
+            });
+            v.push((b, (e - s) as u32));
+            s = e;
+        }
         self.selection_chunks = v;
     }
 
-    fn lines_buf(&self, v: &[LineVertex]) -> Option<(Buffer, u32)> {
-        if v.is_empty() { return None; }
-        let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("lines"), contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::VERTEX });
-        Some((b, v.len() as u32))
-    }
-
     pub fn update_walls(&mut self, walls: &[WallPolyline]) {
-        let v: Vec<LineVertex> = walls.iter().map(|w| LineVertex { start: w.start.to_array(), end: w.end.to_array(), color: [1.0, 0.8, 0.0] }).collect();
-        self.wall_line = self.lines_buf(&v);
+        let v: Vec<LineVertex> = walls.iter()
+            .map(|w| lines::seg(w.start, w.end, [1.0, 0.8, 0.0])).collect();
+        self.wall_lines.set(&self.device, &v);
     }
 
     pub fn update_measures(&mut self, segs: &[(Vec3, Vec3)]) {
-        let v: Vec<LineVertex> = segs.iter().map(|(a, b)| LineVertex { start: a.to_array(), end: b.to_array(), color: [1.0, 0.0, 1.0] }).collect();
-        self.measure_line = self.lines_buf(&v);
+        let v: Vec<LineVertex> = segs.iter()
+            .map(|(a, b)| lines::seg(*a, *b, [1.0, 0.0, 1.0])).collect();
+        self.measure_lines.set(&self.device, &v);
     }
 
-    pub fn update_section(&mut self, state: &crate::app::SectionState) {
-        let mut v: Vec<LineVertex> = Vec::new();
-        match state {
-            crate::app::SectionState::Frame { a, b } => {
-                v.push(LineVertex { start: a.to_array(), end: b.to_array(), color: [0.2, 1.0, 0.4] });
-            }
-            crate::app::SectionState::Drawing(pts) | crate::app::SectionState::Closed(pts) => {
-                for i in 0..pts.len().saturating_sub(1) {
-                    v.push(LineVertex { start: pts[i].to_array(), end: pts[i+1].to_array(), color: [0.2, 1.0, 0.4] });
-                }
-            }
-            crate::app::SectionState::None => {}
-        }
-        self.section_line = self.lines_buf(&v);
+    pub fn update_section(&mut self, state: &SectionState) {
+        let col = [0.2, 1.0, 0.4];
+        let v = match state {
+            SectionState::Frame { a, b } => lines::rect(*a, *b, col),
+            SectionState::Drawing(pts) => lines::polyline(pts, col, false),
+            SectionState::Closed(pts) => lines::polyline(pts, col, false),
+            SectionState::None => Vec::new(),
+        };
+        self.section_lines.set(&self.device, &v);
     }
 
     pub fn update_section_preview(&mut self, line: Option<(Vec3, Vec3)>) {
         match line {
             Some((a, b)) => {
-                let v = vec![LineVertex { start: a.to_array(), end: b.to_array(), color: [1.0, 0.5, 0.0] }];
-                self.section_preview_line = self.lines_buf(&v);
+                let v = lines::rect(a, b, [1.0, 0.55, 0.0]);
+                self.section_preview.set(&self.device, &v);
             }
-            None => { self.section_preview_line = None; }
+            None => self.section_preview.clear(),
         }
     }
 
-    pub fn update_select_preview(&mut self, line: Option<(Vec3, Vec3)>) {
+    pub fn update_select_line(&mut self, state: &SelectState) {
+        let col = [0.0, 1.0, 1.0];
+        let v = match state {
+            SelectState::Frame { a, b } => lines::rect(*a, *b, col),
+            SelectState::Drawing(pts) => lines::polyline(pts, col, false),
+            SelectState::Closed(pts) => lines::polyline(pts, col, false),
+            SelectState::None => Vec::new(),
+        };
+        self.select_lines.set(&self.device, &v);
+    }
+
+    pub fn update_select_preview(&mut self, line: Option<(Vec3, Vec3)>, rect_mode: bool) {
         match line {
             Some((a, b)) => {
-                let v = vec![LineVertex { start: a.to_array(), end: b.to_array(), color: [0.0, 1.0, 1.0] }];
-                self.select_preview_line = self.lines_buf(&v);
+                let col = [0.4, 1.0, 1.0];
+                let v = if rect_mode { lines::rect(a, b, col) } else { vec![lines::seg(a, b, col)] };
+                self.select_preview.set(&self.device, &v);
             }
-            None => { self.select_preview_line = None; }
+            None => self.select_preview.clear(),
         }
     }
 
-    pub fn render(&mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32, paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool, win_w: u32, _win_h: u32) -> Result<(), wgpu::SurfaceError> {
+    pub fn render(
+        &mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32,
+        paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool,
+        win_w: u32, _win_h: u32,
+    ) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
         let vp = camera.build_view_projection_matrix();
@@ -334,7 +350,9 @@ impl RenderState {
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }
         let eff_ppp = ppp * (self.config.width as f32 / win_w.max(1) as f32);
-        let sd = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point: eff_ppp };
+        let sd = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [self.config.width, self.config.height], pixels_per_point: eff_ppp,
+        };
 
         let planes = frustum(&vp);
         let sh = self.config.height as f32;
@@ -368,7 +386,10 @@ impl RenderState {
         {
             let mut rp = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("3d"),
-                color_attachments: &[Some(RenderPassColorAttachment { view: &view, resolve_target: None, ops: Operations { load: LoadOp::Clear(wgpu::Color { r: 0.10, g: 0.10, b: 0.12, a: 1.0 }), store: StoreOp::Store } })],
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &view, resolve_target: None,
+                    ops: Operations { load: LoadOp::Clear(wgpu::Color { r: 0.10, g: 0.10, b: 0.12, a: 1.0 }), store: StoreOp::Store },
+                })],
                 depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None,
             });
             rp.set_pipeline(&self.point_pipeline);
@@ -380,20 +401,28 @@ impl RenderState {
                 rp.draw(0..n, 0..1);
                 shown += n as u64;
             }
-            for (b, c) in &self.selection_chunks { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..*c, 0..1); }
+            for (b, c) in &self.selection_chunks {
+                rp.set_vertex_buffer(0, b.slice(..));
+                rp.draw(0..*c, 0..1);
+            }
             rp.set_pipeline(&self.line_pipeline);
-            if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
-            if let Some((b, c)) = &self.measure_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
-            if let Some((b, c)) = &self.section_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
-            if let Some((b, c)) = &self.section_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
-            if let Some((b, c)) = &self.select_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+            if show_walls { self.wall_lines.draw(&mut rp); }
+            self.measure_lines.draw(&mut rp);
+            self.section_lines.draw(&mut rp);
+            self.section_preview.draw(&mut rp);
+            self.select_lines.draw(&mut rp);
+            self.select_preview.draw(&mut rp);
         }
         self.last_shown = shown;
+
         if !paint_jobs.is_empty() {
             let _ = self.egui_renderer.update_buffers(&self.device, &self.queue, &mut encoder, paint_jobs, &sd);
             let mut ep = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("egui"),
-                color_attachments: &[Some(RenderPassColorAttachment { view: &view, resolve_target: None, ops: Operations { load: LoadOp::Load, store: StoreOp::Store } })],
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &view, resolve_target: None,
+                    ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
+                })],
                 depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None,
             }).forget_lifetime();
             self.egui_renderer.render(&mut ep, paint_jobs, &sd);
@@ -408,7 +437,3 @@ impl RenderState {
 #[repr(C)]
 #[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniforms { view_proj: [[f32; 4]; 4], model: [[f32; 4]; 4], screen_size: [f32; 2], _pad: [f32; 2] }
-
-#[repr(C)]
-#[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct LineVertex { start: [f32; 3], end: [f32; 3], color: [f32; 3] }
