@@ -287,7 +287,7 @@ impl App {
                 x: p.position[0] as f64 + cloud.origin[0],
                 y: p.position[1] as f64 + cloud.origin[1],
                 z: p.position[2] as f64 + cloud.origin[2],
-                color: Some(las::color {
+                color: Some(las::Color {
                     red: (p.color[0] * 65535.0).clamp(0.0, 65535.0) as u16,
                     green: (p.color[1] * 65535.0).clamp(0.0, 65535.0) as u16,
                     blue: (p.color[2] * 65535.0).clamp(0.0, 65535.0) as u16,
@@ -575,7 +575,7 @@ impl App {
                         x: p.position[0] as f64 + c.origin[0],
                         y: p.position[1] as f64 + c.origin[1],
                         z: p.position[2] as f64 + c.origin[2],
-                        color: Some(las::color {
+                        color: Some(las::Color {
                             red: (p.color[0] * 65535.0).clamp(0.0, 65535.0) as u16,
                             green: (p.color[1] * 65535.0).clamp(0.0, 65535.0) as u16,
                             blue: (p.color[2] * 65535.0).clamp(0.0, 65535.0) as u16,
