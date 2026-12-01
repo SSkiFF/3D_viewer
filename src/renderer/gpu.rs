@@ -39,7 +39,7 @@ pub fn plan_tiles(points: &[Point], min: Vec3, max: Vec3) -> TilePlan {
     TilePlan { cells }
 }
 
-struct Tile { min: Vec3, max: Vec3, buffer: Buffer, count: u32 }
+struct Tile { min: Vec3, max: Vec3, buffer: Buffer, count: u32, bg: BindGroup }
 
 fn frustum(m: &Mat4) -> [Vec4; 6] {
     let row = |i: usize| Vec4::new(m.col(0)[i], m.col(1)[i], m.col(2)[i], m.col(3)[i]);
@@ -83,6 +83,17 @@ fn poly_verts(pts: &[Vec3], color: [f32; 3]) -> Vec<LineVertex> {
     v
 }
 
+fn box_verts(mn: Vec3, mx: Vec3, color: [f32; 3]) -> Vec<LineVertex> {
+    let c = [
+        Vec3::new(mn.x, mn.y, mn.z), Vec3::new(mx.x, mn.y, mn.z),
+        Vec3::new(mx.x, mx.y, mn.z), Vec3::new(mn.x, mx.y, mn.z),
+        Vec3::new(mn.x, mn.y, mx.z), Vec3::new(mx.x, mn.y, mx.z),
+        Vec3::new(mx.x, mx.y, mx.z), Vec3::new(mn.x, mx.y, mx.z),
+    ];
+    let e = [(0,1),(1,2),(2,3),(3,0),(4,5),(5,6),(6,7),(7,4),(0,4),(1,5),(2,6),(3,7)];
+    e.iter().map(|&(a, b)| seg(c[a], c[b], color)).collect()
+}
+
 fn target_verts(p: Vec3, s: f32, color: [f32; 3]) -> Vec<LineVertex> {
     let mut v = Vec::with_capacity(27);
     v.push(seg(p - Vec3::X * s, p + Vec3::X * s, color));
@@ -92,9 +103,9 @@ fn target_verts(p: Vec3, s: f32, color: [f32; 3]) -> Vec<LineVertex> {
     for k in 0..n {
         let a0 = (k as f32 / n as f32) * std::f32::consts::TAU;
         let a1 = ((k + 1) as f32 / n as f32) * std::f32::consts::TAU;
-        let q0 = p + Vec3::new(a0.cos() * s * 0.6, a0.sin() * s * 0.6, 0.0);
-        let q1 = p + Vec3::new(a1.cos() * s * 0.6, a1.sin() * s * 0.6, 0.0);
-        v.push(seg(q0, q1, color));
+        v.push(seg(
+            p + Vec3::new(a0.cos() * s * 0.6, a0.sin() * s * 0.6, 0.0),
+            p + Vec3::new(a1.cos() * s * 0.6, a1.sin() * s * 0.6, 0.0), color));
     }
     v
 }
@@ -109,11 +120,14 @@ pub struct RenderState {
     line_pipeline: RenderPipeline,
     uniform_buffer: Buffer,
     uniform_bind_group: BindGroup,
+    storage_bgl: BindGroupLayout,
     tiles: Vec<Vec<Tile>>,
     plans: Vec<Option<TilePlan>>,
     cursors: Vec<usize>,
     budget: f32,
-    selection_chunks: Vec<(Buffer, u32)>,
+    point_size: f32,
+    round_points: bool,
+    selection_chunks: Vec<(Buffer, u32, BindGroup)>,
     wall_line: Option<(Buffer, u32)>,
     measure_line: Option<(Buffer, u32)>,
     section_line: Option<(Buffer, u32)>,
@@ -122,6 +136,9 @@ pub struct RenderState {
     select_preview_line: Option<(Buffer, u32)>,
     marker_line: Option<(Buffer, u32)>,
     snap_line: Option<(Buffer, u32)>,
+    overlay_line: Option<(Buffer, u32)>,
+    pivot_line: Option<(Buffer, u32)>,
+    pivot_key: (u64, u32),
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
 }
@@ -171,8 +188,15 @@ impl RenderState {
         });
         let bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl"), entries: &[BindGroupLayoutEntry {
-                binding: 0, visibility: ShaderStages::VERTEX,
+                binding: 0, visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
                 ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            }],
+        });
+        let storage_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("storage_bgl"), entries: &[BindGroupLayoutEntry {
+                binding: 0, visibility: ShaderStages::VERTEX,
+                ty: BindingType::Buffer { ty: BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
                 count: None,
             }],
         });
@@ -180,32 +204,32 @@ impl RenderState {
             label: Some("bg"), layout: &bgl,
             entries: &[BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() }],
         });
-        let pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("pl"), bind_group_layouts: &[&bgl], push_constant_ranges: &[],
+        let pl_points = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("pl_points"), bind_group_layouts: &[&bgl, &storage_bgl], push_constant_ranges: &[],
+        });
+        let pl_lines = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("pl_lines"), bind_group_layouts: &[&bgl], push_constant_ranges: &[],
         });
         let point_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("points"), layout: Some(&pl),
+            label: Some("points"), layout: Some(&pl_points),
             vertex: VertexState {
-                module: &shader, entry_point: "vs_points", compilation_options: PipelineCompilationOptions::default(),
-                buffers: &[VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Point>() as u64, step_mode: VertexStepMode::Vertex,
-                    attributes: &[
-                        VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 },
-                        VertexAttribute { offset: 12, shader_location: 1, format: VertexFormat::Float32x3 },
-                    ],
-                }],
+                module: &shader, entry_point: "vs_points",
+                compilation_options: PipelineCompilationOptions::default(),
+                buffers: &[],
             },
             fragment: Some(FragmentState {
-                module: &shader, entry_point: "fs_points", compilation_options: PipelineCompilationOptions::default(),
+                module: &shader, entry_point: "fs_points",
+                compilation_options: PipelineCompilationOptions::default(),
                 targets: &[Some(ColorTargetState { format: config.format, blend: Some(BlendState::REPLACE), write_mask: ColorWrites::ALL })],
             }),
-            primitive: PrimitiveState { topology: PrimitiveTopology::PointList, ..Default::default() },
+            primitive: PrimitiveState { topology: PrimitiveTopology::TriangleList, ..Default::default() },
             depth_stencil: None, multisample: MultisampleState::default(), multiview: None, cache: None,
         });
         let line_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("lines"), layout: Some(&pl),
+            label: Some("lines"), layout: Some(&pl_lines),
             vertex: VertexState {
-                module: &shader, entry_point: "vs_lines", compilation_options: PipelineCompilationOptions::default(),
+                module: &shader, entry_point: "vs_lines",
+                compilation_options: PipelineCompilationOptions::default(),
                 buffers: &[VertexBufferLayout {
                     array_stride: std::mem::size_of::<LineVertex>() as u64, step_mode: VertexStepMode::Instance,
                     attributes: &[
@@ -216,7 +240,8 @@ impl RenderState {
                 }],
             },
             fragment: Some(FragmentState {
-                module: &shader, entry_point: "fs_lines", compilation_options: PipelineCompilationOptions::default(),
+                module: &shader, entry_point: "fs_lines",
+                compilation_options: PipelineCompilationOptions::default(),
                 targets: &[Some(ColorTargetState { format: config.format, blend: Some(BlendState::REPLACE), write_mask: ColorWrites::ALL })],
             }),
             primitive: PrimitiveState { topology: PrimitiveTopology::LineList, ..Default::default() },
@@ -225,19 +250,25 @@ impl RenderState {
         Self {
             surface, device, queue, config, hardware,
             point_pipeline, line_pipeline,
-            uniform_buffer, uniform_bind_group,
+            uniform_buffer, uniform_bind_group, storage_bgl,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
-            budget: 6_000_000.0,
+            budget: 6_000_000.0, point_size: 1.0, round_points: false,
             selection_chunks: Vec::new(),
             wall_line: None, measure_line: None,
             section_line: None, section_preview_line: None,
             select_line: None, select_preview_line: None,
             marker_line: None, snap_line: None,
+            overlay_line: None, pivot_line: None, pivot_key: (u64::MAX, 0),
             last_shown: 0, egui_renderer,
         }
     }
 
     pub fn set_budget(&mut self, b: f32) { self.budget = b.clamp(4_000_000.0, 500_000_000.0); }
+
+    pub fn set_point_style(&mut self, size: f32, round: bool) {
+        self.point_size = size.clamp(1.0, 12.0);
+        self.round_points = round;
+    }
 
     pub fn resize(&mut self, s: winit::dpi::PhysicalSize<u32>) {
         if s.width > 0 && s.height > 0 {
@@ -246,6 +277,13 @@ impl RenderState {
             self.config.height = s.height.max(1).min(max_dim);
             self.surface.configure(&self.device, &self.config);
         }
+    }
+
+    fn point_bg(&self, buf: &Buffer) -> BindGroup {
+        self.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("pt_bg"), layout: &self.storage_bgl,
+            entries: &[BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
+        })
     }
 
     pub fn add_cloud(&mut self, plan: TilePlan) {
@@ -291,10 +329,12 @@ impl RenderState {
                 }
                 if buf.is_empty() { continue; }
                 let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("tile"), contents: bytemuck::cast_slice(&buf), usage: wgpu::BufferUsages::VERTEX,
+                    label: Some("tile"), contents: bytemuck::cast_slice(&buf),
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
                 });
+                let bg = self.point_bg(&b);
                 let count = buf.len() as u32;
-                self.tiles[ci].push(Tile { min: mn, max: mx, buffer: b, count });
+                self.tiles[ci].push(Tile { min: mn, max: mx, buffer: b, count, bg });
             }
             self.plans[ci] = Some(plan);
         }
@@ -307,9 +347,11 @@ impl RenderState {
         while s < pts.len() {
             let e = (s + CH).min(pts.len());
             let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("sel"), contents: bytemuck::cast_slice(&pts[s..e]), usage: wgpu::BufferUsages::VERTEX,
+                label: Some("sel"), contents: bytemuck::cast_slice(&pts[s..e]),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
             });
-            v.push((b, (e - s) as u32));
+            let bg = self.point_bg(&b);
+            v.push((b, (e - s) as u32, bg));
             s = e;
         }
         self.selection_chunks = v;
@@ -333,7 +375,6 @@ impl RenderState {
         self.measure_line = self.lines_buf(&v);
     }
 
-    /// Коридор сечения (4 угла вокруг линии)
     pub fn update_section(&mut self, corners: Option<[Vec3; 4]>) {
         let v = match corners {
             Some(c) => {
@@ -347,13 +388,9 @@ impl RenderState {
         self.section_line = self.lines_buf(&v);
     }
 
-    /// Превью сечения — ЛИНИЯ
     pub fn update_section_preview(&mut self, line: Option<(Vec3, Vec3)>) {
         match line {
-            Some((a, b)) => {
-                let v = vec![seg(a, b, [1.0, 0.55, 0.0])];
-                self.section_preview_line = self.lines_buf(&v);
-            }
+            Some((a, b)) => { self.section_preview_line = self.lines_buf(&[seg(a, b, [1.0, 0.55, 0.0])]); }
             None => self.section_preview_line = None,
         }
     }
@@ -387,12 +424,29 @@ impl RenderState {
 
     pub fn update_snap(&mut self, p: Option<Vec3>, size: f32) {
         match p {
-            Some(p) => {
-                let v = target_verts(p, size * 1.25, [1.0, 1.0, 1.0]);
-                self.snap_line = self.lines_buf(&v);
-            }
+            Some(p) => { self.snap_line = self.lines_buf(&target_verts(p, size * 1.25, [1.0, 1.0, 1.0])); }
             None => self.snap_line = None,
         }
+    }
+
+    /// Габариты активного облака + сетка тайлов
+    pub fn update_overlay(&mut self, bounds: Option<(Vec3, Vec3)>, grid: bool) {
+        let mut v = Vec::new();
+        if let Some((mn, mx)) = bounds {
+            v.extend(box_verts(mn, mx, [0.2, 0.8, 1.0]));
+            if grid {
+                let col = [0.32, 0.34, 0.40];
+                let n = GRID as f32;
+                for i in 0..=GRID {
+                    let t = i as f32 / n;
+                    let x = mn.x + (mx.x - mn.x) * t;
+                    let y = mn.y + (mx.y - mn.y) * t;
+                    v.push(seg(Vec3::new(x, mn.y, mn.z), Vec3::new(x, mx.y, mn.z), col));
+                    v.push(seg(Vec3::new(mn.x, y, mn.z), Vec3::new(mx.x, y, mn.z), col));
+                }
+            }
+        }
+        self.overlay_line = self.lines_buf(&v);
     }
 
     pub fn render(
@@ -406,8 +460,9 @@ impl RenderState {
         let uniforms = Uniforms {
             view_proj: vp.to_cols_array_2d(),
             model: Mat4::IDENTITY.to_cols_array_2d(),
-            screen_size: [self.config.width as f32, self.config.height as f32],
-            _pad: [0.0, 0.0],
+            screen: [self.config.width as f32, self.config.height as f32],
+            point_size: self.point_size * ppp.max(0.5),
+            round_pts: if self.round_points { 1.0 } else { 0.0 },
         };
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }
@@ -415,6 +470,29 @@ impl RenderState {
         let sd = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [self.config.width, self.config.height], pixels_per_point: eff_ppp,
         };
+
+        // гизмо оси вращения
+        let gs = (camera.distance * 0.03).clamp(0.05, 6.0);
+        let key = ((camera.target.x.to_bits() as u64) ^ (camera.target.y.to_bits() as u64).rotate_left(21)
+            ^ (camera.target.z.to_bits() as u64).rotate_left(42), (gs * 50.0) as u32);
+        if key != self.pivot_key {
+            let t = camera.target;
+            let mut v = Vec::new();
+            v.push(seg(t, t + Vec3::X * gs, [1.0, 0.25, 0.25]));
+            v.push(seg(t, t + Vec3::Y * gs, [0.25, 1.0, 0.25]));
+            v.push(seg(t, t + Vec3::Z * gs, [0.35, 0.55, 1.0]));
+            let n = 28;
+            for k in 0..n {
+                let a0 = (k as f32 / n as f32) * std::f32::consts::TAU;
+                let a1 = ((k + 1) as f32 / n as f32) * std::f32::consts::TAU;
+                v.push(seg(
+                    t + Vec3::new(a0.cos() * gs * 0.45, a0.sin() * gs * 0.45, 0.0),
+                    t + Vec3::new(a1.cos() * gs * 0.45, a1.sin() * gs * 0.45, 0.0),
+                    [1.0, 0.85, 0.2]));
+            }
+            self.pivot_line = self.lines_buf(&v);
+            self.pivot_key = key;
+        }
 
         let planes = frustum(&vp);
         let sh = self.config.height as f32;
@@ -459,16 +537,18 @@ impl RenderState {
             for (ci, ti, d0, count) in &list {
                 let d = (d0 * m).min(1.0);
                 let n = ((*count as f32 * d) as u32).min(*count).max(1);
-                rp.set_vertex_buffer(0, self.tiles[*ci][*ti].buffer.slice(..));
-                rp.draw(0..n, 0..1);
+                let tile = &self.tiles[*ci][*ti];
+                rp.set_bind_group(1, &tile.bg, &[]);
+                rp.draw(0..6, 0..n);
                 shown += n as u64;
             }
-            for (b, c) in &self.selection_chunks {
-                rp.set_vertex_buffer(0, b.slice(..));
-                rp.draw(0..*c, 0..1);
+            for (_b, c, bg) in &self.selection_chunks {
+                rp.set_bind_group(1, bg, &[]);
+                rp.draw(0..6, 0..*c);
             }
             rp.set_pipeline(&self.line_pipeline);
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
+            if let Some((b, c)) = &self.overlay_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.measure_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.section_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.section_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
@@ -476,6 +556,7 @@ impl RenderState {
             if let Some((b, c)) = &self.select_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.marker_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.snap_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+            if let Some((b, c)) = &self.pivot_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
         }
         self.last_shown = shown;
 
@@ -500,7 +581,13 @@ impl RenderState {
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct Uniforms { view_proj: [[f32; 4]; 4], model: [[f32; 4]; 4], screen_size: [f32; 2], _pad: [f32; 2] }
+struct Uniforms {
+    view_proj: [[f32; 4]; 4],
+    model: [[f32; 4]; 4],
+    screen: [f32; 2],
+    point_size: f32,
+    round_pts: f32,
+}
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
