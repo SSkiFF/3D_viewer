@@ -130,13 +130,10 @@ pub struct RenderState {
     line_pipeline: RenderPipeline,
     uniform_buffer: Buffer,
     uniform_bind_group: BindGroup,
-    quad_buffer: Buffer,
     tiles: Vec<Vec<Tile>>,
     plans: Vec<Option<TilePlan>>,
     cursors: Vec<usize>,
     budget: f32,
-    point_size_px: f32,
-    round_pts: bool,
     selection_chunks: Vec<(Buffer, u32)>,
     wall_line: Option<(Buffer, u32)>,
     measure_line: Option<(Buffer, u32)>,
@@ -195,12 +192,6 @@ impl RenderState {
             label: Some("uniform"), size: std::mem::size_of::<Uniforms>() as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST, mapped_at_creation: false,
         });
-        let quad_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("quad"),
-            contents: bytemuck::cast_slice(&[-1.0f32,-1.0, 1.0,-1.0, -1.0,1.0, 1.0,1.0]),
-            usage: BufferUsages::VERTEX,
-        });
-        // ВАЖНО: uniform нужен и вершинному, и фрагментному шейдеру
         let bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl"), entries: &[BindGroupLayoutEntry {
                 binding: 0,
@@ -216,31 +207,24 @@ impl RenderState {
         let pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("pl"), bind_group_layouts: &[&bgl], push_constant_ranges: &[],
         });
+        // ПРОСТОЙ РЕНДЕР ТОЧЕК: PointList, 1 вершина = 1 точка
         let point_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("points"), layout: Some(&pl),
             vertex: VertexState {
                 module: &shader, entry_point: "vs_points", compilation_options: PipelineCompilationOptions::default(),
-                buffers: &[
-                    VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Point>() as u64, step_mode: VertexStepMode::Instance,
-                        attributes: &[
-                            VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 },
-                            VertexAttribute { offset: 12, shader_location: 1, format: VertexFormat::Float32x3 },
-                        ],
-                    },
-                    VertexBufferLayout {
-                        array_stride: 8, step_mode: VertexStepMode::Vertex,
-                        attributes: &[
-                            VertexAttribute { offset: 0, shader_location: 2, format: VertexFormat::Float32x2 },
-                        ],
-                    },
-                ],
+                buffers: &[VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Point>() as u64, step_mode: VertexStepMode::Vertex,
+                    attributes: &[
+                        VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 },
+                        VertexAttribute { offset: 12, shader_location: 1, format: VertexFormat::Float32x3 },
+                    ],
+                }],
             },
             fragment: Some(FragmentState {
                 module: &shader, entry_point: "fs_points", compilation_options: PipelineCompilationOptions::default(),
                 targets: &[Some(ColorTargetState { format: config.format, blend: Some(BlendState::REPLACE), write_mask: ColorWrites::ALL })],
             }),
-            primitive: PrimitiveState { topology: PrimitiveTopology::TriangleStrip, ..Default::default() },
+            primitive: PrimitiveState { topology: PrimitiveTopology::PointList, ..Default::default() },
             depth_stencil: None, multisample: MultisampleState::default(), multiview: None, cache: None,
         });
         let line_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -266,9 +250,9 @@ impl RenderState {
         Self {
             surface, device, queue, config, hardware,
             point_pipeline, line_pipeline,
-            uniform_buffer, uniform_bind_group, quad_buffer,
+            uniform_buffer, uniform_bind_group,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
-            budget: 6_000_000.0, point_size_px: 2.0, round_pts: true,
+            budget: 6_000_000.0,
             selection_chunks: Vec::new(),
             wall_line: None, measure_line: None,
             section_line: None, section_preview_line: None,
@@ -279,9 +263,6 @@ impl RenderState {
     }
 
     pub fn set_budget(&mut self, b: f32) { self.budget = b.clamp(4_000_000.0, 500_000_000.0); }
-    pub fn set_point_style(&mut self, size: f32, round: bool) {
-        self.point_size_px = size.max(1.0); self.round_pts = round;
-    }
 
     pub fn resize(&mut self, s: winit::dpi::PhysicalSize<u32>) {
         if s.width > 0 && s.height > 0 {
@@ -462,11 +443,7 @@ impl RenderState {
             view_proj: vp.to_cols_array_2d(),
             model: Mat4::IDENTITY.to_cols_array_2d(),
             screen_size: [self.config.width as f32, self.config.height as f32],
-            point_size: self.point_size_px,
-            round: if self.round_pts { 1.0 } else { 0.0 },
-            gamma: 0.9,
-            brightness: 1.0,
-			_pad: [0.0; 2],
+            _pad: [0.0; 2],
         };
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }
@@ -515,17 +492,16 @@ impl RenderState {
             });
             rp.set_pipeline(&self.point_pipeline);
             rp.set_bind_group(0, &self.uniform_bind_group, &[]);
-            rp.set_vertex_buffer(0, self.quad_buffer.slice(..));
             for (ci, ti, d0, count) in &list {
                 let d = (d0 * m).min(1.0);
                 let n = ((*count as f32 * d) as u32).min(*count).max(1);
-                rp.set_vertex_buffer(1, self.tiles[*ci][*ti].buffer.slice(..));
-                rp.draw(0..4, 0..n);
+                rp.set_vertex_buffer(0, self.tiles[*ci][*ti].buffer.slice(..));
+                rp.draw(0..n, 0..1);
                 shown += n as u64;
             }
             for (b, c) in &self.selection_chunks {
-                rp.set_vertex_buffer(1, b.slice(..));
-                rp.draw(0..4, 0..*c);
+                rp.set_vertex_buffer(0, b.slice(..));
+                rp.draw(0..*c, 0..1);
             }
             rp.set_pipeline(&self.line_pipeline);
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
@@ -565,10 +541,6 @@ struct Uniforms {
     view_proj: [[f32; 4]; 4],
     model: [[f32; 4]; 4],
     screen_size: [f32; 2],
-    point_size: f32,
-    round: f32,
-    gamma: f32,
-    brightness: f32,
     _pad: [f32; 2],
 }
 
