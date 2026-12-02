@@ -51,6 +51,14 @@ struct State {
 }
 
 impl State {
+    /// Проекция мировой точки на экран (та же матрица, что рисует облако)
+    fn project(&self, p: Vec3, ww: f32, wh: f32) -> Option<(f32, f32)> {
+        let vp = self.camera.build_view_projection_matrix();
+        let c = vp * Vec4::new(p.x, p.y, p.z, 1.0);
+        if c.w <= 0.0 { return None; }
+        Some(((c.x / c.w * 0.5 + 0.5) * ww, (1.0 - (c.y / c.w * 0.5 + 0.5)) * wh))
+    }
+
     fn unproject(&self, sx: f64, sy: f64, ww: f32, wh: f32, depth: f32) -> Option<Vec3> {
         let inv = self.camera.build_view_projection_matrix().inverse();
         let nx = (sx as f32 / ww.max(1.0)) * 2.0 - 1.0;
@@ -60,38 +68,86 @@ impl State {
         Some(Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))
     }
 
-    fn pick_free(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
-        let a = self.unproject(sx, sy, ww, wh, 0.0)?;
-        let b = self.unproject(sx, sy, ww, wh, 1.0)?;
-        let dv = b - a;
-        if dv.length_squared() < 1e-12 { return None; }
-        let d = dv.normalize();
-        let mut p: Option<Vec3> = None;
+    /// Луч через пиксель: способ 1 = обратная матрица, способ 2 = аналитика по yaw/pitch/fov
+    fn ray_through(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> (Vec3, Vec3) {
+        let eye = self.camera.eye;
+        if let (Some(a), Some(b)) = (self.unproject(sx, sy, ww, wh, 0.0), self.unproject(sx, sy, ww, wh, 1.0)) {
+            let d = b - a;
+            if d.length_squared() > 1e-12 { return (a, d.normalize()); }
+        }
+        let (syw, cyw) = self.app.view_yaw.sin_cos();
+        let (spw, cpw) = self.app.view_pitch.sin_cos();
+        let eye_dir = Vec3::new(cpw * cyw, cpw * syw, spw);
+        let view_dir = -eye_dir;
+        let right = Vec3::new(-syw, cyw, 0.0);
+        let up = eye_dir.cross(right).normalize_or_zero();
+        let up = if up.length_squared() < 0.5 { Vec3::Z } else { up };
+        let tan_h = (self.camera.fovy * 0.5).tan().max(0.01);
+        let nx = (sx as f32 / ww.max(1.0)) * 2.0 - 1.0;
+        let ny = 1.0 - (sy as f32 / wh.max(1.0)) * 2.0;
+        let dir = (view_dir + right * (nx * tan_h * self.camera.aspect.max(0.01)) + up * (ny * tan_h)).normalize();
+        (eye, dir)
+    }
+
+    /// Пересечение луча с горизонтальной плоскостью земли (или с плоскостью взгляда)
+    fn ray_ground(&self, o: Vec3, d: Vec3) -> Vec3 {
         if d.z.abs() > 1e-5 {
-            let t = (self.app.ground_z - a.z) / d.z;
-            if t > 0.0 && t < 1.0e7 { p = Some(a + d * t); }
+            let t = (self.app.ground_z - o.z) / d.z;
+            if t > 0.0 && t < 1.0e7 { return o + d * t; }
         }
-        if p.is_none() {
-            let n = (self.camera.target - self.camera.eye).normalize_or_zero();
-            let den = d.dot(n);
-            if den.abs() > 1e-6 {
-                let t = (self.camera.target - a).dot(n) / den;
-                if t > 0.0 { p = Some(a + d * t); }
-            }
+        let n = (self.camera.target - self.camera.eye).normalize_or_zero();
+        let den = d.dot(n);
+        if den.abs() > 1e-6 {
+            let t = (self.camera.target - o).dot(n) / den;
+            if t > 0.0 { return o + d * t; }
         }
-        let mut p = p.unwrap_or(a + d * self.camera.distance.max(1.0));
-        if let Some(c) = self.app.clouds.get(self.app.active) {
-            let (mn, mx) = (c.bounds_min, c.bounds_max);
-            let inside = p.x >= mn.x && p.x <= mx.x && p.y >= mn.y && p.y <= mx.y;
-            if !inside {
-                let ext = (mx.x - mn.x).max(mx.y - mn.y).max(1.0);
-                let cell = ext / GRID;
-                let cx = (((p.x - mn.x) / cell).floor() + 0.5) * cell + mn.x;
-                let cy = (((p.y - mn.y) / cell).floor() + 0.5) * cell + mn.y;
-                p = Vec3::new(cx, cy, self.app.ground_z);
-            }
+        o + d * self.camera.distance.max(1.0)
+    }
+
+    /// СВОБОДНАЯ ТОЧКА: всегда возвращает значение.
+    /// Строит кандидат, проецирует обратно и проверяет попадание в курсор;
+    /// если способ 1 соврал — берёт аналитический способ 2; иначе fallback.
+    fn pick_free(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Vec3 {
+        let (o1, d1) = self.ray_through(sx, sy, ww, wh);
+        let p1 = self.ray_ground(o1, d1);
+        if let Some((px, py)) = self.project(p1, ww, wh) {
+            let dx = px - sx as f32;
+            let dy = py - sy as f32;
+            if dx * dx + dy * dy < 3600.0 { return self.clamp_to_grid(p1); }
         }
-        Some(p)
+        // способ 2: аналитический луч от глаза
+        let (syw, cyw) = self.app.view_yaw.sin_cos();
+        let (spw, cpw) = self.app.view_pitch.sin_cos();
+        let eye_dir = Vec3::new(cpw * cyw, cpw * syw, spw);
+        let view_dir = -eye_dir;
+        let right = Vec3::new(-syw, cyw, 0.0);
+        let up = {
+            let u = eye_dir.cross(right).normalize_or_zero();
+            if u.length_squared() < 0.5 { Vec3::Z } else { u }
+        };
+        let tan_h = (self.camera.fovy * 0.5).tan().max(0.01);
+        let nx = (sx as f32 / ww.max(1.0)) * 2.0 - 1.0;
+        let ny = 1.0 - (sy as f32 / wh.max(1.0)) * 2.0;
+        let d2 = (view_dir + right * (nx * tan_h * self.camera.aspect.max(0.01)) + up * (ny * tan_h)).normalize();
+        let p2 = self.ray_ground(self.camera.eye, d2);
+        if let Some((px, py)) = self.project(p2, ww, wh) {
+            let dx = px - sx as f32;
+            let dy = py - sy as f32;
+            if dx * dx + dy * dy < 3600.0 { return self.clamp_to_grid(p2); }
+        }
+        self.clamp_to_grid(p2)
+    }
+
+    /// Вне габаритов облака привязываем к центру ячейки сетки 24×24
+    fn clamp_to_grid(&self, p: Vec3) -> Vec3 {
+        let Some(c) = self.app.clouds.get(self.app.active) else { return p };
+        let (mn, mx) = (c.bounds_min, c.bounds_max);
+        if p.x >= mn.x && p.x <= mx.x && p.y >= mn.y && p.y <= mx.y { return p; }
+        let ext = (mx.x - mn.x).max(mx.y - mn.y).max(1.0);
+        let cell = ext / GRID;
+        let cx = (((p.x - mn.x) / cell).floor() + 0.5) * cell + mn.x;
+        let cy = (((p.y - mn.y) / cell).floor() + 0.5) * cell + mn.y;
+        Vec3::new(cx, cy, self.app.ground_z)
     }
 
     fn pick_point_d(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<(Vec3, f32)> {
@@ -115,10 +171,11 @@ impl State {
         best.map(|(d2, p)| (Vec3::from(p), d2))
     }
 
-    fn pick_tool(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
+    /// Привязка к точке только ближе 12 px; иначе свободная точка (ВСЕГДА есть)
+    fn pick_tool(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Vec3 {
         if self.app.snap_enabled {
             if let Some((p, d2)) = self.pick_point_d(sx, sy, ww, wh) {
-                if d2 < 144.0 { return Some(p); }
+                if d2 < 144.0 { return p; }
             }
         }
         self.pick_free(sx, sy, ww, wh)
@@ -195,20 +252,18 @@ impl ApplicationHandler for State {
                 if self.last_cursor_pick.elapsed().as_millis() > interval {
                     self.last_cursor_pick = Instant::now();
                     let tool_pt = self.pick_tool(position.x, position.y, ww, wh);
-                    self.app.cursor_local = tool_pt.map(|v| v.to_array());
-                    self.app.cursor_world = match (tool_pt, self.app.clouds.get(self.app.active)) {
-                        (Some(p), Some(c)) => Some([
-                            p.x as f64 + c.origin[0],
-                            p.y as f64 + c.origin[1],
-                            p.z as f64 + c.origin[2],
+                    self.app.cursor_local = Some(tool_pt.to_array());
+                    self.app.cursor_world = match self.app.clouds.get(self.app.active) {
+                        Some(c) => Some([
+                            tool_pt.x as f64 + c.origin[0],
+                            tool_pt.y as f64 + c.origin[1],
+                            tool_pt.z as f64 + c.origin[2],
                         ]),
-                        _ => None,
+                        None => None,
                     };
-                    self.app.snap_marker = if self.markers_wanted() { tool_pt } else { None };
-                    if let Some(v) = tool_pt {
-                        if self.app.section_preview.is_some() { self.app.section_update_frame(v); }
-                        if self.app.select_preview.is_some() { self.app.select_update_preview(v); }
-                    }
+                    self.app.snap_marker = if self.markers_wanted() { Some(tool_pt) } else { None };
+                    if self.app.section_preview.is_some() { self.app.section_update_frame(tool_pt); }
+                    if self.app.select_preview.is_some() { self.app.select_update_preview(tool_pt); }
                 }
             }
 
@@ -224,11 +279,10 @@ impl ApplicationHandler for State {
                                         .map(|p| now.duration_since(p).as_millis() < 400)
                                         .unwrap_or(false);
                                     if dbl {
-                                        if let Some(p) = self.pick_tool(pos.0, pos.1, ww, wh) {
-                                            self.camera.handle_button(button, ElementState::Released, pos);
-                                            self.camera.set_pivot(p);
-                                            self.app.say("Ось вращения установлена (двойной клик)");
-                                        }
+                                        let p = self.pick_tool(pos.0, pos.1, ww, wh);
+                                        self.camera.handle_button(button, ElementState::Released, pos);
+                                        self.camera.set_pivot(p);
+                                        self.app.say("Ось вращения установлена (двойной клик)");
                                         self.last_left = None;
                                     } else {
                                         self.last_left = Some(now);
@@ -238,17 +292,17 @@ impl ApplicationHandler for State {
                             }
                             Tool::Measure => {
                                 if button == MouseButton::Left {
-                                    if let Some(p) = self.pick_tool(pos.0, pos.1, ww, wh) { self.app.add_pick(p); }
+                                    let p = self.pick_tool(pos.0, pos.1, ww, wh);
+                                    self.app.add_pick(p);
                                 } else if button == MouseButton::Right {
                                     self.app.clear_measures();
                                 } else { self.camera.handle_button(button, state, pos); }
                             }
                             Tool::Section => {
                                 if button == MouseButton::Left {
-                                    if let Some(p) = self.pick_tool(pos.0, pos.1, ww, wh) {
-                                        if self.app.section_preview.is_some() { self.app.section_finish_frame(p); }
-                                        else { self.app.section_start_frame(p); }
-                                    }
+                                    let p = self.pick_tool(pos.0, pos.1, ww, wh);
+                                    if self.app.section_preview.is_some() { self.app.section_finish_frame(p); }
+                                    else { self.app.section_start_frame(p); }
                                 } else if button == MouseButton::Right {
                                     self.app.section_cancel_frame();
                                 } else { self.camera.handle_button(button, state, pos); }
@@ -259,9 +313,8 @@ impl ApplicationHandler for State {
                                         SelectMode::Dxf => self.app.say("Нажмите «Выбрать DXF...» в окне выделения"),
                                         SelectMode::MapPolyline => self.app.say("Выберите контур из списка в окне выделения"),
                                         _ => {
-                                            if let Some(p) = self.pick_tool(pos.0, pos.1, ww, wh) {
-                                                self.app.select_add_point(p);
-                                            }
+                                            let p = self.pick_tool(pos.0, pos.1, ww, wh);
+                                            self.app.select_add_point(p);
                                         }
                                     }
                                 } else if button == MouseButton::Right {
