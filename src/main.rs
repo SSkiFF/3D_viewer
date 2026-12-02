@@ -300,6 +300,7 @@ fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: W
                          }
                          Tool::Select => {
                              if button == MouseButton::Left {
+                                 // ИСПРАВЛЕНИЕ: только обработка нажатия
                                  self.select_lmb_press_time = Some(Instant::now());
                                  self.select_lmb_dragging = false;
                              } else if button == MouseButton::Right {
@@ -322,7 +323,7 @@ fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: W
                      } else { self.last_middle = Some(now); }
                  }
              } else {
-                 // ИСПРАВЛЕНИЕ: обработка Released вынесена сюда
+                 // ИСПРАВЛЕНИЕ: обработка отпускания вынесена сюда
                  if self.app.tool == Tool::Select && button == MouseButton::Left {
                      if let Some(t) = self.select_lmb_press_time.take() {
                          if !self.select_lmb_dragging && t.elapsed().as_millis() < 250 {
