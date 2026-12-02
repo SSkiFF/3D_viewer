@@ -27,25 +27,26 @@ pub fn export_section_to_dxf(points: &[SlicePoint], path: &Path) -> Result<()> {
         return Err(anyhow::anyhow!("Нет точек для экспорта"));
     }
     let mut drawing = Drawing::new();
-    
-    // Создаём полилинию профиля
+
+    // Полилиния профиля
     let mut pline = LwPolyline::default();
     for p in points.iter().take(50_000) {
-        pline.vertices.push(dxf::LwPolylineVertex { 
-            x: p.t as f64, 
-            y: p.z as f64, 
-            ..Default::default() 
+        pline.vertices.push(dxf::LwPolylineVertex {
+            x: p.t as f64,
+            y: p.z as f64,
+            ..Default::default()
         });
     }
     drawing.add_entity(Entity::new(EntityType::LwPolyline(pline)));
-    
-    // Добавляем точки как блоки
-    for p in points.iter().step_by((points.len() / 1000).max(1)).take(1000) {
-        let mut point = Point::default();
-        point.location = dxf::Point::new(p.t as f64, p.z as f64, 0.0);
-        drawing.add_entity(Entity::new(EntityType::Point(point)));
+
+    // Точки как отдельные entity (без конфликта имён)
+    let step = (points.len() / 1000).max(1);
+    for p in points.iter().step_by(step).take(1000) {
+        let mut pt = dxf::entities::Point::default();
+        pt.location = dxf::Point::new(p.t as f64, p.z as f64, 0.0);
+        drawing.add_entity(Entity::new(EntityType::Point(pt)));
     }
-    
+
     drawing.save_file(path)?;
     Ok(())
 }

@@ -170,6 +170,8 @@ pub struct App {
     pub cursor_screen: Option<egui::Pos2>,
     pub view_proj: [[f32; 4]; 4],
     pub screen_size: [f32; 2],
+    pub section_axis: Option<SectionAxis>,
+    pub show_section_axis_dialog: bool,
 }
 
 fn load_cloud(path: &Path) -> Result<PointCloud, String> {
@@ -228,7 +230,9 @@ impl App {
             magnifier: magnifier::MagnifierState::default(),
             cursor_screen: None,
             view_proj: [[0.0; 4]; 4],
-            screen_size: [1280.0, 720.0],
+			screen_size: [1280.0, 720.0],
+            section_axis: None,
+            show_section_axis_dialog: false,
         }
     }
 
@@ -254,6 +258,7 @@ impl App {
     pub fn clear_log(&mut self) { self.log.clear(); self.last_status.clear(); }
 
     pub fn esc_action(&mut self) {
+		if self.show_section_axis_dialog { self.show_section_axis_dialog = false; self.say("Выбор оси отменён"); return; }
         if self.magnifier.active { self.magnifier.active = false; self.say("Лупа закрыта, выделение продолжается"); return; }
         if self.show_shift_dialog { self.show_shift_dialog = false; self.say("Окно сдвига закрыто"); return; }
         if self.show_polyline_menu { self.show_polyline_menu = false; self.polyline_menu_pos = None; self.say("Меню полилинии закрыто"); return; }
