@@ -600,7 +600,9 @@ fn main() -> anyhow::Result<()> {
     let window = Arc::new(event_loop.create_window(attrs)?);
 
     // Загрузка иконки окна из icon.ico (все размеры: 16, 32, 48, 64, 128, 256)
-if let Ok(icon_file) = std::fs::File::open("icon.ico") {
+let icon_bytes: &[u8] = include_bytes!("../icon.ico");
+let cursor = std::io::Cursor::new(icon_bytes);
+if let Ok(icon_dir) = ico::IconDir::read(cursor) {
     if let Ok(icon_dir) = ico::IconDir::read(icon_file) {
         // Берём наибольшую доступную картинку
         if let Some(entry) = icon_dir.entries().iter().max_by_key(|e| e.width()) {
