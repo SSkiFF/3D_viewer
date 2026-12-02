@@ -627,7 +627,7 @@ impl App {
                 let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * self.screen_size[1];
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hover_point")));
                 painter.circle_filled(egui::pos2(px, py), 6.0, egui::Color32::from_rgb(255, 255, 0));
-                painter.circle_stroke(egui::pos2(px, py), 8.0, egui::Stroke::new(2.0, egui::Color32::WHITE));
+                painter.circle_stroke(egui::pos2(px, py), 8.0, egui::Stroke::new(2.0_f32, egui::Color32::WHITE));
             }
         }
 
@@ -656,7 +656,7 @@ impl App {
                 let mag_rect = egui::Rect::from_center_size(center, egui::vec2(mag_size, mag_size));
                 let mag_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("magnifier")));
                 mag_painter.rect_filled(mag_rect, 6.0, egui::Color32::from_black_alpha(235));
-                mag_painter.circle_stroke(center, rad, egui::Stroke::new(2.0, egui::Color32::YELLOW));
+                mag_painter.circle_stroke(center, rad, egui::Stroke::new(2.0_f32, egui::Color32::YELLOW));
                 if let Some(c) = self.clouds.get(self.active) {
                     let vp = glam::Mat4::from_cols_array_2d(&self.view_proj);
                     let step = (c.points.len() / 20_000).max(1);
@@ -678,8 +678,8 @@ impl App {
                         mag_painter.circle_filled(egui::pos2(mx, my), (1.5 * z).min(6.0), col);
                     }
                 }
-                mag_painter.line_segment([egui::pos2(center.x - 6.0, center.y), egui::pos2(center.x + 6.0, center.y)], egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 80, 80)));
-                mag_painter.line_segment([egui::pos2(center.x, center.y - 6.0), egui::pos2(center.x, center.y + 6.0)], egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 80, 80)));
+                mag_painter.line_segment([egui::pos2(center.x - 6.0, center.y), egui::pos2(center.x + 6.0, center.y)], egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 80, 80)));
+                mag_painter.line_segment([egui::pos2(center.x, center.y - 6.0), egui::pos2(center.x, center.y + 6.0)], egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 80, 80)));
             }
         }
     }

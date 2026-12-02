@@ -466,6 +466,7 @@ impl RenderState {
             round: if self.round_pts { 1.0 } else { 0.0 },
             gamma: 0.9,
             brightness: 1.0,
+			_pad: [0.0; 2],
         };
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }
