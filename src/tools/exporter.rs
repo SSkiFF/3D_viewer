@@ -36,7 +36,7 @@ pub fn export_section_to_dxf(
     }
     let mut drawing = Drawing::new();
     // R2000: чтобы все сущности писались корректно
-    drawing.header.version = dxf::enums::AcadVersion::AC1015;
+    drawing.header.version = dxf::enums::AcadVersion::R2000;
 
     // Размер крестика относительно размаха профиля
     let mut t_min = f32::MAX; let mut t_max = f32::MIN;
@@ -53,21 +53,21 @@ pub fn export_section_to_dxf(
     for p in points.iter().step_by(stride) {
         let x = p.t as f64; let y = p.z as f64;
         let mut l1 = Line::default();
-        l1.start = dxf::Point::new(x - cs, y, 0.0);
-        l1.end = dxf::Point::new(x + cs, y, 0.0);
+        l1.p1 = dxf::Point::new(x - cs, y, 0.0);
+        l1.p2 = dxf::Point::new(x + cs, y, 0.0);
         drawing.add_entity(Entity::new(EntityType::Line(l1)));
 
         let mut l2 = Line::default();
-        l2.start = dxf::Point::new(x, y - cs, 0.0);
-        l2.end = dxf::Point::new(x, y + cs, 0.0);
+        l2.p1 = dxf::Point::new(x, y - cs, 0.0);
+        l2.p2 = dxf::Point::new(x, y + cs, 0.0);
         drawing.add_entity(Entity::new(EntityType::Line(l2)));
     }
 
     // Линии измерений
     for (a, b) in measures {
         let mut l = Line::default();
-        l.start = dxf::Point::new(a[0] as f64, a[1] as f64, 0.0);
-        l.end = dxf::Point::new(b[0] as f64, b[1] as f64, 0.0);
+        l.p1 = dxf::Point::new(a[0] as f64, a[1] as f64, 0.0);
+        l.p2 = dxf::Point::new(b[0] as f64, b[1] as f64, 0.0);
         drawing.add_entity(Entity::new(EntityType::Line(l)));
     }
 

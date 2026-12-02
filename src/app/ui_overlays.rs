@@ -3,7 +3,7 @@ use super::*;
 /// Отрисовка всех оверлеев поверх основного UI:
 /// - координаты курсора (правый нижний угол)
 /// - подсказки (левый нижний угол)
-/// - увеличенная точка при наведении (snap_marker) — только в 3D-виде, не поверх окон
+/// - увеличенная точка при наведении (snap_marker) — только в 3D-виде
 /// - микросферы 3px на вершинах полилиний
 /// - лупа (квадратная с жёлтым кантом)
 pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
@@ -43,8 +43,8 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
 
     // 3. Увеличенная точка при попадании курсора на точку (snap_marker).
     //    ВАЖНО: рисуем ТОЛЬКО когда курсор в 3D-виде, а не над окнами/панелями egui.
-    //    Иначе жёлтый кружок наезжает на кнопки (например «Измерить» в профиле сечения).
-    let over_ui = ctx.input(|i| i.pointer.is_over_ui());
+    //    В egui 0.29 используем is_pointer_over_area()
+    let over_ui = ctx.is_pointer_over_area();
     if !over_ui {
         if let Some(p) = app.snap_marker {
             let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
