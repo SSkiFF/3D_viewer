@@ -414,7 +414,6 @@ impl ApplicationHandler for State {
                 }
                 if let Some(rs) = &mut self.render_state {
                     rs.set_budget(self.budget);
-                    rs.set_point_style(self.app.point_size.max(1.0), self.app.round_points);
                     rs.tick_uploads(&self.app.clouds);
                     if rs.pending() > 0 { self.window.request_redraw(); }
                 }
