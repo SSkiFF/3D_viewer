@@ -172,6 +172,7 @@ impl RenderState {
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("viewer_wgpu.log") {
                 let _ = std::io::Write::write_all(&mut f, msg.as_bytes());
             }
+            eprintln!("{}", msg);
         }));
         let caps = surface.get_capabilities(&adapter);
         let fmt = caps.formats.iter().find(|f| f.is_srgb()).copied().unwrap_or(caps.formats[0]);
@@ -199,9 +200,11 @@ impl RenderState {
             contents: bytemuck::cast_slice(&[-1.0f32,-1.0, 1.0,-1.0, -1.0,1.0, 1.0,1.0]),
             usage: BufferUsages::VERTEX,
         });
+        // ВАЖНО: uniform нужен и вершинному, и фрагментному шейдеру
         let bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl"), entries: &[BindGroupLayoutEntry {
-                binding: 0, visibility: ShaderStages::VERTEX,
+                binding: 0,
+                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
                 ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                 count: None,
             }],
