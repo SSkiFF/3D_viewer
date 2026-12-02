@@ -174,6 +174,7 @@ pub struct App {
     pub section_axis: Option<SectionAxis>,
     pub show_section_axis_dialog: bool,
 	pub show_help: bool,
+	pub show_full_help: bool,
 }
 
 fn load_cloud(path: &Path) -> Result<PointCloud, String> {
@@ -236,6 +237,7 @@ impl App {
             section_axis: Some(SectionAxis::Horizontal),
             show_section_axis_dialog: false,
             show_help: false,
+			show_full_help: false,
         }
     }
 

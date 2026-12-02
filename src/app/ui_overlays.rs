@@ -1,10 +1,6 @@
 use super::*;
 
-/// Оверлеи поверх 3D-вида:
-/// - координаты курсора (правый нижний угол)
-/// - увеличенная точка при наведении (только в 3D-виде, не поверх окон)
-/// - микросферы 3px на вершинах полилиний
-/// - лупа (квадратная с жёлтым кантом)
+/// Оверлеи поверх 3D-вида
 pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
     // 1. Координаты курсора
     {
@@ -22,8 +18,8 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         painter.galley(rect.min, galley, egui::Color32::WHITE);
     }
 
-    // 2. Увеличенная точка при попадании курсора на точку (snap_marker).
-    //    Рисуем ТОЛЬКО когда курсор в 3D-виде, а не над окнами/панелями egui.
+    // 2. Прицел привязки (snap_marker) — 4 засечки, ПУСТой центр (без перекрестия),
+    //    рисуем только когда курсор в 3D-виде (не над окнами egui)
     let over_ui = ctx.is_pointer_over_area();
     if !over_ui {
         if let Some(p) = app.snap_marker {
@@ -33,15 +29,26 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
                 let px = (clip.x / clip.w * 0.5 + 0.5) * app.screen_size[0];
                 let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * app.screen_size[1];
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hover_point")));
-                painter.circle_filled(egui::pos2(px, py), 6.0, egui::Color32::from_rgb(255, 255, 0));
-                painter.circle_stroke(egui::pos2(px, py), 8.0, egui::Stroke::new(2.0_f32, egui::Color32::WHITE));
+                let c = egui::pos2(px, py);
+                let gap = 6.0_f32;   // отступ засечек от центра (пустая зона)
+                let len = 5.0_f32;   // длина засечки
+                let st = egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(255, 230, 60));
+                // верхняя засечка
+                painter.line_segment([egui::pos2(c.x, c.y - gap - len), egui::pos2(c.x, c.y - gap)], st);
+                // нижняя засечка
+                painter.line_segment([egui::pos2(c.x, c.y + gap), egui::pos2(c.x, c.y + gap + len)], st);
+                // левая засечка
+                painter.line_segment([egui::pos2(c.x - gap - len, c.y), egui::pos2(c.x - gap, c.y)], st);
+                // правая засечка
+                painter.line_segment([egui::pos2(c.x + gap, c.y), egui::pos2(c.x + gap + len, c.y)], st);
+                // тонкое кольцо-ограничитель (центр остаётся пустым)
+                painter.circle_stroke(c, gap + len + 2.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 230, 60).linear_multiply(0.5)));
             }
         }
     }
 
-    // 3. Микросферы 3px на поворотных точках полилиний (во всех режимах)
+    // 3. Микросферы 3px на вершинах полилиний
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("poly_vertices")));
-
     if let SelectState::Drawing(pts) | SelectState::Closed(pts) = &app.select_state {
         poly_markers::draw_poly_markers(&painter, pts, &app.view_proj, app.screen_size, egui::Color32::from_rgb(0, 255, 255));
     }
@@ -55,7 +62,7 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         poly_markers::draw_poly_markers(&painter, &[*a, *b], &app.view_proj, app.screen_size, egui::Color32::from_rgb(255, 0, 255));
     }
 
-    // 4. Лупа: квадратная с жёлтым кантом, увеличение вокруг курсора
+    // 4. Лупа
     if app.magnifier.active {
         if let Some(cursor) = app.cursor_screen {
             let (center, mag_size) = app.magnifier.get_position(cursor, app.screen_size);
@@ -63,21 +70,17 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
             let src_rad = rad / app.magnifier.zoom;
             let mag_rect = egui::Rect::from_center_size(center, egui::vec2(mag_size, mag_size));
             let mag_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("magnifier")));
-
             mag_painter.rect_filled(mag_rect, 6.0, egui::Color32::from_black_alpha(235));
             mag_painter.rect_stroke(mag_rect, 6.0, egui::Stroke::new(2.0_f32, egui::Color32::YELLOW));
-
             if let Some(c) = app.clouds.get(app.active) {
                 let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
                 let step = (c.points.len() / 20_000).max(1);
                 let z = app.magnifier.zoom;
                 let r3d = app.magnifier.radius_3d;
                 let cursor_3d = app.cursor_local.map(|p| glam::Vec3::from(p)).unwrap_or(glam::Vec3::ZERO);
-
                 for p in c.points.iter().step_by(step) {
                     let pos = glam::Vec3::from(p.position);
                     if (pos - cursor_3d).length() > r3d { continue; }
-
                     let clip = vp * glam::Vec4::new(pos.x, pos.y, pos.z, 1.0);
                     if clip.w <= 0.0 { continue; }
                     let sx = (clip.x / clip.w * 0.5 + 0.5) * app.screen_size[0];
@@ -94,12 +97,8 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
                     mag_painter.circle_filled(egui::pos2(mx, my), (1.5 * z).min(6.0), col);
                 }
             }
-            mag_painter.line_segment(
-                [egui::pos2(center.x - 6.0, center.y), egui::pos2(center.x + 6.0, center.y)],
-                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 80, 80)));
-            mag_painter.line_segment(
-                [egui::pos2(center.x, center.y - 6.0), egui::pos2(center.x, center.y + 6.0)],
-                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 80, 80)));
+            mag_painter.line_segment([egui::pos2(center.x - 6.0, center.y), egui::pos2(center.x + 6.0, center.y)], egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 80, 80)));
+            mag_painter.line_segment([egui::pos2(center.x, center.y - 6.0), egui::pos2(center.x, center.y + 6.0)], egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 80, 80)));
         }
     }
 }

@@ -567,6 +567,10 @@ impl ApplicationHandler for State {
                         if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) { rs.resize(ws); }
                     }
                     self.app.shown_points = rs.last_shown;
+				 // Прячем системный курсор при работе с инструментами в 3D-виде
+                let want_ui = self.egui_context.wants_pointer_input();
+                let hide_cursor = self.app.tool != Tool::Navigate && !want_ui;
+                self.window.set_cursor_visible(!hide_cursor);
                 }
                 self.window.request_redraw();
             }
