@@ -3,7 +3,7 @@ use super::*;
 /// Отрисовка всех оверлеев поверх основного UI:
 /// - координаты курсора (правый нижний угол)
 /// - подсказки (левый нижний угол)
-/// - увеличенная точка при наведении (snap_marker)
+/// - увеличенная точка при наведении (snap_marker) — только в 3D-виде, не поверх окон
 /// - микросферы 3px на вершинах полилиний
 /// - лупа (квадратная с жёлтым кантом)
 pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
@@ -41,16 +41,21 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
             });
         });
 
-    // 3. Увеличенная точка при попадании курсора на точку (snap_marker)
-    if let Some(p) = app.snap_marker {
-        let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
-        let clip = vp * glam::Vec4::new(p.x, p.y, p.z, 1.0);
-        if clip.w > 0.0 {
-            let px = (clip.x / clip.w * 0.5 + 0.5) * app.screen_size[0];
-            let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * app.screen_size[1];
-            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hover_point")));
-            painter.circle_filled(egui::pos2(px, py), 6.0, egui::Color32::from_rgb(255, 255, 0));
-            painter.circle_stroke(egui::pos2(px, py), 8.0, egui::Stroke::new(2.0_f32, egui::Color32::WHITE));
+    // 3. Увеличенная точка при попадании курсора на точку (snap_marker).
+    //    ВАЖНО: рисуем ТОЛЬКО когда курсор в 3D-виде, а не над окнами/панелями egui.
+    //    Иначе жёлтый кружок наезжает на кнопки (например «Измерить» в профиле сечения).
+    let over_ui = ctx.input(|i| i.pointer.is_over_ui());
+    if !over_ui {
+        if let Some(p) = app.snap_marker {
+            let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
+            let clip = vp * glam::Vec4::new(p.x, p.y, p.z, 1.0);
+            if clip.w > 0.0 {
+                let px = (clip.x / clip.w * 0.5 + 0.5) * app.screen_size[0];
+                let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * app.screen_size[1];
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hover_point")));
+                painter.circle_filled(egui::pos2(px, py), 6.0, egui::Color32::from_rgb(255, 255, 0));
+                painter.circle_stroke(egui::pos2(px, py), 8.0, egui::Stroke::new(2.0_f32, egui::Color32::WHITE));
+            }
         }
     }
 
@@ -89,12 +94,11 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
                 let z = app.magnifier.zoom;
                 let r3d = app.magnifier.radius_3d;
 
-                // Находим 3D позицию курсора для фильтрации по глубине
+                // 3D позиция курсора для фильтрации по глубине
                 let cursor_3d = app.cursor_local.map(|p| glam::Vec3::from(p)).unwrap_or(glam::Vec3::ZERO);
 
                 for p in c.points.iter().step_by(step) {
                     let pos = glam::Vec3::from(p.position);
-                    // Фильтр по 3D расстоянию от курсора
                     if (pos - cursor_3d).length() > r3d { continue; }
 
                     let clip = vp * glam::Vec4::new(pos.x, pos.y, pos.z, 1.0);

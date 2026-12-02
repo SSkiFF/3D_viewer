@@ -627,7 +627,9 @@ impl App {
     }
 
     pub fn export_section_dxf(&mut self) {
-        if self.slice_points.is_empty() { self.say("Сечение пустое — нечего экспортировать"); return; }
+        if self.slice_points.is_empty() && self.sec_measures.is_empty() {
+            self.say("Сечение пустое — нечего экспортировать"); return;
+        }
         let desktop = std::env::var("USERPROFILE")
             .map(|h| PathBuf::from(h).join("Desktop"))
             .unwrap_or_else(|_| PathBuf::from("."));
@@ -635,8 +637,10 @@ impl App {
             .add_filter("DXF", &["dxf"]).set_file_name("section.dxf");
         if desktop.exists() { dlg = dlg.set_directory(&desktop); }
         let Some(path) = dlg.save_file() else { return; };
-        match exporter::export_section_to_dxf(&self.slice_points, &path) {
-            Ok(_) => self.say(format!("Сечение экспортировано в DXF: {}", path.display())),
+        match exporter::export_section_to_dxf(&self.slice_points, &self.sec_measures, &path) {
+            Ok(_) => self.say(format!(
+                "Сечение экспортировано: {} точек, {} измерений → {}",
+                self.slice_points.len(), self.sec_measures.len(), path.display())),
             Err(e) => self.say(format!("Ошибка экспорта DXF: {}", e)),
         }
     }
