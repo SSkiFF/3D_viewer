@@ -14,6 +14,7 @@ egui = "0.29"
 egui-wgpu = "0.29"
 egui-winit = "0.29"
 sysinfo = "0.30"
+ico = "0.3"
 
 # Математика и оптимизация
 glam = "0.29"
@@ -37,3 +38,7 @@ lto = true              # Link Time Optimization для максимальной
 codegen-units = 1
 strip = true            # Уменьшение размера бинарника
 panic = "abort" # Уменьшает размер бинарника и ускоряет работу за счет отсутствия unwind-таблиц
+
+[build-dependencies]
+winres = "0.1"
+

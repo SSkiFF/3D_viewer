@@ -599,27 +599,23 @@ fn main() -> anyhow::Result<()> {
     #[allow(deprecated)]
     let window = Arc::new(event_loop.create_window(attrs)?);
 
-    let icon_pixels = {
-        let size = 64u32;
-        let mut pixels = vec![0u8; (size * size * 4) as usize];
-        let c = size as f32 / 2.0;
-        for y in 0..size {
-            for x in 0..size {
-                let dx = x as f32 - c;
-                let dy = y as f32 - c;
-                let d = (dx * dx + dy * dy).sqrt();
-                if d < c - 2.0 {
-                    let t = d / c;
-                    let idx = ((y * size + x) * 4) as usize;
-                    pixels[idx] = (255.0 * (1.0 - t * 0.3)) as u8;
-                    pixels[idx + 1] = (200.0 * (1.0 - t * 0.5)) as u8;
-                    pixels[idx + 2] = (50.0 * (1.0 - t)) as u8;
-                    pixels[idx + 3] = 255;
+    // Загрузка иконки окна из icon.ico (все размеры: 16, 32, 48, 64, 128, 256)
+if let Ok(icon_file) = std::fs::File::open("icon.ico") {
+    if let Ok(icon_dir) = ico::IconDir::read(icon_file) {
+        // Берём наибольшую доступную картинку
+        if let Some(entry) = icon_dir.entries().iter().max_by_key(|e| e.width()) {
+            if let Ok(img) = entry.decode() {
+                if let Ok(winit_icon) = winit::window::Icon::from_rgba(
+                    img.rgba_data().to_vec(),
+                    img.width() as u32,
+                    img.height() as u32,
+                ) {
+                    window.set_window_icon(Some(winit_icon));
                 }
             }
         }
-        pixels
-    };
+    }
+}
     if let Ok(icon) = winit::window::Icon::from_rgba(icon_pixels, 64, 64) {
         window.set_window_icon(Some(icon));
     }
