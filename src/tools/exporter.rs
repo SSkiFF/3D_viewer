@@ -28,7 +28,7 @@ pub fn export_section_to_dxf(points: &[SlicePoint], path: &Path) -> Result<()> {
     }
     let mut drawing = Drawing::new();
 
-    // Полилиния профиля
+    // Создаём полилинию профиля (горизонталь = t, вертикаль = z)
     let mut pline = LwPolyline::default();
     for p in points.iter().take(50_000) {
         pline.vertices.push(dxf::LwPolylineVertex {
@@ -39,12 +39,19 @@ pub fn export_section_to_dxf(points: &[SlicePoint], path: &Path) -> Result<()> {
     }
     drawing.add_entity(Entity::new(EntityType::LwPolyline(pline)));
 
-    // Точки как отдельные entity (без конфликта имён)
-    let step = (points.len() / 1000).max(1);
-    for p in points.iter().step_by(step).take(1000) {
-        let mut pt = dxf::entities::Point::default();
-        pt.location = dxf::Point::new(p.t as f64, p.z as f64, 0.0);
-        drawing.add_entity(Entity::new(EntityType::Point(pt)));
+    // Добавляем текстовые метки начала и конца профиля
+    if let (Some(first), Some(last)) = (points.first(), points.last()) {
+        let mut t1 = Text::default();
+        t1.value = format!("Начало: t={:.3} z={:.3}", first.t, first.z);
+        t1.location = dxf::Point::new(first.t as f64, first.z as f64 + 0.5, 0.0);
+        t1.text_height = 0.3;
+        drawing.add_entity(Entity::new(EntityType::Text(t1)));
+
+        let mut t2 = Text::default();
+        t2.value = format!("Конец: t={:.3} z={:.3}", last.t, last.z);
+        t2.location = dxf::Point::new(last.t as f64, last.z as f64 + 0.5, 0.0);
+        t2.text_height = 0.3;
+        drawing.add_entity(Entity::new(EntityType::Text(t2)));
     }
 
     drawing.save_file(path)?;
