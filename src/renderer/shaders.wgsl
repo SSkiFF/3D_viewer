@@ -6,6 +6,7 @@ struct Uniforms {
     round: f32,
     gamma: f32,
     brightness: f32,
+    _pad: vec2<f32>,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 

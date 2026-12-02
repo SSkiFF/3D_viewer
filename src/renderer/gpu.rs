@@ -568,6 +568,7 @@ struct Uniforms {
     round: f32,
     gamma: f32,
     brightness: f32,
+    _pad: [f32; 2],
 }
 
 #[repr(C)]
