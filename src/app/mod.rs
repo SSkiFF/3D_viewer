@@ -38,6 +38,9 @@ pub enum SelectMode { Frame, Polyline, Dxf, MapPolyline }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SecTool { View, Measure }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SectionAxis { X, Y, Horizontal }
+
 #[derive(Clone, PartialEq)]
 pub enum SectionState { None, Drawing(Vec<Vec3>), Closed(Vec<Vec3>), Frame { a: Vec3, b: Vec3 } }
 
@@ -166,6 +169,8 @@ pub struct App {
     pub cursor_screen: Option<egui::Pos2>,
     pub view_proj: [[f32; 4]; 4],
     pub screen_size: [f32; 2],
+    pub section_axis: Option<SectionAxis>,
+    pub show_section_axis_dialog: bool,
 }
 
 fn load_cloud(path: &Path) -> Result<PointCloud, String> {
@@ -225,6 +230,8 @@ impl App {
             cursor_screen: None,
             view_proj: [[0.0; 4]; 4],
             screen_size: [1280.0, 720.0],
+            section_axis: None,
+            show_section_axis_dialog: false,
         }
     }
 
@@ -250,26 +257,14 @@ impl App {
     pub fn clear_log(&mut self) { self.log.clear(); self.last_status.clear(); }
 
     pub fn esc_action(&mut self) {
-        if self.magnifier.active {
-            self.magnifier.active = false;
-            self.say("Лупа закрыта, выделение продолжается");
-            return; // Даёт продолжить выделять
-        }
-        
+        if self.show_section_axis_dialog { self.show_section_axis_dialog = false; self.say("Выбор оси отменён"); return; }
+        if self.magnifier.active { self.magnifier.active = false; self.say("Лупа закрыта, выделение продолжается"); return; }
         if self.show_shift_dialog { self.show_shift_dialog = false; self.say("Окно сдвига закрыто"); return; }
-        if self.show_polyline_menu {
-            self.show_polyline_menu = false; self.polyline_menu_pos = None;
-            self.say("Меню полилинии закрыто"); return;
-        }
-        if self.show_shift_dialog { self.show_shift_dialog = false; self.say("Окно сдвига закрыто"); return; }
-        if self.show_polyline_menu {
-            self.show_polyline_menu = false; self.polyline_menu_pos = None;
-            self.say("Меню полилинии закрыто"); return;
-        }
+        if self.show_polyline_menu { self.show_polyline_menu = false; self.polyline_menu_pos = None; self.say("Меню полилинии закрыто"); return; }
         if self.show_slice_window { self.show_slice_window = false; self.say("Окно сечения закрыто"); return; }
         if self.tool != Tool::Navigate { self.cancel_tool(); return; }
         if self.show_color_menu { self.show_color_menu = false; self.say("Раскраска закрыта"); return; }
-        if self.show_props { self.show_props = false; self.say("Свойства закрыты (F2 — вернуть)"); return; }
+        if self.show_props { self.show_props = false; self.say("Свойства закрыты (кнопка «Свойства» или F2 — вернуть)"); return; }
         if self.show_legend { self.show_legend = false; self.say("Легенда закрыта"); return; }
         if self.show_state { self.show_state = false; self.say("Состояние закрыто"); return; }
         if self.show_log { self.show_log = false; return; }
@@ -290,7 +285,7 @@ impl App {
 
     pub fn write_cloud_file(&self, cloud: &PointCloud, name: &str) -> Result<PathBuf, String> {
         let dir = self.ensure_cuts_dir()?;
-        let safe: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
+        let safe: String = name.chars().map(|c| if "/:*?\"<>|".contains(c) { '_' } else { c }).collect();
         let path = dir.join(format!("{}.las", safe));
         let mut builder = las::Builder::from(las::Header::default());
         builder.version = las::Version::new(1, 2);
@@ -323,7 +318,7 @@ impl App {
 
     pub fn save_profile_file(&self, name: &str) -> Result<PathBuf, String> {
         let dir = self.ensure_cuts_dir()?;
-        let safe: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
+        let safe: String = name.chars().map(|c| if "/:*?\"<>|".contains(c) { '_' } else { c }).collect();
         let path = dir.join(format!("{}_profile.xyz", safe));
         let origin = self.clouds.get(self.active).map(|c| c.origin).unwrap_or([0.0; 3]);
         let mut w = BufWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
@@ -627,6 +622,21 @@ impl App {
         match res {
             Ok(_) => self.say(format!("Экспортировано {} точек в {}", n, ext.to_uppercase())),
             Err(e) => self.say(format!("Ошибка экспорта: {}", e)),
+        }
+    }
+
+    pub fn export_section_dxf(&mut self) {
+        if self.slice_points.is_empty() { self.say("Сечение пустое — нечего экспортировать"); return; }
+        let desktop = std::env::var("USERPROFILE")
+            .map(|h| PathBuf::from(h).join("Desktop"))
+            .unwrap_or_else(|_| PathBuf::from("."));
+        let mut dlg = rfd::FileDialog::new()
+            .add_filter("DXF", &["dxf"]).set_file_name("section.dxf");
+        if desktop.exists() { dlg = dlg.set_directory(&desktop); }
+        let Some(path) = dlg.save_file() else { return; };
+        match exporter::export_section_to_dxf(&self.slice_points, &path) {
+            Ok(_) => self.say(format!("Сечение экспортировано в DXF: {}", path.display())),
+            Err(e) => self.say(format!("Ошибка экспорта DXF: {}", e)),
         }
     }
 }

@@ -26,7 +26,6 @@ impl App {
         }
     }
 
-    /// Линия a→b; ширина коридора — из ползунка
     pub fn section_finish_frame(&mut self, p: Vec3) {
         let start = match &self.section_state {
             SectionState::Drawing(v) if !v.is_empty() => v[0],
@@ -48,7 +47,6 @@ impl App {
         self.say("Сечение отменено");
     }
 
-    /// 4 угла коридора вокруг линии (для 3D и вырезки)
     pub fn section_corners(&self) -> Option<[Vec3; 4]> {
         if let SectionState::Frame { a, b } = &self.section_state {
             let dx = b.x - a.x; let dy = b.y - a.y;
@@ -67,7 +65,6 @@ impl App {
         } else { None }
     }
 
-    /// Профиль: точки в коридоре шириной section_thickness вдоль линии
     pub fn compute_section(&mut self) {
         self.slice_points.clear();
         let (a, b) = match &self.section_state {
@@ -82,14 +79,20 @@ impl App {
         let idx = self.active;
         let Some(c) = self.clouds.get(idx) else { return; };
         let step = (c.points.len() / 400_000).max(1);
+        let axis = self.section_axis.unwrap_or(SectionAxis::Horizontal);
         for p in c.points.iter().step_by(step) {
             let vx = p.position[0] - a.x;
             let vy = p.position[1] - a.y;
-            let t = vx * ux + vy * uy;
-            if t < 0.0 || t > len { continue; }
-            let px = vx - ux * t;
-            let py = vy - uy * t;
+            let t_along = vx * ux + vy * uy;
+            if t_along < 0.0 || t_along > len { continue; }
+            let px = vx - ux * t_along;
+            let py = vy - uy * t_along;
             if (px * px + py * py).sqrt() > half { continue; }
+            let t = match axis {
+                SectionAxis::Horizontal => t_along,
+                SectionAxis::X => p.position[0],
+                SectionAxis::Y => p.position[1],
+            };
             self.slice_points.push(crate::tools::slice::SlicePoint {
                 t, z: p.position[2], color: p.color,
             });
@@ -103,7 +106,6 @@ impl App {
         self.section_line_dirty = true;
     }
 
-    /// Сохранить профиль сечения в папку viewer_cuts (по кнопке)
     pub fn save_section_profile(&mut self) {
         if self.slice_points.is_empty() { self.say("Сечение пустое — нечего сохранять"); return; }
         self.section_counter += 1;
@@ -114,7 +116,6 @@ impl App {
         }
     }
 
-    // ---- инструменты окна профиля ----
     pub fn sec_add_pick(&mut self, t: f32, z: f32) {
         self.sec_picks.push([t, z]);
         if self.sec_picks.len() == 2 {
@@ -139,7 +140,7 @@ impl App {
         self.sec_zoom = 1.0; self.sec_pan = [0.0, 0.0]; self.sec_rot = 0.0;
     }
 
-    // ================= ВЫДЕЛЕНИЕ (без ограничений) =================
+    // ================= ВЫДЕЛЕНИЕ =================
     pub fn set_select_mode(&mut self, m: SelectMode) {
         if self.select_mode != m {
             self.select_mode = m;
@@ -201,7 +202,6 @@ impl App {
         }
     }
 
-    /// Замыкание с любого числа вершин: 2 → рамка, 3+ → контур
     pub fn select_close(&mut self) {
         let pts = match &self.select_state {
             SelectState::Drawing(v) => v.clone(),
@@ -241,7 +241,6 @@ impl App {
         self.say("Выделение отменено");
     }
 
-    /// DXF: все замкнутые LWPOLYLINE → реестр (мировые → локальные)
     pub fn select_load_dxf(&mut self, path: &Path) {
         let origin = self.clouds.get(self.active).map(|c| c.origin).unwrap_or([0.0; 3]);
         let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -269,7 +268,6 @@ impl App {
         }
     }
 
-    /// Режим 4: применить ранее загруженный контур
     pub fn select_choose_loaded(&mut self, i: usize) {
         let Some(lp) = self.loaded_polys.get(i).cloned() else { return; };
         if lp.pts.len() < 2 { self.say("Контур вырожден"); return; }
@@ -318,7 +316,6 @@ impl App {
         self.selection_dirty = true;
     }
 
-    // ================= ВЫРЕЗКА + АВТОСОХРАНЕНИЕ =================
     pub(crate) fn cut_region(&self) -> Vec<(f32, f32)> {
         match &self.select_state {
             SelectState::Frame { a, b } => rect_corners(*a, *b).iter().map(|p| (p.x, p.y)).collect(),
@@ -358,7 +355,6 @@ impl App {
         nc.origin = origin;
         nc.recalc_bounds();
 
-        // Автосохранение на диск в папку рядом с исходником
         let save_msg = if self.autosave {
             match self.write_cloud_file(&nc, &name) {
                 Ok(path) => format!(" → сохранено {}", path.display()),

@@ -69,6 +69,11 @@ impl App {
             self.prev_tool = self.tool;
         }
 
+        // Диалог выбора оси сечения
+        if self.tool == Tool::Section && self.section_axis.is_none() && !self.show_section_axis_dialog {
+            self.show_section_axis_dialog = true;
+        }
+
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("📂 Открыть").on_hover_text("Загрузить облако точек или CAD").clicked() {
@@ -116,6 +121,7 @@ impl App {
                 if ui.button("🎨 Раскраска").clicked() { self.show_color_menu = !self.show_color_menu; }
                 if ui.button("📊 Состояние").clicked() { self.show_state = !self.show_state; }
                 if ui.button("🗂 Легенда").clicked() { self.show_legend = !self.show_legend; }
+                if ui.button("📋 Свойства").clicked() { self.show_props = !self.show_props; }
             });
         });
 
@@ -260,6 +266,21 @@ impl App {
             }
         }
 
+        // Диалог выбора оси сечения
+        if self.show_section_axis_dialog {
+            egui::Window::new("Ось сечения")
+                .collapsible(false).resizable(false).title_bar(true)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label("В какой оси работать?");
+                    ui.horizontal(|ui| {
+                        if ui.button("X (YZ-профиль)").clicked() { self.section_axis = Some(SectionAxis::X); self.show_section_axis_dialog = false; self.say("Сечение: ось X"); }
+                        if ui.button("Y (XZ-профиль)").clicked() { self.section_axis = Some(SectionAxis::Y); self.show_section_axis_dialog = false; self.say("Сечение: ось Y"); }
+                        if ui.button("H (вдоль линии)").clicked() { self.section_axis = Some(SectionAxis::Horizontal); self.show_section_axis_dialog = false; self.say("Сечение: горизонтальная линия"); }
+                    });
+                });
+        }
+
         if self.tool == Tool::Select {
             let mut open = true;
             egui::Window::new("Выделение")
@@ -343,6 +364,7 @@ impl App {
                             self.set_section_thickness(w);
                         }
                     });
+                    ui.label(format!("Ось: {}", match self.section_axis { Some(SectionAxis::X)=>"X", Some(SectionAxis::Y)=>"Y", Some(SectionAxis::Horizontal)|None=>"H" }));
                     ui.label(format!("Точек в сечении: {}", self.slice_points.len()));
                     ui.horizontal(|ui| {
                         if ui.button("🔄 Новое").clicked() { self.reset_section(); }
@@ -404,6 +426,7 @@ impl App {
                         let mut deg = self.sec_rot.to_degrees();
                         if ui.add(egui::DragValue::new(&mut deg).speed(0.5)).changed() { self.sec_rot = deg.to_radians(); }
                         if ui.button("🔄 Сброс вида").clicked() { self.sec_reset_view(); }
+                        if ui.button("💾 Экспорт в DXF").clicked() { self.export_section_dxf(); }
                         ui.separator();
                         if ui.button("📐 Новое сечение").clicked() { self.reset_section(); }
                         ui.add_enabled_ui(self.has_cut_region(), |ui| {
@@ -506,8 +529,9 @@ impl App {
                             }
                         }
 
+                        let axis_name = match self.section_axis { Some(SectionAxis::X)=>"X", Some(SectionAxis::Y)=>"Y", _=>"Дист" };
                         painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP,
-                            format!("Дист {:.2}–{:.2} м   Z {:.2}–{:.2} м", t_min, t_max, z_min, z_max),
+                            format!("{} {:.2}–{:.2} м   Z {:.2}–{:.2} м", axis_name, t_min, t_max, z_min, z_max),
                             egui::FontId::proportional(12.0), egui::Color32::from_rgb(150, 150, 160));
                     } else {
                         painter.text(rect.center(), egui::Align2::CENTER_CENTER,
@@ -584,14 +608,14 @@ impl App {
                     ui.label("2×ЛКМ — центр вращения, W/S/A/D/Q/E — полёт");
                     ui.label("🧲 Привязка — клик по точке или свободно (плоскость земли)");
                     ui.label("⬚ Выделить: рамка / полилиния / DXF / контур");
-                    ui.label("📐 Сечение: ЛИНИЯ + ширина → профиль (пан/зум/поворот)");
+                    ui.label("📐 Сечение: ось X/Y/H + ЛИНИЯ + ширина → профиль");
                     ui.label("Esc — закрыть окно / отменить инструмент / закрыть лупу");
                     ui.label("0 — лупа (стрелки: размер/зум)");
                 });
             });
 
         // =========================================================
-        // НОВЫЙ КОД: Оверлеи (Увеличенная точка, Микросферы, Лупа)
+        // ОВЕРЛЕИ: Увеличенная точка, Микросферы, Лупа
         // =========================================================
 
         // 1. Увеличенная точка при попадании курсора на точку (snap_marker)
@@ -623,48 +647,39 @@ impl App {
             poly_markers::draw_poly_markers(&painter, &[*a, *b], &self.view_proj, self.screen_size, egui::Color32::from_rgb(255, 0, 255));
         }
 
-        // 3. Отрисовка Лупы
+        // 3. Лупа: увеличение области вокруг курсора
         if self.magnifier.active {
             if let Some(cursor) = self.cursor_screen {
                 let (center, mag_size) = self.magnifier.get_position(cursor, self.screen_size);
+                let rad = mag_size * 0.5;
+                let src_rad = rad / self.magnifier.zoom;
                 let mag_rect = egui::Rect::from_center_size(center, egui::vec2(mag_size, mag_size));
-                
                 let mag_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("magnifier")));
-                mag_painter.rect_filled(mag_rect, 6.0, egui::Color32::from_black_alpha(230));
-                mag_painter.rect_stroke(mag_rect, 6.0, egui::Stroke::new(2.0, egui::Color32::YELLOW));
-                
+                mag_painter.rect_filled(mag_rect, 6.0, egui::Color32::from_black_alpha(235));
+                mag_painter.circle_stroke(center, rad, egui::Stroke::new(2.0, egui::Color32::YELLOW));
                 if let Some(c) = self.clouds.get(self.active) {
                     let vp = glam::Mat4::from_cols_array_2d(&self.view_proj);
-                    let step = (c.points.len() / 5000).max(1); // Оптимизация: берем каждую N-ю точку
-                    let center_3d = self.cursor_local.map(|p| glam::Vec3::from(p)).unwrap_or(glam::Vec3::ZERO);
-                    
+                    let step = (c.points.len() / 20_000).max(1);
+                    let z = self.magnifier.zoom;
                     for p in c.points.iter().step_by(step) {
-                        let pos = glam::Vec3::from(p.position);
-                        if (pos - center_3d).length() < self.magnifier.radius_3d {
-                            let clip = vp * glam::Vec4::new(pos.x, pos.y, pos.z, 1.0);
-                            if clip.w > 0.0 {
-                                let px = (clip.x / clip.w * 0.5 + 0.5) * self.screen_size[0];
-                                let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * self.screen_size[1];
-                                
-                                if mag_rect.contains(egui::pos2(px, py)) {
-                                    let dx = (px - cursor.x) * self.magnifier.zoom;
-                                    let dy = (py - cursor.y) * self.magnifier.zoom;
-                                    let mag_px = cursor.x + dx;
-                                    let mag_py = cursor.y + dy;
-                                    
-                                    if mag_rect.contains(egui::pos2(mag_px, mag_py)) {
-                                        let col = egui::Color32::from_rgb(
-                                            (p.color[0] * 255.0).clamp(0.0, 255.0) as u8,
-                                            (p.color[1] * 255.0).clamp(0.0, 255.0) as u8,
-                                            (p.color[2] * 255.0).clamp(0.0, 255.0) as u8,
-                                        );
-                                        mag_painter.circle_filled(egui::pos2(mag_px, mag_py), 1.5 * self.magnifier.zoom, col);
-                                    }
-                                }
-                            }
-                        }
+                        let clip = vp * glam::Vec4::new(p.position[0], p.position[1], p.position[2], 1.0);
+                        if clip.w <= 0.0 { continue; }
+                        let sx = (clip.x / clip.w * 0.5 + 0.5) * self.screen_size[0];
+                        let sy = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * self.screen_size[1];
+                        let vx = sx - cursor.x; let vy = sy - cursor.y;
+                        if vx * vx + vy * vy > src_rad * src_rad { continue; }
+                        let mx = center.x + vx * z; let my = center.y + vy * z;
+                        let dx = mx - center.x; let dy = my - center.y;
+                        if dx * dx + dy * dy > rad * rad { continue; }
+                        let col = egui::Color32::from_rgb(
+                            (p.color[0] * 255.0).clamp(0.0, 255.0) as u8,
+                            (p.color[1] * 255.0).clamp(0.0, 255.0) as u8,
+                            (p.color[2] * 255.0).clamp(0.0, 255.0) as u8);
+                        mag_painter.circle_filled(egui::pos2(mx, my), (1.5 * z).min(6.0), col);
                     }
                 }
+                mag_painter.line_segment([egui::pos2(center.x - 6.0, center.y), egui::pos2(center.x + 6.0, center.y)], egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 80, 80)));
+                mag_painter.line_segment([egui::pos2(center.x, center.y - 6.0), egui::pos2(center.x, center.y + 6.0)], egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 80, 80)));
             }
         }
     }
