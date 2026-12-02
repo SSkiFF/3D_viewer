@@ -22,15 +22,30 @@ pub fn export_walls_to_dxf(walls: &[WallPolyline], path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Экспорт профиля сечения в DXF: горизонталь = t, вертикаль = z
 pub fn export_section_to_dxf(points: &[SlicePoint], path: &Path) -> Result<()> {
+    if points.is_empty() {
+        return Err(anyhow::anyhow!("Нет точек для экспорта"));
+    }
     let mut drawing = Drawing::new();
+    
+    // Создаём полилинию профиля
     let mut pline = LwPolyline::default();
-    for p in points {
-        pline.vertices.push(dxf::LwPolylineVertex { x: p.t as f64, y: p.z as f64, ..Default::default() });
-        if pline.vertices.len() >= 50_000 { break; }
+    for p in points.iter().take(50_000) {
+        pline.vertices.push(dxf::LwPolylineVertex { 
+            x: p.t as f64, 
+            y: p.z as f64, 
+            ..Default::default() 
+        });
     }
     drawing.add_entity(Entity::new(EntityType::LwPolyline(pline)));
+    
+    // Добавляем точки как блоки
+    for p in points.iter().step_by((points.len() / 1000).max(1)).take(1000) {
+        let mut point = Point::default();
+        point.location = dxf::Point::new(p.t as f64, p.z as f64, 0.0);
+        drawing.add_entity(Entity::new(EntityType::Point(point)));
+    }
+    
     drawing.save_file(path)?;
     Ok(())
 }

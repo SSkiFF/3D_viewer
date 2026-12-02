@@ -180,10 +180,13 @@ impl ApplicationHandler for State {
                                 self.app.say(if self.app.show_props { "Свойства открыты" } else { "Свойства скрыты" });
                             }
                             self.app.magnifier.handle_key(
-                                code == KeyCode::ArrowLeft, code == KeyCode::ArrowRight,
-                                code == KeyCode::ArrowUp, code == KeyCode::ArrowDown,
-                                code == KeyCode::Digit0,
-                            );
+							code == KeyCode::ArrowLeft,
+							code == KeyCode::ArrowRight,
+							code == KeyCode::ArrowUp,
+							code == KeyCode::ArrowDown,
+							code == KeyCode::Digit0,
+							self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight),
+							);
                             self.keys.insert(code);
                         } else { self.keys.remove(&code); }
                     }
