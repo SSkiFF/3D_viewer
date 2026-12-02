@@ -233,7 +233,7 @@ impl App {
             cursor_screen: None,
             view_proj: [[0.0; 4]; 4],
 			screen_size: [1280.0, 720.0],
-            section_axis: None,
+            section_axis: Some(SectionAxis::Horizontal),
             show_section_axis_dialog: false,
             show_help: false,
         }

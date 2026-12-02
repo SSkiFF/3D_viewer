@@ -327,7 +327,7 @@ impl App {
             let mut open = true;
             egui::Window::new("Сечение")
                 .open(&mut open).movable(true).collapsible(true)
-                .default_pos(egui::pos2(620.0, 150.0)).default_size(egui::vec2(300.0, 235.0))
+                .default_pos(egui::pos2(620.0, 150.0)).default_size(egui::vec2(300.0, 190.0))
                 .show(ctx, |ui| {
                     ui.label(egui::RichText::new("Линия сечения").strong());
                     ui.label("ЛКМ — начало линии");
@@ -335,12 +335,6 @@ impl App {
                     ui.label("ПКМ — отменить");
                     ui.checkbox(&mut self.snap_enabled, "🧲 Привязка к точкам");
                     ui.separator();
-                    ui.label(egui::RichText::new("Ось профиля:").strong());
-                    ui.horizontal(|ui| {
-                        if ui.radio_value(&mut self.section_axis, Some(SectionAxis::X), "X (YZ)").clicked() { self.say("Ось: X"); }
-                        if ui.radio_value(&mut self.section_axis, Some(SectionAxis::Y), "Y (XZ)").clicked() { self.say("Ось: Y"); }
-                        if ui.radio_value(&mut self.section_axis, Some(SectionAxis::Horizontal), "H (вдоль линии)").clicked() { self.say("Ось: H"); }
-                    });
                     let mut w = self.section_thickness;
                     ui.horizontal(|ui| {
                         ui.label("Ширина:");
@@ -351,6 +345,7 @@ impl App {
                             self.set_section_thickness(w);
                         }
                     });
+                    ui.label(format!("Ось: {} (меняется в окне профиля)", match self.section_axis { Some(SectionAxis::X)=>"X", Some(SectionAxis::Y)=>"Y", _=>"H" }));
                     ui.label(format!("Точек в сечении: {}", self.slice_points.len()));
                     ui.horizontal(|ui| {
                         if ui.button("🔄 Новое").clicked() { self.reset_section(); }
@@ -387,6 +382,12 @@ impl App {
                 .default_pos(egui::pos2(120.0, 110.0)).default_size(egui::vec2(780.0, 540.0))
                 .min_width(380.0).min_height(260.0)
                 .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new("Ось профиля:").strong());
+                        if ui.radio_value(&mut self.section_axis, Some(SectionAxis::Horizontal), "H (вдоль линии)").changed() { self.section_dirty = true; self.say("Ось: H"); }
+                        if ui.radio_value(&mut self.section_axis, Some(SectionAxis::X), "X (YZ)").changed() { self.section_dirty = true; self.say("Ось: X"); }
+                        if ui.radio_value(&mut self.section_axis, Some(SectionAxis::Y), "Y (XZ)").changed() { self.section_dirty = true; self.say("Ось: Y"); }
+                    });
                     ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new("Ширина:").strong());
                         let mut w = self.section_thickness;
