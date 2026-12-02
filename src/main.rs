@@ -48,10 +48,12 @@ struct State {
     snap_last: Option<Vec3>,
     snap_size: f32,
     ov_key: (usize, bool, bool, usize),
+    // Новые поля для обработки удержания ЛКМ
+    select_lmb_press_time: Option<Instant>,
+    select_lmb_dragging: bool,
 }
 
 impl State {
-    /// Проекция мировой точки на экран (та же матрица, что рисует облако)
     fn project(&self, p: Vec3, ww: f32, wh: f32) -> Option<(f32, f32)> {
         let vp = self.camera.build_view_projection_matrix();
         let c = vp * Vec4::new(p.x, p.y, p.z, 1.0);
@@ -68,7 +70,6 @@ impl State {
         Some(Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))
     }
 
-    /// Луч через пиксель: способ 1 = обратная матрица, способ 2 = аналитика по yaw/pitch/fov
     fn ray_through(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> (Vec3, Vec3) {
         let eye = self.camera.eye;
         if let (Some(a), Some(b)) = (self.unproject(sx, sy, ww, wh, 0.0), self.unproject(sx, sy, ww, wh, 1.0)) {
@@ -89,7 +90,6 @@ impl State {
         (eye, dir)
     }
 
-    /// Пересечение луча с горизонтальной плоскостью земли (или с плоскостью взгляда)
     fn ray_ground(&self, o: Vec3, d: Vec3) -> Vec3 {
         if d.z.abs() > 1e-5 {
             let t = (self.app.ground_z - o.z) / d.z;
@@ -104,9 +104,6 @@ impl State {
         o + d * self.camera.distance.max(1.0)
     }
 
-    /// СВОБОДНАЯ ТОЧКА: всегда возвращает значение.
-    /// Строит кандидат, проецирует обратно и проверяет попадание в курсор;
-    /// если способ 1 соврал — берёт аналитический способ 2; иначе fallback.
     fn pick_free(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Vec3 {
         let (o1, d1) = self.ray_through(sx, sy, ww, wh);
         let p1 = self.ray_ground(o1, d1);
@@ -115,7 +112,6 @@ impl State {
             let dy = py - sy as f32;
             if dx * dx + dy * dy < 3600.0 { return self.clamp_to_grid(p1); }
         }
-        // способ 2: аналитический луч от глаза
         let (syw, cyw) = self.app.view_yaw.sin_cos();
         let (spw, cpw) = self.app.view_pitch.sin_cos();
         let eye_dir = Vec3::new(cpw * cyw, cpw * syw, spw);
@@ -138,7 +134,6 @@ impl State {
         self.clamp_to_grid(p2)
     }
 
-    /// Вне габаритов облака привязываем к центру ячейки сетки 24×24
     fn clamp_to_grid(&self, p: Vec3) -> Vec3 {
         let Some(c) = self.app.clouds.get(self.app.active) else { return p };
         let (mn, mx) = (c.bounds_min, c.bounds_max);
@@ -171,7 +166,6 @@ impl State {
         best.map(|(d2, p)| (Vec3::from(p), d2))
     }
 
-    /// Привязка к точке только ближе 12 px; иначе свободная точка (ВСЕГДА есть)
     fn pick_tool(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Vec3 {
         if self.app.snap_enabled {
             if let Some((p, d2)) = self.pick_point_d(sx, sy, ww, wh) {
@@ -234,6 +228,16 @@ impl ApplicationHandler for State {
                                 self.app.show_props = !self.app.show_props;
                                 self.app.say(if self.app.show_props { "Свойства открыты" } else { "Свойства скрыты" });
                             }
+                            
+                            // Обработка клавиш для лупы
+                            self.app.magnifier.handle_key(
+                                code == KeyCode::ArrowLeft,
+                                code == KeyCode::ArrowRight,
+                                code == KeyCode::ArrowUp,
+                                code == KeyCode::ArrowDown,
+                                code == KeyCode::Digit0,
+                            );
+                            
                             self.keys.insert(code);
                         } else { self.keys.remove(&code); }
                     }
@@ -243,6 +247,20 @@ impl ApplicationHandler for State {
 
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_cursor = (position.x, position.y);
+                self.app.cursor_screen = Some(egui::pos2(position.x as f32, position.y as f32));
+                
+                // Логика удержания ЛКМ для вращения облака в режиме выделения
+                if self.app.tool == Tool::Select {
+                    if let Some(t) = self.select_lmb_press_time {
+                        if t.elapsed().as_millis() > 200 {
+                            self.select_lmb_dragging = true;
+                            self.camera.handle_move(self.last_cursor);
+                            self.window.request_redraw();
+                            return; // Пропускаем обновление pick_tool во время перетаскивания
+                        }
+                    }
+                }
+
                 if self.camera.is_dragging() || !egui_wants {
                     self.camera.handle_move(self.last_cursor);
                     self.window.request_redraw();
@@ -309,13 +327,18 @@ impl ApplicationHandler for State {
                             }
                             Tool::Select => {
                                 if button == MouseButton::Left {
-                                    match self.app.select_mode {
-                                        SelectMode::Dxf => self.app.say("Нажмите «Выбрать DXF...» в окне выделения"),
-                                        SelectMode::MapPolyline => self.app.say("Выберите контур из списка в окне выделения"),
-                                        _ => {
-                                            let p = self.pick_tool(pos.0, pos.1, ww, wh);
-                                            self.app.select_add_point(p);
+                                    if state == ElementState::Pressed {
+                                        self.select_lmb_press_time = Some(Instant::now());
+                                        self.select_lmb_dragging = false;
+                                    } else {
+                                        if let Some(t) = self.select_lmb_press_time.take() {
+                                            // Если это был короткий клик (< 250мс) и не перетаскивание, добавляем точку
+                                            if !self.select_lmb_dragging && t.elapsed().as_millis() < 250 {
+                                                let p = self.pick_tool(pos.0, pos.1, ww, wh);
+                                                self.app.select_add_point(p);
+                                            }
                                         }
+                                        self.select_lmb_dragging = false;
                                     }
                                 } else if button == MouseButton::Right {
                                     if self.app.select_mode == SelectMode::Polyline
@@ -349,6 +372,7 @@ impl ApplicationHandler for State {
             WindowEvent::Resized(s) => {
                 if let Some(rs) = &mut self.render_state { rs.resize(s); }
                 self.camera.aspect = s.width as f32 / s.height.max(1) as f32;
+                self.app.screen_size = [s.width as f32, s.height as f32]; // Обновляем размер экрана
                 self.window.request_redraw();
             }
 
@@ -508,6 +532,9 @@ impl ApplicationHandler for State {
 
                 self.app.view_yaw = self.camera.yaw;
                 self.app.view_pitch = self.camera.pitch;
+                
+                // Обновляем матрицу проекции для UI-оверлеев
+                self.app.view_proj = self.camera.build_view_projection_matrix().to_cols_array_2d();
 
                 let raw = self.egui_state.as_mut().unwrap().take_egui_input(&self.window);
                 let out = self.egui_context.run(raw, |ctx| {
@@ -597,6 +624,8 @@ fn main() -> anyhow::Result<()> {
         keys: HashSet::new(), last_frame: Instant::now(), budget: 6_000_000.0,
         mk_count: 0, mk_size: 0.0, mk_tail: None, snap_last: None, snap_size: 0.0,
         ov_key: (usize::MAX, false, false, 0),
+        select_lmb_press_time: None,
+        select_lmb_dragging: false,
     };
 
     event_loop.run_app(&mut state)?;

@@ -16,7 +16,6 @@ impl App {
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {
-        // Заставка
         if self.show_splash {
             let elapsed = self.splash_start.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
             if elapsed < 2.0 {
@@ -33,13 +32,10 @@ impl App {
             self.show_splash = false;
         }
 
-        // Esc = крестик внутреннего окна
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { self.esc_action(); }
 
-        // Журнал
         self.sync_log();
 
-        // Фоновые задачи
         if self.is_processing {
             if let (Some(w), Some(s)) = (&self.temp_walls_ref, &self.temp_status_ref) {
                 if let Ok(st) = s.try_lock() {
@@ -73,7 +69,6 @@ impl App {
             self.prev_tool = self.tool;
         }
 
-        // ---------- Верх ----------
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("📂 Открыть").on_hover_text("Загрузить облако точек или CAD").clicked() {
@@ -124,7 +119,6 @@ impl App {
             });
         });
 
-        // ---------- Низ: строка состояния ----------
         egui::TopBottomPanel::bottom("statusbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.small_button(if self.show_log { "📜 Лог ▲" } else { "📜 Лог ▼" }).clicked() {
@@ -169,7 +163,6 @@ impl App {
             });
         }
 
-        // ---------- Дерево ----------
         egui::SidePanel::left("tree").default_width(280.0).show(ctx, |ui| {
             ui.heading("Проект");
             ui.separator();
@@ -209,7 +202,6 @@ impl App {
             }
         });
 
-        // ---------- Состояние ----------
         if self.show_state {
             egui::SidePanel::right("state").default_width(260.0).show(ctx, |ui| {
                 ui.heading("Состояние");
@@ -230,7 +222,6 @@ impl App {
             });
         }
 
-        // ---------- Раскраска ----------
         if self.show_color_menu {
             let mut open = true;
             let mut dragging = false;
@@ -269,7 +260,6 @@ impl App {
             }
         }
 
-        // ---------- Выделение ----------
         if self.tool == Tool::Select {
             let mut open = true;
             egui::Window::new("Выделение")
@@ -331,7 +321,6 @@ impl App {
             if !open { self.cancel_tool(); }
         }
 
-        // ---------- Сечение ----------
         if self.tool == Tool::Section {
             let mut open = true;
             egui::Window::new("Сечение")
@@ -363,7 +352,6 @@ impl App {
             if !open { self.cancel_tool(); }
         }
 
-        // ---------- Меню полилинии (ПКМ) ----------
         if self.show_polyline_menu {
             if let Some((mx, my)) = self.polyline_menu_pos {
                 let mut open = true;
@@ -384,7 +372,6 @@ impl App {
             } else { self.show_polyline_menu = false; }
         }
 
-        // ---------- ПРОФИЛЬ СЕЧЕНИЯ ----------
         if self.show_slice_window {
             let mut open = true;
             egui::Window::new("Профиль сечения")
@@ -531,7 +518,6 @@ impl App {
             self.show_slice_window = open;
         }
 
-        // ---------- Легенда ----------
         if self.show_legend {
             let mut open = true;
             egui::Window::new("Легенда")
@@ -572,7 +558,6 @@ impl App {
             self.show_legend = open;
         }
 
-        // ---------- Координаты ----------
         {
             let text = match self.cursor_world {
                 Some([x, y, z]) => format!("X: {:.3}   Y: {:.3}   Z: {:.3}", x, y, z),
@@ -588,7 +573,6 @@ impl App {
             painter.galley(rect.min, galley, egui::Color32::WHITE);
         }
 
-        // ---------- Подсказки ----------
         let hr = ctx.available_rect();
         egui::Area::new(egui::Id::new("hints"))
             .fixed_pos(egui::pos2(hr.left() + 12.0, hr.bottom() - 128.0))
@@ -601,8 +585,87 @@ impl App {
                     ui.label("🧲 Привязка — клик по точке или свободно (плоскость земли)");
                     ui.label("⬚ Выделить: рамка / полилиния / DXF / контур");
                     ui.label("📐 Сечение: ЛИНИЯ + ширина → профиль (пан/зум/поворот)");
-                    ui.label("Esc — закрыть окно / отменить инструмент");
+                    ui.label("Esc — закрыть окно / отменить инструмент / закрыть лупу");
+                    ui.label("0 — лупа (стрелки: размер/зум)");
                 });
             });
+
+        // =========================================================
+        // НОВЫЙ КОД: Оверлеи (Увеличенная точка, Микросферы, Лупа)
+        // =========================================================
+
+        // 1. Увеличенная точка при попадании курсора на точку (snap_marker)
+        if let Some(p) = self.snap_marker {
+            let vp = glam::Mat4::from_cols_array_2d(&self.view_proj);
+            let clip = vp * glam::Vec4::new(p.x, p.y, p.z, 1.0);
+            if clip.w > 0.0 {
+                let px = (clip.x / clip.w * 0.5 + 0.5) * self.screen_size[0];
+                let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * self.screen_size[1];
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hover_point")));
+                painter.circle_filled(egui::pos2(px, py), 6.0, egui::Color32::from_rgb(255, 255, 0));
+                painter.circle_stroke(egui::pos2(px, py), 8.0, egui::Stroke::new(2.0, egui::Color32::WHITE));
+            }
+        }
+
+        // 2. Микросферы на поворотных точках полилиний (во всех режимах)
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("poly_vertices")));
+        
+        if let SelectState::Drawing(pts) | SelectState::Closed(pts) = &self.select_state {
+            poly_markers::draw_poly_markers(&painter, pts, &self.view_proj, self.screen_size, egui::Color32::from_rgb(0, 255, 255));
+        }
+        if let SectionState::Drawing(pts) | SectionState::Closed(pts) = &self.section_state {
+            poly_markers::draw_poly_markers(&painter, pts, &self.view_proj, self.screen_size, egui::Color32::from_rgb(255, 165, 0));
+        }
+        for w in &self.walls {
+            poly_markers::draw_poly_markers(&painter, &[w.start, w.end], &self.view_proj, self.screen_size, egui::Color32::from_rgb(255, 204, 0));
+        }
+        for (a, b) in &self.measurements {
+            poly_markers::draw_poly_markers(&painter, &[*a, *b], &self.view_proj, self.screen_size, egui::Color32::from_rgb(255, 0, 255));
+        }
+
+        // 3. Отрисовка Лупы
+        if self.magnifier.active {
+            if let Some(cursor) = self.cursor_screen {
+                let (center, mag_size) = self.magnifier.get_position(cursor, self.screen_size);
+                let mag_rect = egui::Rect::from_center_size(center, egui::vec2(mag_size, mag_size));
+                
+                let mag_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("magnifier")));
+                mag_painter.rect_filled(mag_rect, 6.0, egui::Color32::from_black_alpha(230));
+                mag_painter.rect_stroke(mag_rect, 6.0, egui::Stroke::new(2.0, egui::Color32::YELLOW));
+                
+                if let Some(c) = self.clouds.get(self.active) {
+                    let vp = glam::Mat4::from_cols_array_2d(&self.view_proj);
+                    let step = (c.points.len() / 5000).max(1); // Оптимизация: берем каждую N-ю точку
+                    let center_3d = self.cursor_local.map(|p| glam::Vec3::from(p)).unwrap_or(glam::Vec3::ZERO);
+                    
+                    for p in c.points.iter().step_by(step) {
+                        let pos = glam::Vec3::from(p.position);
+                        if (pos - center_3d).length() < self.magnifier.radius_3d {
+                            let clip = vp * glam::Vec4::new(pos.x, pos.y, pos.z, 1.0);
+                            if clip.w > 0.0 {
+                                let px = (clip.x / clip.w * 0.5 + 0.5) * self.screen_size[0];
+                                let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * self.screen_size[1];
+                                
+                                if mag_rect.contains(egui::pos2(px, py)) {
+                                    let dx = (px - cursor.x) * self.magnifier.zoom;
+                                    let dy = (py - cursor.y) * self.magnifier.zoom;
+                                    let mag_px = cursor.x + dx;
+                                    let mag_py = cursor.y + dy;
+                                    
+                                    if mag_rect.contains(egui::pos2(mag_px, mag_py)) {
+                                        let col = egui::Color32::from_rgb(
+                                            (p.color[0] * 255.0).clamp(0.0, 255.0) as u8,
+                                            (p.color[1] * 255.0).clamp(0.0, 255.0) as u8,
+                                            (p.color[2] * 255.0).clamp(0.0, 255.0) as u8,
+                                        );
+                                        mag_painter.circle_filled(egui::pos2(mag_px, mag_py), 1.5 * self.magnifier.zoom, col);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

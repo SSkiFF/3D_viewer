@@ -48,7 +48,7 @@ impl App {
         self.say("Сечение отменено");
     }
 
-    /// 4 угла коридора вокруг линии (отрисовка в 3D и вырезка)
+    /// 4 угла коридора вокруг линии (для 3D и вырезки)
     pub fn section_corners(&self) -> Option<[Vec3; 4]> {
         if let SectionState::Frame { a, b } = &self.section_state {
             let dx = b.x - a.x; let dy = b.y - a.y;
@@ -101,6 +101,17 @@ impl App {
         self.section_thickness = v.max(0.001);
         self.section_dirty = true;
         self.section_line_dirty = true;
+    }
+
+    /// Сохранить профиль сечения в папку viewer_cuts (по кнопке)
+    pub fn save_section_profile(&mut self) {
+        if self.slice_points.is_empty() { self.say("Сечение пустое — нечего сохранять"); return; }
+        self.section_counter += 1;
+        let name = format!("section{}", self.section_counter);
+        match self.save_profile_file(&name) {
+            Ok(path) => self.say(format!("Профиль сохранён: {}", path.display())),
+            Err(e) => self.say(format!("Ошибка сохранения профиля: {}", e)),
+        }
     }
 
     // ---- инструменты окна профиля ----
@@ -252,7 +263,7 @@ impl App {
                     if n > biggest_n { biggest_n = n; biggest = self.loaded_polys.len() - 1; }
                 }
                 self.select_choose_loaded(biggest);
-                self.say(format!("DXF: контуров {} , выделено {} точек", total, self.select_points.len()));
+                self.say(format!("DXF: контуров {}, выделено {} точек", total, self.select_points.len()));
             }
             Err(e) => self.say(format!("Ошибка DXF: {}", e)),
         }
@@ -307,7 +318,7 @@ impl App {
         self.selection_dirty = true;
     }
 
-    // ================= ВЫРЕЗКА =================
+    // ================= ВЫРЕЗКА + АВТОСОХРАНЕНИЕ =================
     pub(crate) fn cut_region(&self) -> Vec<(f32, f32)> {
         match &self.select_state {
             SelectState::Frame { a, b } => rect_corners(*a, *b).iter().map(|p| (p.x, p.y)).collect(),
@@ -339,18 +350,29 @@ impl App {
             }
         }
         let count = new_pts.len();
+        if count == 0 { self.say("Вырезка пустая — внутри нет точек"); return; }
         self.section_counter += 1;
-        let mut nc = PointCloud::new(format!("{}_выр{}", src_name, self.section_counter));
+        let name = format!("{}_выр{}", src_name, self.section_counter);
+        let mut nc = PointCloud::new(name.clone());
         nc.points = new_pts;
         nc.origin = origin;
         nc.recalc_bounds();
+
+        // Автосохранение на диск в папку рядом с исходником
+        let save_msg = if self.autosave {
+            match self.write_cloud_file(&nc, &name) {
+                Ok(path) => format!(" → сохранено {}", path.display()),
+                Err(e) => format!(" (ошибка сохранения: {})", e),
+            }
+        } else { String::new() };
+
         self.add_cloud(nc);
         if idx < self.visible.len() { self.visible[idx] = false; }
         self.active = self.clouds.len() - 1;
         self.selection.clear(); self.select_points.clear();
         self.selection_dirty = true;
-        self.say(format!("Создано выр{}: {} точек ({})",
-            self.section_counter, count, if inside { "внутри" } else { "снаружи" }));
+        self.say(format!("Создано выр{}: {} точек ({}){}",
+            self.section_counter, count, if inside { "внутри" } else { "снаружи" }, save_msg));
     }
 
     pub fn cut_inside(&mut self) { self.make_cut(true); }

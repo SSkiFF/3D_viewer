@@ -5,6 +5,8 @@ pub mod tools;
 pub mod ui;
 pub mod viewcube;
 pub mod properties;
+pub mod magnifier;
+pub mod poly_markers;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc::{self, Receiver}};
@@ -160,6 +162,10 @@ pub struct App {
     pub(crate) load_rx: Option<Receiver<Result<PointCloud, String>>>,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
     pub temp_status_ref: Option<Arc<Mutex<String>>>,
+    pub magnifier: magnifier::MagnifierState,
+    pub cursor_screen: Option<egui::Pos2>,
+    pub view_proj: [[f32; 4]; 4],
+    pub screen_size: [f32; 2],
 }
 
 fn load_cloud(path: &Path) -> Result<PointCloud, String> {
@@ -215,6 +221,10 @@ impl App {
             show_splash: true, splash_start: Some(Instant::now()),
             show_polyline_menu: false, polyline_menu_pos: None,
             classify_rx: None, load_rx: None, temp_walls_ref: None, temp_status_ref: None,
+            magnifier: magnifier::MagnifierState::default(),
+            cursor_screen: None,
+            view_proj: [[0.0; 4]; 4],
+            screen_size: [1280.0, 720.0],
         }
     }
 
@@ -240,6 +250,17 @@ impl App {
     pub fn clear_log(&mut self) { self.log.clear(); self.last_status.clear(); }
 
     pub fn esc_action(&mut self) {
+        if self.magnifier.active {
+            self.magnifier.active = false;
+            self.say("Лупа закрыта, выделение продолжается");
+            return; // Даёт продолжить выделять
+        }
+        
+        if self.show_shift_dialog { self.show_shift_dialog = false; self.say("Окно сдвига закрыто"); return; }
+        if self.show_polyline_menu {
+            self.show_polyline_menu = false; self.polyline_menu_pos = None;
+            self.say("Меню полилинии закрыто"); return;
+        }
         if self.show_shift_dialog { self.show_shift_dialog = false; self.say("Окно сдвига закрыто"); return; }
         if self.show_polyline_menu {
             self.show_polyline_menu = false; self.polyline_menu_pos = None;
