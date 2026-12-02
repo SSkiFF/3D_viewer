@@ -7,6 +7,7 @@ pub mod viewcube;
 pub mod properties;
 pub mod magnifier;
 pub mod poly_markers;
+pub mod help;
 pub mod ui_overlays;
 
 use std::path::{Path, PathBuf};
@@ -172,6 +173,7 @@ pub struct App {
     pub screen_size: [f32; 2],
     pub section_axis: Option<SectionAxis>,
     pub show_section_axis_dialog: bool,
+	pub show_help: bool,
 }
 
 fn load_cloud(path: &Path) -> Result<PointCloud, String> {
@@ -233,6 +235,7 @@ impl App {
 			screen_size: [1280.0, 720.0],
             section_axis: None,
             show_section_axis_dialog: false,
+            show_help: false,
         }
     }
 

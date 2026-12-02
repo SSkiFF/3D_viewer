@@ -1,9 +1,8 @@
 use super::*;
 
-/// Отрисовка всех оверлеев поверх основного UI:
+/// Оверлеи поверх 3D-вида:
 /// - координаты курсора (правый нижний угол)
-/// - подсказки (левый нижний угол)
-/// - увеличенная точка при наведении (snap_marker) — только в 3D-виде
+/// - увеличенная точка при наведении (только в 3D-виде, не поверх окон)
 /// - микросферы 3px на вершинах полилиний
 /// - лупа (квадратная с жёлтым кантом)
 pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
@@ -23,27 +22,8 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         painter.galley(rect.min, galley, egui::Color32::WHITE);
     }
 
-    // 2. Подсказки
-    let hr = ctx.available_rect();
-    egui::Area::new(egui::Id::new("hints"))
-        .fixed_pos(egui::pos2(hr.left() + 12.0, hr.bottom() - 128.0))
-        .order(egui::Order::Foreground)
-        .show(ctx, |ui| {
-            egui::Frame::popup(&ctx.style()).show(ui, |ui| {
-                ui.label("ЛКМ — вращение / инструмент");
-                ui.label("ПКМ/СКМ — панорама, колесо — зум/полёт");
-                ui.label("2×ЛКМ — центр вращения, W/S/A/D/Q/E — полёт");
-                ui.label("🧲 Привязка — клик по точке или свободно (плоскость земли)");
-                ui.label("⬚ Выделить: рамка / полилиния / DXF / контур");
-                ui.label("📐 Сечение: ось X/Y/H + ЛИНИЯ + ширина → профиль");
-                ui.label("Esc — закрыть окно / отменить инструмент / закрыть лупу");
-                ui.label("0 — лупа (стрелки: размер/зум, Shift+↑↓: глубина)");
-            });
-        });
-
-    // 3. Увеличенная точка при попадании курсора на точку (snap_marker).
-    //    ВАЖНО: рисуем ТОЛЬКО когда курсор в 3D-виде, а не над окнами/панелями egui.
-    //    В egui 0.29 используем is_pointer_over_area()
+    // 2. Увеличенная точка при попадании курсора на точку (snap_marker).
+    //    Рисуем ТОЛЬКО когда курсор в 3D-виде, а не над окнами/панелями egui.
     let over_ui = ctx.is_pointer_over_area();
     if !over_ui {
         if let Some(p) = app.snap_marker {
@@ -59,7 +39,7 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         }
     }
 
-    // 4. Микросферы 3px на поворотных точках полилиний (во всех режимах)
+    // 3. Микросферы 3px на поворотных точках полилиний (во всех режимах)
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("poly_vertices")));
 
     if let SelectState::Drawing(pts) | SelectState::Closed(pts) = &app.select_state {
@@ -75,7 +55,7 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         poly_markers::draw_poly_markers(&painter, &[*a, *b], &app.view_proj, app.screen_size, egui::Color32::from_rgb(255, 0, 255));
     }
 
-    // 5. Лупа: квадратная с жёлтым кантом, увеличение вокруг курсора
+    // 4. Лупа: квадратная с жёлтым кантом, увеличение вокруг курсора
     if app.magnifier.active {
         if let Some(cursor) = app.cursor_screen {
             let (center, mag_size) = app.magnifier.get_position(cursor, app.screen_size);
@@ -84,7 +64,6 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
             let mag_rect = egui::Rect::from_center_size(center, egui::vec2(mag_size, mag_size));
             let mag_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("magnifier")));
 
-            // Фон + квадратный жёлтый кант
             mag_painter.rect_filled(mag_rect, 6.0, egui::Color32::from_black_alpha(235));
             mag_painter.rect_stroke(mag_rect, 6.0, egui::Stroke::new(2.0_f32, egui::Color32::YELLOW));
 
@@ -93,8 +72,6 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
                 let step = (c.points.len() / 20_000).max(1);
                 let z = app.magnifier.zoom;
                 let r3d = app.magnifier.radius_3d;
-
-                // 3D позиция курсора для фильтрации по глубине
                 let cursor_3d = app.cursor_local.map(|p| glam::Vec3::from(p)).unwrap_or(glam::Vec3::ZERO);
 
                 for p in c.points.iter().step_by(step) {
@@ -117,7 +94,6 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
                     mag_painter.circle_filled(egui::pos2(mx, my), (1.5 * z).min(6.0), col);
                 }
             }
-            // Прицел в центре лупы
             mag_painter.line_segment(
                 [egui::pos2(center.x - 6.0, center.y), egui::pos2(center.x + 6.0, center.y)],
                 egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 80, 80)));

@@ -117,6 +117,7 @@ impl App {
                 if ui.button("📊 Состояние").clicked() { self.show_state = !self.show_state; }
                 if ui.button("🗂 Легенда").clicked() { self.show_legend = !self.show_legend; }
                 if ui.button("📋 Свойства").clicked() { self.show_props = !self.show_props; }
+                if ui.button("📖 Справка").clicked() { self.show_help = !self.show_help; }
             });
         });
 
@@ -569,5 +570,6 @@ impl App {
 
         // Оверлеи (координаты, подсказки, лупа, маркеры, hover-точка)
         crate::app::ui_overlays::draw_overlays(self, ctx);
+	crate::app::help::show(self, ctx);
     }
 }

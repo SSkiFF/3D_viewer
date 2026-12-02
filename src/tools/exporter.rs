@@ -23,8 +23,8 @@ pub fn export_walls_to_dxf(walls: &[WallPolyline], path: &Path) -> Result<()> {
 }
 
 /// Экспорт профиля сечения в DXF (R2000).
-/// Точки среза — крестики из Line (видны в любом CAD).
-/// Измерения — линии между отмеченными точками.
+/// Точки среза — настоящие POINT (dxf::entities::ModelPoint), PDMODE=32 (кружок).
+/// Измерения — LINE между отмеченными точками.
 /// Горизонталь = t (расстояние вдоль линии), вертикаль = z (высота).
 pub fn export_section_to_dxf(
     points: &[SlicePoint],
@@ -35,32 +35,18 @@ pub fn export_section_to_dxf(
         return Err(anyhow::anyhow!("Сечение пустое — нечего экспортировать"));
     }
     let mut drawing = Drawing::new();
-    // R2000: чтобы все сущности писались корректно
     drawing.header.version = dxf::enums::AcadVersion::R2000;
+    // Чтобы POINT отображались кружками в AutoCAD
+    drawing.header.point_display_mode = 32;
 
-    // Размер крестика относительно размаха профиля
-    let mut t_min = f32::MAX; let mut t_max = f32::MIN;
-    let mut z_min = f32::MAX; let mut z_max = f32::MIN;
-    for p in points {
-        t_min = t_min.min(p.t); t_max = t_max.max(p.t);
-        z_min = z_min.min(p.z); z_max = z_max.max(p.z);
-    }
-    let span = ((t_max - t_min).max(z_max - z_min)).max(0.01);
-    let cs = (span * 0.003).max(0.0005) as f64;
-
-    // Точки среза: крестики (2 Line на точку), с ограничением количества
-    let stride = (points.len() / 24_000).max(1);
+    // Точки среза как объекты POINT
+    let stride = (points.len() / 50_000).max(1);
+    let mut n_pts = 0usize;
     for p in points.iter().step_by(stride) {
-        let x = p.t as f64; let y = p.z as f64;
-        let mut l1 = Line::default();
-        l1.p1 = dxf::Point::new(x - cs, y, 0.0);
-        l1.p2 = dxf::Point::new(x + cs, y, 0.0);
-        drawing.add_entity(Entity::new(EntityType::Line(l1)));
-
-        let mut l2 = Line::default();
-        l2.p1 = dxf::Point::new(x, y - cs, 0.0);
-        l2.p2 = dxf::Point::new(x, y + cs, 0.0);
-        drawing.add_entity(Entity::new(EntityType::Line(l2)));
+        let mp = dxf::entities::ModelPoint::new(dxf::Point::new(p.t as f64, p.z as f64, 0.0));
+        drawing.add_entity(Entity::new(EntityType::ModelPoint(mp)));
+        n_pts += 1;
+        if n_pts >= 50_000 { break; }
     }
 
     // Линии измерений
