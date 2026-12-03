@@ -252,7 +252,7 @@ impl RenderState {
                 targets: &[Some(ColorTargetState { format: config.format, blend: Some(BlendState::REPLACE), write_mask: ColorWrites::ALL })],
             }),
             primitive: PrimitiveState { topology: PrimitiveTopology::PointList, ..Default::default() },
-            depth_stencil: Some(&depth_points),
+            depth_stencil: Some(depth_points),
             multisample: MultisampleState::default(), multiview: None, cache: None,
         });
         let line_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -273,7 +273,7 @@ impl RenderState {
                 targets: &[Some(ColorTargetState { format: config.format, blend: Some(BlendState::REPLACE), write_mask: ColorWrites::ALL })],
             }),
             primitive: PrimitiveState { topology: PrimitiveTopology::LineList, ..Default::default() },
-            depth_stencil: Some(&depth_lines),
+            depth_stencil: Some(depth_lines),
             multisample: MultisampleState::default(), multiview: None, cache: None,
         });
         let depth_texture = Self::make_depth(&device, config.width, config.height);
