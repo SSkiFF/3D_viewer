@@ -599,25 +599,21 @@ fn main() -> anyhow::Result<()> {
     #[allow(deprecated)]
     let window = Arc::new(event_loop.create_window(attrs)?);
 
-    // Загрузка иконки окна из icon.ico (все размеры: 16, 32, 48, 64, 128, 256)
-let icon_bytes: &[u8] = include_bytes!("../icon.ico");
-let cursor = std::io::Cursor::new(icon_bytes);
-if let Ok(icon_dir) = ico::IconDir::read(cursor) {
-    if let Ok(icon_dir) = ico::IconDir::read(icon_file) {
-        // Берём наибольшую доступную картинку
-        if let Some(entry) = icon_dir.entries().iter().max_by_key(|e| e.width()) {
-            if let Ok(img) = entry.decode() {
-                if let Ok(winit_icon) = winit::window::Icon::from_rgba(
-                    img.rgba_data().to_vec(),
-                    img.width() as u32,
-                    img.height() as u32,
-                ) {
-                    window.set_window_icon(Some(winit_icon));
-                }
-            }
-        }
-    }
-}
+	// Иконка окна из вшитого icon.ico (работает даже если файл удалён после сборки)
+	const ICON_ICO: &[u8] = include_bytes!("../icon.ico");
+	if let Ok(icon_dir) = ico::IconDir::read(std::io::Cursor::new(ICON_ICO)) {
+		if let Some(entry) = icon_dir.entries().iter().max_by_key(|e| e.width()) {
+			if let Ok(img) = entry.decode() {
+				if let Ok(winit_icon) = winit::window::Icon::from_rgba(
+					img.rgba_data().to_vec(),
+					img.width() as u32,
+					img.height() as u32,
+				) {
+                window.set_window_icon(Some(winit_icon));
+				}
+			}
+		}
+	}
     if let Ok(icon) = winit::window::Icon::from_rgba(icon_pixels, 64, 64) {
         window.set_window_icon(Some(icon));
     }
