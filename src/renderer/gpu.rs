@@ -130,6 +130,7 @@ pub struct RenderState {
     line_pipeline: RenderPipeline,
     uniform_buffer: Buffer,
     uniform_bind_group: BindGroup,
+    depth_texture: Texture,
     tiles: Vec<Vec<Tile>>,
     plans: Vec<Option<TilePlan>>,
     cursors: Vec<usize>,
@@ -149,6 +150,17 @@ pub struct RenderState {
 }
 
 impl RenderState {
+    fn make_depth(device: &Device, w: u32, h: u32) -> Texture {
+        device.create_texture(&TextureDescriptor {
+            label: Some("depth"),
+            size: Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
+            format: TextureFormat::Depth32Float,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+    }
+
     pub async fn new(window: Arc<winit::window::Window>) -> Self {
         let instance = Instance::new(InstanceDescriptor { backends: Backends::all(), ..Default::default() });
         let surface = instance.create_surface(window.clone()).unwrap();
@@ -207,7 +219,22 @@ impl RenderState {
         let pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("pl"), bind_group_layouts: &[&bgl], push_constant_ranges: &[],
         });
-        // ПРОСТОЙ РЕНДЕР ТОЧЕК: PointList, 1 вершина = 1 точка
+        // ГЛУБИНА для точек: корректное перекрытие тайлов
+        let depth_points = DepthStencilState {
+            format: TextureFormat::Depth32Float,
+            depth_write_enabled: true.into(),
+            depth_compare: CompareFunction::Less,
+            stencil: StencilState::default(),
+            bias: DepthBiasState::default(),
+        };
+        // Линии рисуем ВСЕГДА поверх облака (иначе они прячутся за точками)
+        let depth_lines = DepthStencilState {
+            format: TextureFormat::Depth32Float,
+            depth_write_enabled: false.into(),
+            depth_compare: CompareFunction::Always,
+            stencil: StencilState::default(),
+            bias: DepthBiasState::default(),
+        };
         let point_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("points"), layout: Some(&pl),
             vertex: VertexState {
@@ -225,7 +252,8 @@ impl RenderState {
                 targets: &[Some(ColorTargetState { format: config.format, blend: Some(BlendState::REPLACE), write_mask: ColorWrites::ALL })],
             }),
             primitive: PrimitiveState { topology: PrimitiveTopology::PointList, ..Default::default() },
-            depth_stencil: None, multisample: MultisampleState::default(), multiview: None, cache: None,
+            depth_stencil: Some(&depth_points),
+            multisample: MultisampleState::default(), multiview: None, cache: None,
         });
         let line_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("lines"), layout: Some(&pl),
@@ -245,12 +273,14 @@ impl RenderState {
                 targets: &[Some(ColorTargetState { format: config.format, blend: Some(BlendState::REPLACE), write_mask: ColorWrites::ALL })],
             }),
             primitive: PrimitiveState { topology: PrimitiveTopology::LineList, ..Default::default() },
-            depth_stencil: None, multisample: MultisampleState::default(), multiview: None, cache: None,
+            depth_stencil: Some(&depth_lines),
+            multisample: MultisampleState::default(), multiview: None, cache: None,
         });
+        let depth_texture = Self::make_depth(&device, config.width, config.height);
         Self {
             surface, device, queue, config, hardware,
             point_pipeline, line_pipeline,
-            uniform_buffer, uniform_bind_group,
+            uniform_buffer, uniform_bind_group, depth_texture,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
             budget: 6_000_000.0,
             selection_chunks: Vec::new(),
@@ -270,6 +300,7 @@ impl RenderState {
             self.config.width = s.width.max(1).min(max_dim);
             self.config.height = s.height.max(1).min(max_dim);
             self.surface.configure(&self.device, &self.config);
+            self.depth_texture = Self::make_depth(&self.device, self.config.width, self.config.height);
         }
     }
 
@@ -438,6 +469,7 @@ impl RenderState {
     ) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
+        let depth_view = self.depth_texture.create_view(&TextureViewDescriptor::default());
         let vp = camera.build_view_projection_matrix();
         let uniforms = Uniforms {
             view_proj: vp.to_cols_array_2d(),
@@ -488,7 +520,12 @@ impl RenderState {
                     view: &view, resolve_target: None,
                     ops: Operations { load: LoadOp::Clear(wgpu::Color { r: 0.10, g: 0.10, b: 0.12, a: 1.0 }), store: StoreOp::Store },
                 })],
-                depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None,
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(Operations { load: LoadOp::Clear(1.0), store: StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                occlusion_query_set: None, timestamp_writes: None,
             });
             rp.set_pipeline(&self.point_pipeline);
             rp.set_bind_group(0, &self.uniform_bind_group, &[]);

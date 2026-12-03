@@ -566,6 +566,10 @@ impl App {
                         ui.label(format!("Активное: {}", c.name));
                         ui.label(format!("Точек: {}", c.points.len()));
                     }
+					                    ui.separator();
+                    ui.add_enabled_ui(!self.selection.is_empty(), |ui| {
+                        if ui.button("💾 Экспорт выбранных").clicked() { self.export_selection(); }
+                    });
                 });
             self.show_legend = open;
         }

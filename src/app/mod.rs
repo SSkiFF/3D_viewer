@@ -649,4 +649,60 @@ impl App {
             Err(e) => self.say(format!("Ошибка экспорта DXF: {}", e)),
         }
     }
+	    /// Запись облака в указанный путь (LAS)
+    fn write_cloud_to(&self, cloud: &PointCloud, path: &Path) -> Result<(), String> {
+        let mut builder = las::Builder::from(las::Header::default());
+        builder.version = las::Version::new(1, 2);
+        builder.point_format = las::point::Format::new(3).map_err(|e| e.to_string())?;
+        builder.transforms.x.offset = cloud.origin[0];
+        builder.transforms.y.offset = cloud.origin[1];
+        builder.transforms.z.offset = cloud.origin[2];
+        builder.transforms.x.scale = 0.001;
+        builder.transforms.y.scale = 0.001;
+        builder.transforms.z.scale = 0.001;
+        let header = builder.into_header().map_err(|e| e.to_string())?;
+        let mut w = las::Writer::from_path(path, header).map_err(|e| e.to_string())?;
+        for p in &cloud.points {
+            let pt = las::Point {
+                x: p.position[0] as f64 + cloud.origin[0],
+                y: p.position[1] as f64 + cloud.origin[1],
+                z: p.position[2] as f64 + cloud.origin[2],
+                color: Some(las::Color {
+                    red: (p.color[0] * 65535.0).clamp(0.0, 65535.0) as u16,
+                    green: (p.color[1] * 65535.0).clamp(0.0, 65535.0) as u16,
+                    blue: (p.color[2] * 65535.0).clamp(0.0, 65535.0) as u16,
+                }),
+                ..Default::default()
+            };
+            w.write(pt).map_err(|e| e.to_string())?;
+        }
+        w.close().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn export_selection(&mut self) {
+        if self.selection.is_empty() { self.say("Нет выделенных точек"); return; }
+        let (origin, name, pts) = {
+            let c = &self.clouds[self.active];
+            let pts: Vec<Point> = self.selection.iter().filter_map(|&i| c.points.get(i).copied()).collect();
+            (c.origin, c.name.clone(), pts)
+        };
+        if pts.is_empty() { self.say("Нет выделенных точек"); return; }
+        let mut nc = PointCloud::new(format!("{}_выбор", name));
+        nc.points = pts;
+        nc.origin = origin;
+        nc.recalc_bounds();
+        let desktop = std::env::var("USERPROFILE")
+            .map(|h| PathBuf::from(h).join("Desktop"))
+            .unwrap_or_else(|_| PathBuf::from("."));
+        let mut dlg = rfd::FileDialog::new()
+            .set_file_name(format!("{}_выбор.las", name))
+            .add_filter("LAS", &["las"]);
+        if desktop.exists() { dlg = dlg.set_directory(&desktop); }
+        let Some(path) = dlg.save_file() else { return; };
+        match self.write_cloud_to(&nc, &path) {
+            Ok(_) => self.say(format!("Экспортировано {} точек: {}", nc.points.len(), path.display())),
+            Err(e) => self.say(format!("Ошибка экспорта: {}", e)),
+        }
+    }
 }

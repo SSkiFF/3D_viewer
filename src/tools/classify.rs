@@ -24,6 +24,8 @@ pub const CLASS_COLORS: [[f32; 3]; 8] = [
 ];
 
 /// Геометрическая классификация: DEM (мин-Z по сетке) + высота над рельефом + профиль столбца.
+/// Ключевое отличие от старой версии: здания определяются по ВЫСОКОМУ столбцу и ВЫСОКОЙ
+/// плотности точек в ячейке на ЛЮБОЙ высоте, а не только у крыши.
 pub fn classify(points: &[Point], min: [f32; 3], max: [f32; 3]) -> Vec<u8> {
     let cell = 1.0f32;
     let nx = (((max[0] - min[0]) / cell).ceil() as usize).max(1) + 1;
@@ -51,21 +53,24 @@ pub fn classify(points: &[Point], min: [f32; 3], max: [f32; 3]) -> Vec<u8> {
     points.par_iter().map(|p| {
         let i = idx_of(p);
         let g = dem[i];
-        let h = p.position[2] - g;
-        let colh = maxz[i] - g;
-        let c = count[i];
+        let h = p.position[2] - g;      // высота над рельефом в этой ячейке
+        let colh = maxz[i] - g;         // высота всего столбца точек
+        let c = count[i];               // плотность в ячейке
         let cls: u8 = if h < -0.5 {
-            2
-        } else if h > 40.0 {
-            1
+            2                            // шум ниже земли
+        } else if h > 30.0 {
+            1                            // шум выше 30 м
         } else if h <= 0.3 {
+            // на уровне земли: люки — низкая интенсивность и редкие точки
             if p.intensity < 0.15 && c < 50 { 5 } else { 3 }
-        } else if h <= 2.0 {
-            if c > 200 { 6 } else { 7 }
-        } else if colh > 2.5 && (p.position[2] > maxz[i] - 0.5 || c > 500) {
-            4
+        } else if colh > 2.5 && c > 250 {
+            4                            // ЗДАНИЕ: высокий плотный столбец (стена на любой высоте)
+        } else if h > 1.5 {
+            3                            // высокое, но разреженное — крона деревьев
+        } else if c > 200 {
+            6                            // низкое и плотное — машина
         } else {
-            3
+            7                            // низкое и разреженное — человек
         };
         cls
     }).collect()
