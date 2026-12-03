@@ -600,7 +600,7 @@ fn main() -> anyhow::Result<()> {
     let window = Arc::new(event_loop.create_window(attrs)?);
 
 	// Иконка окна из вшитого icon.ico (работает даже если файл удалён после сборки)
-	const ICON_ICO: &[u8] = include_bytes!("../icon.ico");
+	const ICON_ICO: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icon.ico"));
 	if let Ok(icon_dir) = ico::IconDir::read(std::io::Cursor::new(ICON_ICO)) {
 		if let Some(entry) = icon_dir.entries().iter().max_by_key(|e| e.width()) {
 			if let Ok(img) = entry.decode() {
