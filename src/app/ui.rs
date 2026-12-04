@@ -117,6 +117,7 @@ impl App {
                 if ui.button("📊 Состояние").clicked() { self.show_state = !self.show_state; }
                 if ui.button("🗂 Легенда").clicked() { self.show_legend = !self.show_legend; }
                 if ui.button("📋 Свойства").clicked() { self.show_props = !self.show_props; }
+				if ui.button("🗺 План").clicked() { self.show_plan_window = !self.show_plan_window; }
                 if ui.button("📖 Справка").clicked() { self.show_help = !self.show_help; }
 				if ui.button("📗 Полная справка").clicked() { self.show_full_help = !self.show_full_help; }
             });
@@ -573,7 +574,35 @@ impl App {
                 });
             self.show_legend = open;
         }
-
+        if self.show_plan_window {
+            let mut open = true;
+            egui::Window::new("🗺 План (DTM)")
+                .open(&mut open).movable(true).collapsible(true)
+                .default_pos(egui::pos2(420.0, 200.0)).default_size(egui::vec2(320.0, 210.0))
+                .show(ctx, |ui| {
+                    ui.label("Отсечь всё выше рельефа на высоту:");
+                    ui.horizontal(|ui| {
+                        if ui.add_sized([150.0, 18.0], egui::Slider::new(&mut self.plan_height, 0.01..=5.0).show_value(false)).changed() {}
+                        ui.add(egui::DragValue::new(&mut self.plan_height).speed(0.05).suffix(" м").clamp_range(0.01..=5.0));
+                    });
+                    ui.checkbox(&mut self.plan_thin, "Прореживание");
+                    ui.add_enabled_ui(self.plan_thin, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Шаг:");
+                            ui.add_sized([140.0, 18.0], egui::Slider::new(&mut self.plan_spacing, 0.01..=5.0).show_value(false));
+                            ui.add(egui::DragValue::new(&mut self.plan_spacing).speed(0.05).suffix(" м").clamp_range(0.01..=5.0));
+                        });
+                    });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("💾 GeoTIFF").clicked() { self.export_plan_geotiff(); }
+                        if ui.button("💾 LAS").clicked() { self.export_plan_las(); }
+                        if ui.button("💾 DXF").clicked() { self.export_plan_dxf(); }
+                    });
+                    ui.label(egui::RichText::new("Ровные поля режутся до 1 точки/ячейка; углы, стены и перепады сохраняются целиком.").weak().small());
+                });
+            self.show_plan_window = open;
+        }
         // Оверлеи (координаты, подсказки, лупа, маркеры, hover-точка)
         crate::app::ui_overlays::draw_overlays(self, ctx);
 	crate::app::help::show(self, ctx);

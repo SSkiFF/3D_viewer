@@ -7,6 +7,7 @@ pub mod viewcube;
 pub mod properties;
 pub mod magnifier;
 pub mod poly_markers;
+pub mod dtm;
 pub mod help;
 pub mod ui_overlays;
 
@@ -173,6 +174,10 @@ pub struct App {
     pub screen_size: [f32; 2],
     pub section_axis: Option<SectionAxis>,
     pub show_section_axis_dialog: bool,
+	pub show_plan_window: bool,
+    pub plan_height: f32,
+    pub plan_thin: bool,
+    pub plan_spacing: f32,
 	pub show_help: bool,
 	pub show_full_help: bool,
 }
@@ -236,6 +241,10 @@ impl App {
 			screen_size: [1280.0, 720.0],
             section_axis: Some(SectionAxis::Horizontal),
             show_section_axis_dialog: false,
+            show_plan_window: false,
+            plan_height: 0.5,
+            plan_thin: false,
+            plan_spacing: 0.5,
             show_help: false,
 			show_full_help: false,
         }
@@ -263,6 +272,7 @@ impl App {
     pub fn clear_log(&mut self) { self.log.clear(); self.last_status.clear(); }
 
     pub fn esc_action(&mut self) {
+		if self.show_plan_window { self.show_plan_window = false; self.say("Окно плана закрыто"); return; }
 		if self.show_section_axis_dialog { self.show_section_axis_dialog = false; self.say("Выбор оси отменён"); return; }
         if self.magnifier.active { self.magnifier.active = false; self.say("Лупа закрыта, выделение продолжается"); return; }
         if self.show_shift_dialog { self.show_shift_dialog = false; self.say("Окно сдвига закрыто"); return; }
@@ -628,6 +638,58 @@ impl App {
         match res {
             Ok(_) => self.say(format!("Экспортировано {} точек в {}", n, ext.to_uppercase())),
             Err(e) => self.say(format!("Ошибка экспорта: {}", e)),
+        }
+    }
+
+    pub fn plan_points(&self) -> Vec<Point> {
+        let c = match self.clouds.get(self.active) { Some(c) => c, None => return Vec::new() };
+        let mut pts = dtm::plan_cut(&c.points, c.origin, c.bounds_min, c.bounds_max, self.plan_height);
+        if self.plan_thin {
+            pts = dtm::adaptive_thin(&pts, c.bounds_min, c.bounds_max, self.plan_spacing);
+        }
+        pts
+    }
+
+    pub fn export_plan_geotiff(&mut self) {
+        let pts = self.plan_points();
+        if pts.is_empty() { self.say("План пуст"); return; }
+        let (mn, mx) = { let c = &self.clouds[self.active]; (c.bounds_min, c.bounds_max) };
+        let desktop = std::env::var("USERPROFILE").map(|h| PathBuf::from(h).join("Desktop")).unwrap_or_else(|_| PathBuf::from("."));
+        let mut dlg = rfd::FileDialog::new().add_filter("GeoTIFF", &["tif", "tiff"]).set_file_name("plan.tif");
+        if desktop.exists() { dlg = dlg.set_directory(&desktop); }
+        let Some(path) = dlg.save_file() else { return; };
+        match dtm::write_geotiff(&pts, mn, mx, 0.1, &path) {
+            Ok(_) => self.say(format!("GeoTIFF сохранён: {}", path.display())),
+            Err(e) => self.say(format!("Ошибка GeoTIFF: {}", e)),
+        }
+    }
+
+    pub fn export_plan_las(&mut self) {
+        let pts = self.plan_points();
+        if pts.is_empty() { self.say("План пуст"); return; }
+        let (origin, name) = { let c = &self.clouds[self.active]; (c.origin, c.name.clone()) };
+        let mut nc = PointCloud::new(format!("{}_план", name));
+        nc.points = pts; nc.origin = origin; nc.recalc_bounds();
+        let desktop = std::env::var("USERPROFILE").map(|h| PathBuf::from(h).join("Desktop")).unwrap_or_else(|_| PathBuf::from("."));
+        let mut dlg = rfd::FileDialog::new().add_filter("LAS", &["las"]).set_file_name("plan.las");
+        if desktop.exists() { dlg = dlg.set_directory(&desktop); }
+        let Some(path) = dlg.save_file() else { return; };
+        match dtm::write_las(&nc, &path) {
+            Ok(_) => self.say(format!("LAS плана сохранён: {}", path.display())),
+            Err(e) => self.say(format!("Ошибка LAS: {}", e)),
+        }
+    }
+
+    pub fn export_plan_dxf(&mut self) {
+        let pts = self.plan_points();
+        if pts.is_empty() { self.say("План пуст"); return; }
+        let desktop = std::env::var("USERPROFILE").map(|h| PathBuf::from(h).join("Desktop")).unwrap_or_else(|_| PathBuf::from("."));
+        let mut dlg = rfd::FileDialog::new().add_filter("DXF", &["dxf"]).set_file_name("plan.dxf");
+        if desktop.exists() { dlg = dlg.set_directory(&desktop); }
+        let Some(path) = dlg.save_file() else { return; };
+        match dtm::export_plan_dxf(&pts, &path) {
+            Ok(_) => self.say(format!("DXF плана сохранён: {}", path.display())),
+            Err(e) => self.say(format!("Ошибка DXF: {}", e)),
         }
     }
 

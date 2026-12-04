@@ -1,13 +1,14 @@
 use crate::data::point_cloud::Point;
+use crate::tools::dtm;
 use rayon::prelude::*;
 
 pub const CLASS_NAMES: [&str; 8] = [
     "",
     "Шум выше рельефа",
     "Шум ниже рельефа",
-    "Рельеф / деревья",
+    "Рельеф (земля)",
     "Здания",
-    "Люки",
+    "Деревья / растительность",
     "Машины",
     "Люди / подвижные",
 ];
@@ -18,59 +19,59 @@ pub const CLASS_COLORS: [[f32; 3]; 8] = [
     [0.5, 0.0, 0.0],
     [0.0, 0.6, 0.1],
     [1.0, 0.55, 0.0],
-    [1.0, 1.0, 0.0],
+    [0.0, 0.8, 0.0],
     [0.0, 0.5, 1.0],
     [1.0, 0.0, 1.0],
 ];
 
-/// Геометрическая классификация: DEM (мин-Z по сетке) + высота над рельефом + профиль столбца.
-/// Ключевое отличие от старой версии: здания определяются по ВЫСОКОМУ столбцу и ВЫСОКОЙ
-/// плотности точек в ячейке на ЛЮБОЙ высоте, а не только у крыши.
+/// Классификация. Ключевые признаки ячейки (сетка 0.5 м):
+///  minz−ground — есть ли опора на землю (стена здания = 0, крона дерева > 1.2 м);
+///  colh        — высота столбца;
+///  density     — число точек.
+/// Шум относительно УСТОЙЧИВОГО (открытого) DEM, а не сырого minZ.
 pub fn classify(points: &[Point], min: [f32; 3], max: [f32; 3]) -> Vec<u8> {
-    let cell = 1.0f32;
-    let nx = (((max[0] - min[0]) / cell).ceil() as usize).max(1) + 1;
-    let ny = (((max[1] - min[1]) / cell).ceil() as usize).max(1) + 1;
-    let ncells = nx * ny;
+    let cell = 0.5f32;
+    let (ground, g) = dtm::build_ground(points, min, max, cell);
+    let nx = g.nx; let ny = g.ny;
 
-    let mut dem = vec![f32::MAX; ncells];
-    let mut maxz = vec![f32::MIN; ncells];
-    let mut count = vec![0u32; ncells];
-
-    let idx_of = |p: &Point| -> usize {
-        let ix = (((p.position[0] - min[0]) / cell).floor() as usize).min(nx - 1);
-        let iy = (((p.position[1] - min[1]) / cell).floor() as usize).min(ny - 1);
-        iy * nx + ix
-    };
-
+    // Признаки ячеек: count, minz, maxz
+    let mut cnt = vec![0u32; nx * ny];
+    let mut mnz = vec![f32::MAX; nx * ny];
+    let mut mxz = vec![f32::MIN; nx * ny];
     for p in points {
-        let i = idx_of(p);
-        let z = p.position[2];
-        if z < dem[i] { dem[i] = z; }
-        if z > maxz[i] { maxz[i] = z; }
-        count[i] += 1;
+        let i = dtm::cell_of(&g, p.position[0], p.position[1]);
+        cnt[i] += 1;
+        if p.position[2] < mnz[i] { mnz[i] = p.position[2]; }
+        if p.position[2] > mxz[i] { mxz[i] = p.position[2]; }
     }
 
     points.par_iter().map(|p| {
-        let i = idx_of(p);
-        let g = dem[i];
-        let h = p.position[2] - g;      // высота над рельефом в этой ячейке
-        let colh = maxz[i] - g;         // высота всего столбца точек
-        let c = count[i];               // плотность в ячейке
+        let i = dtm::cell_of(&g, p.position[0], p.position[1]);
+        let gr = if ground[i].is_nan() { mnz[i] } else { ground[i] };
+        let h = p.position[2] - gr;
+        let colh = if mxz[i] > mnz[i] { mxz[i] - mnz[i] } else { 0.0 };
+        let base = mnz[i] - gr; // насколько низ ячейки приподнят над землёй
+        let c = cnt[i];
         let cls: u8 = if h < -0.5 {
-            2                            // шум ниже земли
-        } else if h > 30.0 {
-            1                            // шум выше 30 м
-        } else if h <= 0.3 {
-            // на уровне земли: люки — низкая интенсивность и редкие точки
-            if p.intensity < 0.15 && c < 50 { 5 } else { 3 }
-        } else if colh > 2.5 && c > 250 {
-            4                            // ЗДАНИЕ: высокий плотный столбец (стена на любой высоте)
-        } else if h > 1.5 {
-            3                            // высокое, но разреженное — крона деревьев
-        } else if c > 200 {
-            6                            // низкое и плотное — машина
+            2
+        } else if h > 25.0 {
+            1
+        } else if c < 5 && h > 3.0 {
+            1 // одинокая «подвешенная» точка
+        } else if colh < 0.4 && h < 0.4 {
+            3
+        } else if base > 1.2 && colh > 1.0 {
+            5 // парящая крона → дерево
+        } else if colh > 2.5 && base < 0.6 {
+            4 // стена от земли → здание
+        } else if colh >= 0.6 && colh <= 2.5 && c > 80 {
+            6 // плотный низкий объект → машина
+        } else if colh >= 0.6 && colh <= 2.5 {
+            7 // разреженный низкий → человек
+        } else if h > 5.0 {
+            1
         } else {
-            7                            // низкое и разреженное — человек
+            3
         };
         cls
     }).collect()
