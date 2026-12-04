@@ -336,7 +336,7 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
     points.par_iter().enumerate().map(|(k,p)| {
         let i=cell_index(&p.position,&min,cell,nx,ny);
         let nz=p.position[2]-dtm[i];
-        if nz<-0.6 {return 2;}
+        if nz < -0.6 {return 2;}
         if nz>40.0 {return 1;}
         if labels[k]==1 {return 1;}
         if nz<=ET+ES*slope[i] {return 3;}
