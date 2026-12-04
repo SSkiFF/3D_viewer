@@ -537,19 +537,19 @@ impl App {
                 .open(&mut open).movable(true).collapsible(true)
                 .default_pos(egui::pos2(300.0, 96.0)).default_size(egui::vec2(260.0, 320.0))
                 .show(ctx, |ui| {
-                    if self.classified {
-                        ui.label(egui::RichText::new("Классы (чекбокс = видимость)").strong());
-                        let mut changed = false;
-                        for k in 1..8 {
-                            ui.horizontal(|ui| {
-                                Self::swatch(ui, Self::class_color(k));
-                                if ui.checkbox(&mut self.class_visible[k],
-                                    format!("{} ({})", classify::CLASS_NAMES[k], self.class_counts[k])).changed() { changed = true; }
-                            });
-                        }
-                        if changed { self.rebuild_display(); }
-                        ui.separator();
-                    } else {
+if self.classified {
+    ui.label(egui::RichText::new("Классы (чекбокс = видимость)").strong());
+    let mut changed = false;
+    for &k in &[1usize, 3] {
+        ui.horizontal(|ui| {
+            Self::swatch(ui, Self::class_color(k));
+            if ui.checkbox(&mut self.class_visible[k],
+                format!("{} ({})", classify::CLASS_NAMES[k], self.class_counts[k])).changed() { changed = true; }
+        });
+    }
+    if changed { self.rebuild_display(); }
+    ui.separator();
+} else {
                         let mname = match self.color_mode {
                             ColorMode::Rgb => "Облако (RGB)", ColorMode::Bright => "Облако (яркий)",
                             ColorMode::Height => "Высота (Z)", ColorMode::Intensity => "Интенсивность",
