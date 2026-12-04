@@ -620,44 +620,67 @@ impl App {
             let mut open = true;
             egui::Window::new("⚙ Настройки классификации")
                 .open(&mut open).movable(true).collapsible(true)
-                .default_pos(egui::pos2(420.0, 100.0)).default_size(egui::vec2(340.0, 300.0))
+                .default_pos(egui::pos2(420.0, 100.0)).default_size(egui::vec2(360.0, 380.0))
                 .show(ctx, |ui| {
                     ui.label(egui::RichText::new("Параметры SMRF-классификации").strong());
+                    ui.label(egui::RichText::new("Наведите на ползунок — подсказка").weak().small());
                     ui.separator();
+
                     ui.label("Допуск «точка = земля» (м):");
                     ui.horizontal(|ui| {
-                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.et, 0.05..=0.8).show_value(false));
-                        ui.add(egui::DragValue::new(&mut self.classify_params.et).speed(0.01).clamp_range(0.05..=0.8));
+                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.et, 0.05..=0.8).show_value(false))
+                            .on_hover_text("Вертикальный зазор над поверхностью рельефа, в пределах которого точка считается землёй.\n\nМеньше (0.1–0.2) → строже: заборы, машины и бордюры НЕ провалятся в землю, но на холмах земля может рваться.\nБольше (0.4–0.6) → мягче: земля захватывает склоны, но низкие объекты тоже уходят в землю.\n\nДля MLS (Livox/Hesai) на ровной сцене: 0.15–0.25.");
+                        ui.add(egui::DragValue::new(&mut self.classify_params.et).speed(0.01).clamp_range(0.05..=0.8))
+                            .on_hover_text("Текущее значение допуска «точка = земля» в метрах.");
                     });
+
                     ui.label("Множитель уклона к допуску:");
                     ui.horizontal(|ui| {
-                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.es, 0.0..=2.0).show_value(false));
-                        ui.add(egui::DragValue::new(&mut self.classify_params.es).speed(0.05).clamp_range(0.0..=2.0));
+                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.es, 0.0..=2.0).show_value(false))
+                            .on_hover_text("Насколько допуск «расширяется» на крутых склонах: итоговый порог = Допуск + Множитель × уклон.\n\n0 → допуск одинаков везде (ровная сцена).\n0.5–1.0 → на холмах и откосах земля не теряется.\n2.0 → очень щедро: рискует захватить стены зданий и кусты на склоне.");
+                        ui.add(egui::DragValue::new(&mut self.classify_params.es).speed(0.05).clamp_range(0.0..=2.0))
+                            .on_hover_text("Текущий множитель уклона.");
                     });
+
                     ui.label("Уклон рельефа (rise/run):");
                     ui.horizontal(|ui| {
-                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.slope, 0.05..=0.5).show_value(false));
-                        ui.add(egui::DragValue::new(&mut self.classify_params.slope).speed(0.01).clamp_range(0.05..=0.5));
+                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.slope, 0.05..=0.5).show_value(false))
+                            .on_hover_text("Порог для морфологического открытия: перепад высот больше slope × размер_окна считается ОБЪЕКТОМ (крыша, крона, забор), а не рельефом.\n\n0.05–0.10 → агрессивно: снимает даже низкие объекты, но может срезать крутые настоящие склоны.\n0.15 → баланс (0.15 ≈ 8.5°).\n0.3–0.5 → щадит рельеф, но крыши и кроны останутся «землёй».\n\nЕсли машины/заборы уходят в землю — УМЕНЬШАЙТЕ этот параметр.");
+                        ui.add(egui::DragValue::new(&mut self.classify_params.slope).speed(0.01).clamp_range(0.05..=0.5))
+                            .on_hover_text("Текущий порог уклона (rise/run).");
                     });
+
                     ui.label("Макс. уклон для допуска:");
                     ui.horizontal(|ui| {
-                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.slope_cap, 0.2..=2.0).show_value(false));
-                        ui.add(egui::DragValue::new(&mut self.classify_params.slope_cap).speed(0.05).clamp_range(0.2..=2.0));
+                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.slope_cap, 0.2..=2.0).show_value(false))
+                            .on_hover_text("Потолок для локального уклона, чтобы на отвесных стенах/обрывах допуск не раздувался до бесконечности.\n\n0.5 → стены зданий не получают «льготу» и остаются не-землёй.\n2.0 → на отвесных склонах допуск вырастет сильно (риск).");
+                        ui.add(egui::DragValue::new(&mut self.classify_params.slope_cap).speed(0.05).clamp_range(0.2..=2.0))
+                            .on_hover_text("Текущий потолок уклона.");
                     });
+
                     ui.label("Размер ячейки сетки (м):");
                     ui.horizontal(|ui| {
-                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.cell, 0.1..=1.0).show_value(false));
-                        ui.add(egui::DragValue::new(&mut self.classify_params.cell).speed(0.05).clamp_range(0.1..=1.0));
+                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.cell, 0.1..=1.0).show_value(false))
+                            .on_hover_text("Разрешение растра, на котором работает алгоритм.\n\n0.1–0.2 → детально, тонкие бордюры/заборы видны, но медленнее и больше памяти.\n0.3 → баланс для Livox/Hesai.\n0.5–1.0 → быстро, но мелкие объекты сливаются с землёй.\n\nМелкие заборы не видны при cell > 0.3.");
+                        ui.add(egui::DragValue::new(&mut self.classify_params.cell).speed(0.05).clamp_range(0.1..=1.0))
+                            .on_hover_text("Текущий размер ячейки в метрах.");
                     });
+
                     ui.separator();
-                    ui.label(egui::RichText::new("Меньше допуск → заборы/машины не провалятся в землю").weak().small());
-                    ui.label(egui::RichText::new("Больше ячейка → быстрее, но грубее").weak().small());
+                    ui.label(egui::RichText::new("Быстрый старт для MLS (Livox/Hesai):").strong().small());
+                    ui.label(egui::RichText::new("Допуск 0.2 · Множитель 0.5 · Уклон 0.12 · Потолок 0.5 · Ячейка 0.2").monospace().small());
+                    ui.separator();
+
                     ui.horizontal(|ui| {
-                        if ui.button("🏷 Классифицировать").clicked() {
+                        if ui.button("🏷 Классифицировать")
+                            .on_hover_text("Запустить классификацию с текущими ползунками. Окно закроется, результат появится в 3D-виде.")
+                            .clicked() {
                             self.start_classification();
                             self.show_classify_settings = false;
                         }
-                        if ui.button("Сбросить").clicked() {
+                        if ui.button("Сбросить")
+                            .on_hover_text("Вернуть значения по умолчанию.")
+                            .clicked() {
                             self.classify_params = crate::tools::classify::ClassifyParams::default();
                         }
                     });
