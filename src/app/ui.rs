@@ -80,12 +80,12 @@ impl App {
                 ui.add_enabled_ui(!self.is_processing && !self.clouds.is_empty(), |ui| {
                     if ui.button("🧱 Стены").on_hover_text("Найти стены").clicked() { self.start_wall_detection(); }
                 });
-ui.add_enabled_ui(!self.is_classifying && !self.clouds.is_empty(), |ui| {
-    if ui.button("🏷 Классификация").clicked() { self.start_classification(); }
-    if ui.button("⚙").on_hover_text("Настройки классификации").clicked() {
-        self.show_classify_settings = true;
-    }
-});
+                ui.add_enabled_ui(!self.is_classifying && !self.clouds.is_empty(), |ui| {
+                    if ui.button("🏷 Классификация").clicked() { self.start_classification(); }
+                    if ui.button("⚙").on_hover_text("Настройки классификации").clicked() {
+                        self.show_classify_settings = true;
+                    }
+                });
                 if ui.button("💾 DXF").on_hover_text("Экспорт стен в DXF").clicked() {
                     if self.walls.is_empty() { self.say("Нет стен!"); }
                     else if let Some(sp) = rfd::FileDialog::new().set_file_name("walls.dxf").add_filter("DXF", &["dxf"]).save_file() {
@@ -120,9 +120,9 @@ ui.add_enabled_ui(!self.is_classifying && !self.clouds.is_empty(), |ui| {
                 if ui.button("📊 Состояние").clicked() { self.show_state = !self.show_state; }
                 if ui.button("🗂 Легенда").clicked() { self.show_legend = !self.show_legend; }
                 if ui.button("📋 Свойства").clicked() { self.show_props = !self.show_props; }
-				if ui.button("🗺 План").clicked() { self.show_plan_window = !self.show_plan_window; }
+                if ui.button("🗺 План").clicked() { self.show_plan_window = !self.show_plan_window; }
                 if ui.button("📖 Справка").clicked() { self.show_help = !self.show_help; }
-				if ui.button("📗 Полная справка").clicked() { self.show_full_help = !self.show_full_help; }
+                if ui.button("📗 Полная справка").clicked() { self.show_full_help = !self.show_full_help; }
             });
         });
 
@@ -224,13 +224,17 @@ ui.add_enabled_ui(!self.is_classifying && !self.clouds.is_empty(), |ui| {
                 if self.classified {
                     ui.separator();
                     ui.label("Классы:");
-for &k in &[1usize, 3] {
-    ui.horizontal(|ui| {
-        Self::swatch(ui, Self::class_color(k));
-        if ui.checkbox(&mut self.class_visible[k],
-            format!("{} ({})", classify::CLASS_NAMES[k], self.class_counts[k])).changed() { changed = true; }
-    });
-}
+                    for &k in &[1usize, 3] {
+                        ui.horizontal(|ui| {
+                            Self::swatch(ui, Self::class_color(k));
+                            if ui.checkbox(&mut self.class_visible[k],
+                                format!("{} ({})", classify::CLASS_NAMES[k], self.class_counts[k])).changed() { changed = true; }
+                        });
+                    }
+                    if changed { self.rebuild_display(); }
+                }
+            });
+        }
 
         if self.show_color_menu {
             let mut open = true;
@@ -543,19 +547,19 @@ for &k in &[1usize, 3] {
                 .open(&mut open).movable(true).collapsible(true)
                 .default_pos(egui::pos2(300.0, 96.0)).default_size(egui::vec2(260.0, 320.0))
                 .show(ctx, |ui| {
-if self.classified {
-    ui.label(egui::RichText::new("Классы (чекбокс = видимость)").strong());
-    let mut changed = false;
-    for &k in &[1usize, 3] {
-        ui.horizontal(|ui| {
-            Self::swatch(ui, Self::class_color(k));
-            if ui.checkbox(&mut self.class_visible[k],
-                format!("{} ({})", classify::CLASS_NAMES[k], self.class_counts[k])).changed() { changed = true; }
-        });
-    }
-    if changed { self.rebuild_display(); }
-    ui.separator();
-} else {
+                    if self.classified {
+                        ui.label(egui::RichText::new("Классы (чекбокс = видимость)").strong());
+                        let mut changed = false;
+                        for &k in &[1usize, 3] {
+                            ui.horizontal(|ui| {
+                                Self::swatch(ui, Self::class_color(k));
+                                if ui.checkbox(&mut self.class_visible[k],
+                                    format!("{} ({})", classify::CLASS_NAMES[k], self.class_counts[k])).changed() { changed = true; }
+                            });
+                        }
+                        if changed { self.rebuild_display(); }
+                        ui.separator();
+                    } else {
                         let mname = match self.color_mode {
                             ColorMode::Rgb => "Облако (RGB)", ColorMode::Bright => "Облако (яркий)",
                             ColorMode::Height => "Высота (Z)", ColorMode::Intensity => "Интенсивность",
@@ -573,13 +577,14 @@ if self.classified {
                         ui.label(format!("Активное: {}", c.name));
                         ui.label(format!("Точек: {}", c.points.len()));
                     }
-					                    ui.separator();
+                    ui.separator();
                     ui.add_enabled_ui(!self.selection.is_empty(), |ui| {
                         if ui.button("💾 Экспорт выбранных").clicked() { self.export_selection(); }
                     });
                 });
             self.show_legend = open;
         }
+
         if self.show_plan_window {
             let mut open = true;
             egui::Window::new("🗺 План (DTM)")
@@ -609,54 +614,7 @@ if self.classified {
                 });
             self.show_plan_window = open;
         }
-		        if self.show_classify_settings {
-            let mut open = true;
-            egui::Window::new("⚙ Настройки классификации")
-                .open(&mut open).movable(true).collapsible(true)
-                .default_pos(egui::pos2(420.0, 100.0)).default_size(egui::vec2(340.0, 300.0))
-                .show(ctx, |ui| {
-                    ui.label(egui::RichText::new("Параметры SMRF-классификации").strong());
-                    ui.separator();
-                    ui.label("Допуск «точка = земля» (м):");
-                    ui.horizontal(|ui| {
-                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.et, 0.05..=0.8).show_value(false));
-                        ui.add(egui::DragValue::new(&mut self.classify_params.et).speed(0.01).clamp_range(0.05..=0.8));
-                    });
-                    ui.label("Множитель уклона к допуску:");
-                    ui.horizontal(|ui| {
-                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.es, 0.0..=2.0).show_value(false));
-                        ui.add(egui::DragValue::new(&mut self.classify_params.es).speed(0.05).clamp_range(0.0..=2.0));
-                    });
-                    ui.label("Уклон рельефа (rise/run):");
-                    ui.horizontal(|ui| {
-                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.slope, 0.05..=0.5).show_value(false));
-                        ui.add(egui::DragValue::new(&mut self.classify_params.slope).speed(0.01).clamp_range(0.05..=0.5));
-                    });
-                    ui.label("Макс. уклон для допуска:");
-                    ui.horizontal(|ui| {
-                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.slope_cap, 0.2..=2.0).show_value(false));
-                        ui.add(egui::DragValue::new(&mut self.classify_params.slope_cap).speed(0.05).clamp_range(0.2..=2.0));
-                    });
-                    ui.label("Размер ячейки сетки (м):");
-                    ui.horizontal(|ui| {
-                        ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.cell, 0.1..=1.0).show_value(false));
-                        ui.add(egui::DragValue::new(&mut self.classify_params.cell).speed(0.05).clamp_range(0.1..=1.0));
-                    });
-                    ui.separator();
-                    ui.label(egui::RichText::new("Меньше допуск → заборы/машины не провалятся в землю").weak().small());
-                    ui.label(egui::RichText::new("Больше ячейка → быстрее, но грубее").weak().small());
-                    ui.horizontal(|ui| {
-                        if ui.button("🏷 Классифицировать").clicked() {
-                            self.start_classification();
-                            self.show_classify_settings = false;
-                        }
-                        if ui.button("Сбросить").clicked() {
-                            self.classify_params = crate::tools::classify::ClassifyParams::default();
-                        }
-                    });
-                });
-            self.show_classify_settings = open;
-        }
+
         if self.show_classify_settings {
             let mut open = true;
             egui::Window::new("⚙ Настройки классификации")
@@ -705,12 +663,9 @@ if self.classified {
                 });
             self.show_classify_settings = open;
         }
+
         crate::app::ui_overlays::draw_overlays(self, ctx);
         crate::app::help::show(self, ctx);
         crate::app::help::show_full(self, ctx);
-    }
-}
-            }
-        }
     }
 }
