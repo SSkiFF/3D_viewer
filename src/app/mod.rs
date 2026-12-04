@@ -7,7 +7,6 @@ pub mod viewcube;
 pub mod properties;
 pub mod magnifier;
 pub mod poly_markers;
-pub mod dtm;
 pub mod help;
 pub mod ui_overlays;
 
