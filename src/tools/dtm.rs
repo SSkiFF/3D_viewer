@@ -67,7 +67,7 @@ pub fn cell_of(g: &Grid, x: f32, y: f32) -> usize {
 }
 
 /// Отсечь всё выше ground+height (план).
-pub fn plan_cut(points: &[Point], origin: [f64; 3], min: Vec3, max: Vec3, height: f32) -> Vec<Point> {
+pub fn plan_cut(points: &[Point], _origin: [f64; 3], min: Vec3, max: Vec3, height: f32) -> Vec<Point> {
     let mn = [min.x, min.y, min.z];
     let mx = [max.x, max.y, max.z];
     let (ground, g) = build_ground(points, mn, mx, 0.5);
@@ -195,7 +195,7 @@ pub fn write_geotiff(points: &[Point], min: Vec3, max: Vec3, res: f32, path: &Pa
     buf.extend_from_slice(&pix_bytes);
     for v in scale { buf.extend_from_slice(&v.to_le_bytes()); }
     for v in tie { buf.extend_from_slice(&v.to_le_bytes()); }
-    for v in keys { buf.extend_from_slice(&v.to_le_bytes()); }
+    for v in &keys { buf.extend_from_slice(&v.to_le_bytes()); }
 
     let entries: Vec<(u16, u16, u32, u32)> = vec![
         (256, 3, 1, w as u32),
