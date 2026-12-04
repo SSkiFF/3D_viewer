@@ -12,9 +12,10 @@ pub const CLASS_COLORS: [[f32; 3]; 8] = [
 
 const CELL: f32 = 0.3;
 const GRID_CAP: f32 = 2000.0;
-const SLOPE: f32 = 0.2;      // уклон рельефа (rise/run) для SMRF
-const ET: f32 = 0.4;         // базовый допуск «точка=земля», м
-const ES: f32 = 1.0;         // множитель уклона к допуску
+const SLOPE: f32 = 0.2;
+const ET: f32 = 0.35;
+const ES: f32 = 0.6;
+const SLOPE_CAP: f32 = 0.6;
 const BIN: f32 = 0.5;
 const NB: usize = 64;
 
@@ -69,7 +70,6 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
     let ny=(((max[1]-min[1])/cell).ceil() as usize).max(1)+1;
     let nc=nx*ny;
 
-    // проход 1: count, min1/min2, гистограмма
     let mut cnt=vec![0u32;nc]; let mut m1=vec![f32::INFINITY;nc]; let mut m2=vec![f32::INFINITY;nc];
     let mut hist=vec![0u32;4096];
     let zmin=min[2]; let zspan=(max[2]-min[2]).max(1e-6);
@@ -85,7 +85,6 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
         if !g1&&acc>=t1p {p1=zv;g1=true;} if !g10&&acc>=t10p {p10=zv;g10=true;} }
     drop(hist);
 
-    // min-поверхность (устойчивый seed) + заполнение пустот
     let mut zmin_surf=vec![0f32;nc];
     for i in 0..nc {
         if cnt[i]==0 {zmin_surf[i]=f32::INFINITY; continue;}
@@ -109,7 +108,6 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
     }
     for i in 0..nc { if zmin_surf[i].is_infinite(){zmin_surf[i]=p10;} }
 
-    // SMRF: прогрессивное открытие + НАКОПИТЕЛЬНАЯ маска объектов
     let m=nx.max(ny);
     let mut t1=vec![0f32;nc]; let mut t2=vec![0f32;nc];
     let mut sa=vec![0f32;m]; let mut sb=vec![0f32;m]; let mut dq=vec![0usize;m+1];
@@ -121,7 +119,6 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
         let thr=SLOPE*(r as f32)*cell;
         for i in 0..nc { if surf[i]-opened[i]>thr {mask[i]=true;} surf[i]=opened[i]; }
     }
-    // DEM = inpaint: земля хранит свой min, объекты заполняются сглаженным opened
     let mut dtm=vec![0f32;nc];
     for i in 0..nc { dtm[i]=if mask[i]{opened[i]}else{zmin_surf[i]}; }
     for _ in 0..24 {
@@ -134,16 +131,14 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
         }}
         for i in 0..nc { if mask[i]{dtm[i]=tmp[i];} }
     }
-    // уклон DEM для допуска
     let mut slope=vec![0f32;nc];
     for y in 0..ny { for x in 0..nx { let i=y*nx+x;
         let l=if x>0{dtm[i-1]}else{dtm[i]}; let rr=if x+1<nx{dtm[i+1]}else{dtm[i]};
         let u=if y>0{dtm[i-nx]}else{dtm[i]}; let d=if y+1<ny{dtm[i+nx]}else{dtm[i]};
-        slope[i]=(((rr-l).abs()+(d-u).abs())/(2.0*cell)).min(2.0);
+        slope[i]=(((rr-l).abs()+(d-u).abs())/(2.0*cell)).min(SLOPE_CAP);
     }}
     drop(t1);drop(t2);drop(sa);drop(sb);drop(dq);drop(surf);drop(opened);drop(tmp);drop(zmin_surf);
 
-    // проход 2: nz, бины, профиль столбца, counting sort
     let mut base=vec![f32::INFINITY;nc]; let mut top=vec![f32::NEG_INFINITY;nc];
     let mut occ=vec![0u64;nc]; let mut bins=vec![0u8;n];
     let mut offs=vec![0u32;nc+1];
@@ -160,7 +155,6 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
     }
     drop(cursor);
 
-    // признаки столбца (параллельно)
     let mut spread=vec![0f32;nc]; let mut fill=vec![0f32;nc]; let mut run=vec![0u16;nc];
     spread.par_iter_mut().zip(fill.par_iter_mut()).zip(run.par_iter_mut()).enumerate()
         .for_each(|(i,((sp,fi),ru))| {
@@ -177,7 +171,6 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
             *ru=r;
         });
 
-    // изолированный шум + «крона сверху» для стволов
     let mut labels=vec![0u8;n];
     let mut canopy_above=vec![false;nc];
     for i in 0..nc {
@@ -199,11 +192,10 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
                 let nz=points[pi].position[2]-dtm[i];
                 if nz>0.6 {
                     let maskb=7u64<<(b.saturating_sub(1) as u32);
-                    if (nbm|(o&!(1u64<<(b as u32))))&maskb==0 {labels[pi]=1;}
+                    if ((nbm|(o&!(1u64<<(b as u32))))&maskb)==0 {labels[pi]=1;}
                 }
             }
         }
-        // есть ли широкая крона выше 2.5 м в соседстве (для стволов)
         if top[i]>1.5 {
             for dy in -2i32..=2 { for dx in -2i32..=2 {
                 let xx=x+dx; let yy=y+dy;
@@ -215,11 +207,9 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
         }
     }
 
-    // компоненты
     let mut col=vec![0u8;nc]; let mut roofh=vec![0f32;nc];
     let mut seen=vec![false;nc]; let mut stack:Vec<usize>=Vec::new(); let mut comp:Vec<usize>=Vec::new();
 
-    // крыши -> здания (плоские, приподнятые)
     for s in 0..nc {
         if seen[s]||cnt[s]<2||base[s]<2.0||spread[s]>0.45 {continue;}
         stack.clear(); comp.clear(); stack.push(s); seen[s]=true;
@@ -243,11 +233,8 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
         let mt=comp.iter().map(|&u|top[u]).fold(f32::NEG_INFINITY,f32::max);
         if area>=3.0&&comp.len()>=8&&(med>=2.8||area>=25.0) {
             for &u in &comp {col[u]=4; roofh[u]=med;}
-        } else if area<=30.0&&mt<=3.4&&base[comp[0]]>0.15 {
-            for &u in &comp {col[u]=6;}
         }
     }
-    // стены рядом со зданиями
     for u in 0..nc {
         if col[u]!=4||roofh[u]<=0.0 {continue;}
         let rh=roofh[u]; let ux=(u%nx) as i32; let uy=(u/nx) as i32;
@@ -260,12 +247,10 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
             }
         }}
     }
-    // стволы с кроной -> деревья
     for i in 0..nc {
         if col[i]!=0||cnt[i]==0 {continue;}
         if base[i]<=0.5&&top[i]>=1.5&&top[i]<=6.0&&spread[i]>=1.0&&canopy_above[i] {col[i]=5;}
     }
-    // прочие объекты
     seen.fill(false);
     for s in 0..nc {
         if seen[s]||col[s]!=0||cnt[s]==0||top[s]<=0.6||base[s]>0.9 {continue;}
@@ -290,29 +275,37 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
         let area=comp.len() as f32*cell*cell;
         let wd=(maxx-minx+1) as f32*cell; let hd=(maxy-miny+1) as f32*cell;
         let mxd=wd.max(hd); let mnd=wd.min(hd);
+        let (l,w)=if wd>hd {(wd,hd)} else {(hd,wd)};
+        let aspect=l/w.max(0.1);
+        let height=mt-bmin;
         let up_thr=0.6*mt;
         let (mut sum,mut sum2,mut nu)=(0f64,0f64,0u32);
         for &u in &comp { if top[u]>up_thr {let t=top[u] as f64; sum+=t; sum2+=t*t; nu+=1;} }
         let sd=if nu>0 {(sum2/nu as f64-(sum/nu as f64).powi(2)).max(0.0).sqrt() as f32}else{0.0};
         let has_canopy=comp.iter().any(|&u|canopy_above[u]);
-        if area<=1.6&&mt>=1.0&&mt<=2.4&&mxd<=1.5&&bmin<=0.3&&!has_canopy {
-            for &u in &comp {col[u]=7;}
-        } else if area>=1.2&&area<=30.0&&mt>=0.9&&mt<=3.4&&sd<0.5&&mxd<=6.5&&mnd<=3.0&&bmin>0.15&&!has_canopy {
-            for &u in &comp {col[u]=6;}
-        } else if mxd>6.0&&mnd<0.8&&sd<0.3 {
-            for &u in &comp {col[u]=4;}
-        } else {
-            for &u in &comp {col[u]=5;}
-        }
+        // ШАБЛОН МАШИНЫ: габаритный бокс + клиренс + плоская крыша
+        let is_car = area>=2.0&&area<=22.0&&l>=2.5&&l<=6.5&&w>=1.2&&w<=2.6
+            &&aspect>=1.4&&aspect<=4.5&&height>=0.9&&height<=2.3&&bmin>0.12&&sd<0.6&&!has_canopy;
+        // ЗАБОР: тонкий вытянутый или тонкая панель с большим аспектом
+        let is_fence = (mnd<0.6&&mxd>2.0&&mt>=0.6&&mt<=2.6&&sd<0.5)
+            || (mnd<0.5&&mxd<=2.0&&mt>=0.6&&mt<=2.6&&aspect>2.5);
+        // ЧЕЛОВЕК: компактный наземный столб без кроны
+        let is_person = area<=1.6&&mt>=1.0&&mt<=2.4&&mxd>=0.45&&mxd<=1.1&&mnd>=0.25
+            &&aspect<=2.6&&bmin<=0.3&&!has_canopy;
+        // СТОЛБ забора/опоры: узкий без кроны
+        let is_post = !has_canopy&&mxd<0.45&&mt>=0.8&&mt<=2.6;
+        if is_car { for &u in &comp {col[u]=6;} }
+        else if is_fence { for &u in &comp {col[u]=4;} }
+        else if is_person { for &u in &comp {col[u]=7;} }
+        else if is_post { for &u in &comp {col[u]=4;} }
+        else { for &u in &comp {col[u]=5;} }
     }
-    // оставшиеся столбцы
     for i in 0..nc {
         if col[i]!=0||cnt[i]==0 {continue;}
         if base[i]>0.5&&spread[i]>0.8 {col[i]=5;}
         else if top[i]>0.35&&(spread[i]>0.25||fill[i]<0.6) {col[i]=5;}
         else {col[i]=3;}
     }
-    // возврат фрагментов машин/людей
     for _ in 0..2 {
         let mut newcol=col.clone();
         for i in 0..nc {
@@ -332,7 +325,6 @@ pub fn classify(points: &[Point], min: [f32;3], max: [f32;3]) -> Vec<u8> {
         col=newcol;
     }
 
-    // итог (параллельно)
     points.par_iter().enumerate().map(|(k,p)| {
         let i=cell_index(&p.position,&min,cell,nx,ny);
         let nz=p.position[2]-dtm[i];
