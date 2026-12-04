@@ -151,6 +151,8 @@ pub struct App {
     pub cursor_local: Option<[f32; 3]>,
 
     pub is_classifying: bool,
+	pub classify_params: crate::tools::classify::ClassifyParams,
+	pub show_classify_settings: bool,
     pub classified: bool,
     pub classes: Vec<u8>,
     pub class_counts: [u64; 8],
@@ -196,6 +198,8 @@ fn load_cloud(path: &Path) -> Result<PointCloud, String> {
 impl App {
     pub fn new() -> Self {
         Self {
+			classify_params: crate::tools::classify::ClassifyParams::default(),
+			show_classify_settings: false,
             clouds: Vec::new(), full: Vec::new(), visible: Vec::new(), active: 0,
             walls: Vec::new(), walls_visible: true, walls_dirty: false,
             status_message: "Готов.".to_string(), is_loading: false, is_processing: false,
@@ -271,6 +275,7 @@ impl App {
     pub fn clear_log(&mut self) { self.log.clear(); self.last_status.clear(); }
 
     pub fn esc_action(&mut self) {
+		if self.show_classify_settings { self.show_classify_settings = false; self.say("Настройки классификации закрыты"); return; }
 		if self.show_plan_window { self.show_plan_window = false; self.say("Окно плана закрыто"); return; }
 		if self.show_section_axis_dialog { self.show_section_axis_dialog = false; self.say("Выбор оси отменён"); return; }
         if self.magnifier.active { self.magnifier.active = false; self.say("Лупа закрыта, выделение продолжается"); return; }
@@ -555,20 +560,22 @@ impl App {
         self.temp_status_ref = Some(sr);
     }
 
-    pub fn start_classification(&mut self) {
-        if self.clouds.is_empty() { self.say("Сначала загрузите облако!"); return; }
-        if self.is_classifying { return; }
-        self.is_classifying = true;
-        self.say("Классификация...");
-        let c = &self.full[self.active];
-        let points = c.points.clone();
-        let mn = [c.bounds_min.x, c.bounds_min.y, c.bounds_min.z];
-        let mx = [c.bounds_max.x, c.bounds_max.y, c.bounds_max.z];
-        let (tx, rx) = mpsc::channel();
-        self.classify_rx = Some(rx);
-        std::thread::spawn(move || { let _ = tx.send(classify::classify(&points, mn, mx)); });
-    }
-
+pub fn start_classification(&mut self) {
+    if self.clouds.is_empty() { self.say("Сначала загрузите облако!"); return; }
+    if self.is_classifying { return; }
+    self.is_classifying = true;
+    self.say("Классификация...");
+    let c = &self.full[self.active];
+    let points = c.points.clone();
+    let mn = [c.bounds_min.x, c.bounds_min.y, c.bounds_min.z];
+    let mx = [c.bounds_max.x, c.bounds_max.y, c.bounds_max.z];
+    let params = self.classify_params.clone();
+    let (tx, rx) = mpsc::channel();
+    self.classify_rx = Some(rx);
+    std::thread::spawn(move || {
+        let _ = tx.send(classify::classify(&points, mn, mx, &params));
+    });
+}
     pub fn apply_classes(&mut self, classes: Vec<u8>) {
         let mut counts = [0u64; 8];
         for cl in &classes { let k = *cl as usize; if k < 8 { counts[k] += 1; } }

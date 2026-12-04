@@ -81,8 +81,11 @@ impl App {
                     if ui.button("🧱 Стены").on_hover_text("Найти стены").clicked() { self.start_wall_detection(); }
                 });
                 ui.add_enabled_ui(!self.is_classifying && !self.clouds.is_empty(), |ui| {
-                    if ui.button("🏷 Классификация").clicked() { self.start_classification(); }
-                });
+    if ui.button("🏷 Классификация").clicked() { self.start_classification(); }
+    if ui.button("⚙").on_hover_text("Настройки классификации").clicked() {
+        self.show_classify_settings = true;
+    }
+});
                 if ui.button("💾 DXF").on_hover_text("Экспорт стен в DXF").clicked() {
                     if self.walls.is_empty() { self.say("Нет стен!"); }
                     else if let Some(sp) = rfd::FileDialog::new().set_file_name("walls.dxf").add_filter("DXF", &["dxf"]).save_file() {
@@ -603,6 +606,54 @@ if self.classified {
                 });
             self.show_plan_window = open;
         }
+		if self.show_classify_settings {
+    let mut open = true;
+    egui::Window::new("⚙ Настройки классификации")
+        .open(&mut open).movable(true).collapsible(true)
+        .default_pos(egui::pos2(420.0, 100.0)).default_size(egui::vec2(340.0, 300.0))
+        .show(ctx, |ui| {
+            ui.label(egui::RichText::new("Параметры SMRF-классификации").strong());
+            ui.separator();
+            ui.label("Допуск «точка = земля» (м):");
+            ui.horizontal(|ui| {
+                ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.et, 0.05..=0.8).show_value(false));
+                ui.add(egui::DragValue::new(&mut self.classify_params.et).speed(0.01).clamp_range(0.05..=0.8));
+            });
+            ui.label("Множитель уклона к допуску:");
+            ui.horizontal(|ui| {
+                ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.es, 0.0..=2.0).show_value(false));
+                ui.add(egui::DragValue::new(&mut self.classify_params.es).speed(0.05).clamp_range(0.0..=2.0));
+            });
+            ui.label("Уклон рельефа (rise/run):");
+            ui.horizontal(|ui| {
+                ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.slope, 0.05..=0.5).show_value(false));
+                ui.add(egui::DragValue::new(&mut self.classify_params.slope).speed(0.01).clamp_range(0.05..=0.5));
+            });
+            ui.label("Макс. уклон для допуска:");
+            ui.horizontal(|ui| {
+                ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.slope_cap, 0.2..=2.0).show_value(false));
+                ui.add(egui::DragValue::new(&mut self.classify_params.slope_cap).speed(0.05).clamp_range(0.2..=2.0));
+            });
+            ui.label("Размер ячейки сетки (м):");
+            ui.horizontal(|ui| {
+                ui.add_sized([180.0, 18.0], egui::Slider::new(&mut self.classify_params.cell, 0.1..=1.0).show_value(false));
+                ui.add(egui::DragValue::new(&mut self.classify_params.cell).speed(0.05).clamp_range(0.1..=1.0));
+            });
+            ui.separator();
+            ui.label(egui::RichText::new("Меньше допуск → заборы/машины не провалятся в землю").weak().small());
+            ui.label(egui::RichText::new("Больше ячейка → быстрее, но грубее").weak().small());
+            ui.horizontal(|ui| {
+                if ui.button("🏷 Классифицировать").clicked() {
+                    self.start_classification();
+                    self.show_classify_settings = false;
+                }
+                if ui.button("Сбросить").clicked() {
+                    self.classify_params = crate::tools::classify::ClassifyParams::default();
+                }
+            });
+        });
+    self.show_classify_settings = open;
+}
         // Оверлеи (координаты, подсказки, лупа, маркеры, hover-точка)
         crate::app::ui_overlays::draw_overlays(self, ctx);
 	crate::app::help::show(self, ctx);
