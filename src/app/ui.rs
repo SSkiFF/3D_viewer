@@ -222,17 +222,18 @@ impl App {
                 let gb = 1024.0 * 1024.0 * 1024.0;
                 ui.label(format!("RAM: {:.2} / {:.2} ГБ", self.mem_used as f64 / gb, self.mem_total as f64 / gb));
                 if self.classified {
-                    ui.separator();
-                    ui.label("Классы:");
-                    for &k in &[1usize, 3] {
-                        ui.horizontal(|ui| {
-                            Self::swatch(ui, Self::class_color(k));
-                            if ui.checkbox(&mut self.class_visible[k],
-                                format!("{} ({})", classify::CLASS_NAMES[k], self.class_counts[k])).changed() { changed = true; }
-                        });
-                    }
-                    if changed { self.rebuild_display(); }
-                }
+					ui.separator();
+					ui.label("Классы:");
+					let mut changed = false;
+						for &k in &[1usize, 3] {
+							ui.horizontal(|ui| {
+							Self::swatch(ui, Self::class_color(k));
+							if ui.checkbox(&mut self.class_visible[k],
+						format!("{} ({})", classify::CLASS_NAMES[k], self.class_counts[k])).changed() { changed = true; }
+						});
+						}
+						if changed { self.rebuild_display(); }
+				}
             });
         }
 
