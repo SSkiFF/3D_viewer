@@ -10,13 +10,6 @@ pub const CLASS_COLORS: [[f32; 3]; 8] = [
     [0.5,0.5,0.5],[0.5,0.5,0.5],[0.5,0.5,0.5],[0.5,0.5,0.5],
 ];
 
-const CELL: f32 = 0.3;
-const GRID_CAP: f32 = 2000.0;
-const SLOPE: f32 = 0.2;
-const ET: f32 = 0.35;
-const ES: f32 = 0.6;
-const SLOPE_CAP: f32 = 0.6;
-
 #[derive(Clone)]
 pub struct ClassifyParams {
     pub cell: f32,
@@ -30,13 +23,15 @@ impl Default for ClassifyParams {
     fn default() -> Self {
         Self {
             cell: 0.3,
-            et: 0.25,    // было 0.35 — уменьшили, чтобы заборы не проваливались
-            es: 0.5,     // было 0.6
-            slope: 0.15, // было 0.2
-            slope_cap: 0.5, // было 0.6
+            et: 0.25,
+            es: 0.5,
+            slope: 0.15,
+            slope_cap: 0.5,
         }
     }
 }
+
+const GRID_CAP: f32 = 2000.0;
 
 #[inline]
 fn cell_index(pos: &[f32; 3], min: &[f32; 3], cell: f32, nx: usize, ny: usize) -> usize {
@@ -83,9 +78,8 @@ fn morph_open(g: &[f32], out: &mut [f32], nx: usize, ny: usize, r: usize,
     }
 }
 
-/// SMRF: устойчивый seed + прогрессивное открытие + inpaint DEM.
-/// Возвращает true = земля.
-pub fn classify_ground(points: &[Point], min: [f32; 3], max: [f32; 3]) -> Vec<bool> {
+/// SMRF-земля. Возвращает Vec<bool> (true = земля).
+pub fn classify_ground(points: &[Point], min: [f32; 3], max: [f32; 3], params: &ClassifyParams) -> Vec<bool> {
     let n = points.len();
     if n == 0 { return Vec::new(); }
     let ext = (max[0] - min[0]).max(max[1] - min[1]);
@@ -94,7 +88,6 @@ pub fn classify_ground(points: &[Point], min: [f32; 3], max: [f32; 3]) -> Vec<bo
     let ny = (((max[1] - min[1]) / cell).ceil() as usize).max(1) + 1;
     let nc = nx * ny;
 
-    // проход 1: count, min1/min2, гистограмма Z
     let mut cnt = vec![0u32; nc];
     let mut m1 = vec![f32::INFINITY; nc];
     let mut m2 = vec![f32::INFINITY; nc];
@@ -118,7 +111,6 @@ pub fn classify_ground(points: &[Point], min: [f32; 3], max: [f32; 3]) -> Vec<bo
     }
     drop(hist);
 
-    // устойчивый seed + заполнение пустот
     let mut zmin_surf = vec![0f32; nc];
     for i in 0..nc {
         if cnt[i] == 0 { zmin_surf[i] = f32::INFINITY; continue; }
@@ -148,7 +140,6 @@ pub fn classify_ground(points: &[Point], min: [f32; 3], max: [f32; 3]) -> Vec<bo
     }
     for i in 0..nc { if zmin_surf[i].is_infinite() { zmin_surf[i] = p10; } }
 
-    // прогрессивное открытие -> маска объектов
     let m = nx.max(ny);
     let mut t1 = vec![0f32; nc]; let mut t2 = vec![0f32; nc];
     let mut sa = vec![0f32; m]; let mut sb = vec![0f32; m];
@@ -163,7 +154,6 @@ pub fn classify_ground(points: &[Point], min: [f32; 3], max: [f32; 3]) -> Vec<bo
     }
     drop(t1); drop(t2); drop(sa); drop(sb); drop(dq); drop(surf);
 
-    // DEM: земля хранит свой min, объекты inpaint'ятся открытой поверхностью
     let mut dtm = vec![0f32; nc];
     for i in 0..nc { dtm[i] = if mask[i] { opened[i] } else { zmin_surf[i] }; }
     drop(zmin_surf); drop(opened);
@@ -184,7 +174,6 @@ pub fn classify_ground(points: &[Point], min: [f32; 3], max: [f32; 3]) -> Vec<bo
     }
     drop(mask); drop(tmp);
 
-    // уклон DEM
     let mut slope = vec![0f32; nc];
     for y in 0..ny {
         for x in 0..nx {
@@ -197,17 +186,18 @@ pub fn classify_ground(points: &[Point], min: [f32; 3], max: [f32; 3]) -> Vec<bo
         }
     }
 
-    // финал: земля если точка на уровне DEM (с учётом уклона)
+    let et = params.et;
+    let es = params.es;
     points.par_iter().map(|p| {
         let i = cell_index(&p.position, &min, cell, nx, ny);
         let nz = p.position[2] - dtm[i];
         if nz < -0.6 { return false; }
-        if nz <= params.et + params.es * slope[i] { return 3; }
+        nz <= et + es * slope[i]
     }).collect()
 }
 
 /// Обёртка: 3 = земля, 1 = над землёй.
 pub fn classify(points: &[Point], min: [f32; 3], max: [f32; 3], params: &ClassifyParams) -> Vec<u8> {
-    let ground = classify_ground(points, min, max);
+    let ground = classify_ground(points, min, max, params);
     ground.iter().map(|&g| if g { 3u8 } else { 1u8 }).collect()
 }
