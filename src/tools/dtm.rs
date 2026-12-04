@@ -1,5 +1,6 @@
 use crate::data::point_cloud::{Point, PointCloud};
 use anyhow::Result;
+use glam::Vec3;
 use std::io::Write;
 use std::path::Path;
 
@@ -176,7 +177,7 @@ pub fn write_geotiff(points: &[Point], min: Vec3, max: Vec3, res: f32, path: &Pa
         if cnt[i] > 0 { pix[i] = sum[i] / cnt[i] as f32; }
     }
     let pix_bytes: Vec<u8> = pix.iter().flat_map(|v| v.to_le_bytes()).collect();
-    let scale = [res, res, 0.0f64];
+	let scale = [res as f64, res as f64, 0.0f64];
     let tie = [0.0f64, 0.0, 0.0, min.x as f64, max.y as f64, 0.0];
     let keys: Vec<u16> = vec![1, 1, 0, 2, 1024, 0, 1, 1, 1025, 0, 1, 1];
 

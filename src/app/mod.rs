@@ -20,7 +20,7 @@ use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::loaders::format_detect::{self, PointCloudFormat};
 use crate::loaders::{las_laz, txt, e57, dxf, dwg};
-use crate::tools::{wall_finder, exporter, classify};
+use crate::tools::{wall_finder, exporter, classify, dtm};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ViewCmd { Fit, Top, Bottom, Front, Back, Left, Right, Iso }
