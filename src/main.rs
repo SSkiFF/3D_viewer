@@ -47,6 +47,8 @@ ov_key: (usize, bool, bool, usize),
 select_lmb_press_time: Option <Instant >,
 select_lmb_dragging: bool,
 select_orbit_started: bool,
+select_lmb_frame_drag: bool,
+last_select_redraw: Instant,
 }
 impl State {
 fn project(&self, p: Vec3, ww: f32, wh: f32) -> Option<(f32, f32)> {
@@ -165,7 +167,7 @@ fn unproject(&self, sx: f64, sy: f64, ww: f32, wh: f32, depth: f32) -> Option<Ve
  fn markers_wanted(&self) -> bool {
      match self.app.tool {
          Tool::Navigate => false,
-         Tool::Select => self.app.select_mode != SelectMode::Frame,
+         // Прицел нужен во ВСЕХ режимах выделения — иначе непонятно, какая точка выбирается
          _ => true,
      }
  }
@@ -229,8 +231,8 @@ fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: W
          WindowEvent::CursorMoved { position, .. } => {
              self.last_cursor = (position.x, position.y);
              self.app.cursor_screen = Some(egui::pos2(position.x as f32, position.y as f32));
-             // Вращение при удержании ЛКМ в режиме выделения
-             if self.app.tool == Tool::Select {
+             // Вращение при удержании ЛКМ в режиме выделения (кроме режима «Рамка» — там ЛКМ рисует рамку)
+             if self.app.tool == Tool::Select && self.app.select_mode != SelectMode::Frame {
                  if let Some(t) = self.select_lmb_press_time {
                      if !self.select_lmb_dragging && t.elapsed().as_millis() > 200 {
                          self.select_lmb_dragging = true;
@@ -263,8 +265,19 @@ fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: W
                      None => None,
                  };
                  self.app.snap_marker = if self.markers_wanted() { Some(tool_pt) } else { None };
+                 // Рамка: при перетаскивании ЛКМ второй угол рамки следует за курсором
+                 if self.app.tool == Tool::Select && self.app.select_mode == SelectMode::Frame
+                     && self.select_lmb_frame_drag {
+                     self.app.select_update_preview(tool_pt);
+                 }
                  if self.app.section_preview.is_some() { self.app.section_update_frame(tool_pt); }
                  if self.app.select_preview.is_some() { self.app.select_update_preview(tool_pt); }
+             }
+             // В режимах выделения/сечения постоянно перерисовываем кадр (не реже ~30 FPS),
+             // иначе прицел и рамка «замирают» между событиями мыши
+             if preview && self.last_select_redraw.elapsed().as_millis() > 33 {
+                 self.last_select_redraw = Instant::now();
+                 self.window.request_redraw();
              }
          }
          WindowEvent::MouseInput { state, button, .. } => {
@@ -315,10 +328,19 @@ fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: W
                          }
                          Tool::Select => {
                              if button == MouseButton::Left {
-                                 // Только запоминаем время нажатия
-                                 self.select_lmb_press_time = Some(Instant::now());
-                                 self.select_lmb_dragging = false;
-                                 self.select_orbit_started = false;
+                                 // В режиме «Рамка» — нормальное перетаскивание рамкой (как в CAD):
+                                 // зажал ЛКМ -> тянем рамку -> отпустили = выделено.
+                                 // Остальные режимы: короткий клик = вершина, долгое нажатие = орбита камеры.
+                                 if self.app.select_mode == SelectMode::Frame {
+                                     let p = self.pick_tool(pos.0, pos.1, ww, wh);
+                                     self.app.select_add_point(p);
+                                     self.app.snap_marker = None;
+                                     self.select_lmb_frame_drag = matches!(self.app.select_state, SelectState::Drawing(_));
+                                 } else {
+                                     self.select_lmb_press_time = Some(Instant::now());
+                                     self.select_lmb_dragging = false;
+                                     self.select_orbit_started = false;
+                                 }
                              } else if button == MouseButton::Right {
                                  if self.app.select_mode == SelectMode::Polyline
                                      && matches!(self.app.select_state, SelectState::Drawing(_)) {
@@ -339,9 +361,16 @@ fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: W
                      } else { self.last_middle = Some(now); }
                  }
              } else {
-                 // Обработка отпускания ЛКМ в режиме выделения (ВЫНЕСЕНО из блока Pressed)
+                 // Отпускание ЛКМ в режиме выделения
                  if self.app.tool == Tool::Select && button == MouseButton::Left {
-                     if let Some(t) = self.select_lmb_press_time.take() {
+                     if self.app.select_mode == SelectMode::Frame {
+                         // Рамка: если первый угол уже поставлен — отпустили второй угол
+                         if matches!(self.app.select_state, SelectState::Drawing(_)) {
+                             let p = self.pick_tool(pos.0, pos.1, ww, wh);
+                             self.app.select_add_point(p);
+                         }
+                         self.select_lmb_frame_drag = false;
+                     } else if let Some(t) = self.select_lmb_press_time.take() {
                          if !self.select_lmb_dragging && t.elapsed().as_millis() < 250 {
                              let p = self.pick_tool(pos.0, pos.1, ww, wh);
                              self.app.select_add_point(p);
@@ -587,6 +616,8 @@ let event_loop = EventLoop::new()?;
      select_lmb_press_time: None,
      select_lmb_dragging: false,
      select_orbit_started: false,
+     select_lmb_frame_drag: false,
+     last_select_redraw: Instant::now(),
  };
  event_loop.run_app(&mut state)?;
  Ok(())

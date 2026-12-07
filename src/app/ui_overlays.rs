@@ -1,5 +1,51 @@
 use super::*;
 
+/// Проекция мировой точки в экранные координаты
+fn project_pt(vp: &glam::Mat4, p: &Vec3, sw: f32, sh: f32) -> Option<(f32, f32)> {
+    let c = *vp * glam::Vec4::new(p.x, p.y, p.z, 1.0);
+    if c.w <= 0.0 { return None; }
+    Some(((c.x / c.w * 0.5 + 0.5) * sw, (1.0 - (c.y / c.w * 0.5 + 0.5)) * sh))
+}
+
+/// Выпуклая оболочка (Монотонная цепь Эндрю) — для плотной «маски» области выделения
+fn convex_hull(pts: &mut [(f32, f32)]) -> Vec<(f32, f32)> {
+    if pts.len() < 3 { return pts.to_vec(); }
+    pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.partial_cmp(&b.1).unwrap()));
+    let cross = |o: (f32, f32), a: (f32, f32), b: (f32, f32)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
+    let n = pts.len();
+    let mut lower: Vec<(f32, f32)> = Vec::with_capacity(n);
+    for &p in pts.iter() {
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0 { lower.pop(); }
+        lower.push(p);
+    }
+    let mut upper: Vec<(f32, f32)> = Vec::with_capacity(n);
+    for &p in pts.iter().rev() {
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0 { upper.pop(); }
+        upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
+}
+
+/// Плотная полупрозрачная маска: область ВНЕШЕ контура затемняется,
+/// внутри остаётся чистой — сразу видно, какая часть облака выделена.
+/// Дырка получается за счёт противоположной намотки внешнего прямоугольника и внутреннего контура.
+fn paint_outside_mask(painter: &egui::Painter, region: &[(f32, f32)], screen: egui::Rect, fill: egui::Color32) {
+    if region.len() < 3 { return; }
+    let mn = region.iter().fold(egui::pos2(f32::MAX, f32::MAX), |a, &(x, y)| a.min(egui::pos2(x, y)));
+    let mx = region.iter().fold(egui::pos2(f32::MIN, f32::MIN), |a, &(x, y)| a.max(egui::pos2(x, y)));
+    let outer = [mn, egui::pos2(mx.x, mn.y), mx, egui::pos2(mn.x, mx.y)];
+    let inner: Vec<egui::Pos2> = region.iter().rev().map(|&(x, y)| egui::pos2(x, y)).collect();
+    let mut fp = egui::epaint::PathFill::new(egui::PathShape {
+        points: Vec::new(), closed: true, fill, stroke: egui::Stroke::NONE,
+    });
+    fp.extend_with_convex_polygons(&outer);
+    fp.extend_with_convex_polygons(&inner);
+    painter.add(fp);
+}
+
 /// Оверлеи поверх 3D-вида
 pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
     // 1. Координаты курсора
@@ -21,7 +67,25 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
     // 2. Прицел привязки (snap_marker) — 4 засечки, ПУСТой центр (без перекрестия),
     //    рисуем только когда курсор в 3D-виде (не над окнами egui)
     let over_ui = ctx.is_pointer_over_area();
+    let in_select_tool = app.tool == Tool::Select || app.tool == Tool::Section;
     if !over_ui {
+        // Активный инструмент: прицел рисуем ВСЕГДА по позиции курсора (даже если мировая
+        // точка ещё не посчитана) — иначе «пропадает» прицел при выборе точек полилинии
+        if in_select_tool {
+            if let Some(c) = app.cursor_screen {
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("cursor_crosshair")));
+                let gap = 8.0_f32;   // пустая зона вокруг выбранной точки
+                let len = 9.0_f32;   // длина засечек
+                let col = egui::Color32::from_rgb(255, 230, 60);
+                let st = egui::Stroke::new(1.6_f32, col);
+                painter.line_segment([egui::pos2(c.x, c.y - gap - len), egui::pos2(c.x, c.y - gap)], st);
+                painter.line_segment([egui::pos2(c.x, c.y + gap), egui::pos2(c.x, c.y + gap + len)], st);
+                painter.line_segment([egui::pos2(c.x - gap - len, c.y), egui::pos2(c.x - gap, c.y)], st);
+                painter.line_segment([egui::pos2(c.x + gap, c.y), egui::pos2(c.x + gap + len, c.y)], st);
+                painter.circle_stroke(c, gap, egui::Stroke::new(1.0_f32, col));
+                painter.circle_filled(c, 1.2_f32, col);
+            }
+        }
         if let Some(p) = app.snap_marker {
             let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
             let clip = vp * glam::Vec4::new(p.x, p.y, p.z, 1.0);
@@ -47,8 +111,30 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         }
     }
 
-    // 3. Микросферы 3px на вершинах полилиний
+    // 3. Микросферы на вершинах полилиний + плотная маска области выделения
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("poly_vertices")));
+    {
+        let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
+        let (sw, sh) = app.screen_size;
+        let screen = ctx.screen_rect();
+        let mut region_pts: Option<Vec<Vec3>> = None;
+        match &app.select_state {
+            SelectState::Closed(pts) if pts.len() >= 3 => region_pts = Some(pts.clone()),
+            SelectState::Frame { a, b } => region_pts = Some(vec![*a, Vec3::new(b.x, a.y, a.z.min(b.z)), *b, Vec3::new(a.x, b.y, a.z.min(b.z))]),
+            _ => {}
+        }
+        if app.tool == Tool::Select {
+            if let Some(pts) = region_pts {
+                let mut sp: Vec<(f32, f32)> = pts.iter().filter_map(|p| project_pt(&vp, p, sw, sh)).collect();
+                if sp.len() >= 3 {
+                    let hull = convex_hull(&mut sp);
+                    if hull.len() >= 3 {
+                        paint_outside_mask(&painter, &hull, screen, egui::Color32::from_rgba_unmultiplied(0, 150, 255, 60));
+                    }
+                }
+            }
+        }
+    }
     if let SelectState::Drawing(pts) | SelectState::Closed(pts) = &app.select_state {
         poly_markers::draw_poly_markers(&painter, pts, &app.view_proj, app.screen_size, egui::Color32::from_rgb(0, 255, 255));
     }

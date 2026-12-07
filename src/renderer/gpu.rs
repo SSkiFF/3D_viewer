@@ -423,7 +423,13 @@ impl RenderState {
         match line {
             Some((a, b)) => {
                 let col = [0.4, 1.0, 1.0];
-                let v = if rect_mode { rect_verts(a, b, col) } else { vec![seg(a, b, col)] };
+                let mut v = if rect_mode { rect_verts(a, b, col) } else { vec![seg(a, b, col)] };
+                if rect_mode {
+                    // Диагонали внутри рамки — чтобы область выделения было видно на фоне плотного облака
+                    let soft = [0.4, 1.0, 1.0];
+                    v.push(seg(Vec3::new(a.x, a.y, a.z.min(b.z)), Vec3::new(b.x, b.y, a.z.min(b.z)), soft));
+                    v.push(seg(Vec3::new(b.x, a.y, a.z.min(b.z)), Vec3::new(a.x, b.y, a.z.min(b.z)), soft));
+                }
                 self.select_preview_line = self.lines_buf(&v);
             }
             None => self.select_preview_line = None,
