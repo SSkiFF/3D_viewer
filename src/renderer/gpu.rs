@@ -223,7 +223,7 @@ impl RenderState {
         let depth_points = DepthStencilState {
             format: TextureFormat::Depth32Float,
             depth_write_enabled: true.into(),
-            depth_compare: CompareFunction::Less,
+            depth_compare: CompareFunction::LessEqual,
             stencil: StencilState::default(),
             bias: DepthBiasState::default(),
         };
@@ -444,7 +444,17 @@ impl RenderState {
 
     pub fn update_snap(&mut self, p: Option<Vec3>, size: f32) {
         match p {
-            Some(p) => { self.snap_line = self.lines_buf(&marker_verts(p, size * 1.2, [0.35, 0.95, 1.0])); }
+            Some(p) => {
+                let s = size * 1.2;
+                let mut v = Vec::with_capacity(5);
+                v.push(seg(p - Vec3::X * s * 0.5, p + Vec3::X * s * 0.5, [1.0, 0.4, 0.4]));
+                v.push(seg(p - Vec3::Y * s * 0.5, p + Vec3::Y * s * 0.5, [0.4, 1.0, 0.5]));
+                v.push(seg(p - Vec3::Z * s * 0.5, p + Vec3::Z * s * 0.5, [0.5, 0.75, 1.0]));
+                let d = s * 0.14;
+                v.push(seg(p - Vec3::new(d, d, 0.0), p + Vec3::new(d, d, 0.0), [1.0, 1.0, 1.0]));
+                v.push(seg(p - Vec3::new(-d, d, 0.0), p + Vec3::new(-d, d, 0.0), [1.0, 1.0, 1.0]));
+                self.snap_line = self.lines_buf(&v);
+            }
             None => self.snap_line = None,
         }
     }
