@@ -209,7 +209,9 @@ fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: W
              if !event.repeat {
                  if let PhysicalKey::Code(code) = event.physical_key {
                      if event.state == ElementState::Pressed {
-                         if code == KeyCode::F2 {
+                         let ctrl = self.keys.contains(&KeyCode::ControlLeft) || self.keys.contains(&KeyCode::ControlRight);
+                        if ctrl && code == KeyCode::KeyZ { self.app.undo(); }
+                        else if code == KeyCode::F2 {
                              self.app.show_props = !self.app.show_props;
                              self.app.say(if self.app.show_props { "Свойства открыты" } else { "Свойства скрыты" });
                          }

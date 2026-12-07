@@ -123,6 +123,7 @@ pub struct App {
     pub picks: Vec<Vec3>,
     pub measurements: Vec<(Vec3, Vec3)>,
     pub selection: Vec<usize>,
+    pub undo_stack: Vec<Vec<Point>>,
     pub selection_dirty: bool,
     pub measure_dirty: bool,
     pub cloud_dirty: bool,
@@ -219,7 +220,7 @@ impl App {
             select_preview: None, select_preview_dirty: false, select_line_dirty: false,
             select_points: Vec::new(), loaded_polys: Vec::new(),
             picks: Vec::new(), measurements: Vec::new(),
-            selection: Vec::new(), selection_dirty: false, measure_dirty: false,
+            selection: Vec::new(), undo_stack: Vec::new(), selection_dirty: false, measure_dirty: false,
             cloud_dirty: false, replan_all: false,
             show_state: false, show_legend: true, show_color_menu: false,
             color_mode: ColorMode::Rgb,
@@ -511,6 +512,7 @@ impl App {
     pub fn crop_keep(&mut self) {
         if self.selection.is_empty() { return; }
         let idx = self.active;
+        self.undo_push();
         let new: Vec<Point> = self.selection.iter()
             .filter_map(|&i| self.clouds[idx].points.get(i).copied()).collect();
         self.full[idx].points = new;
@@ -522,17 +524,33 @@ impl App {
         self.say("Оставлено только выделенное");
     }
 
+    pub fn undo(&mut self) {
+        if let Some(v) = self.undo_stack.pop() {
+            let idx = self.active;
+            self.full[idx].points = v;
+            self.full[idx].recalc_bounds();
+            self.selection.clear(); self.select_points.clear();
+            self.selection_dirty = true;
+            self.classified = false; self.classes.clear();
+            self.rebuild_display();
+            self.say("Отменено");
+        } else { self.say("Нечего отменять"); }
+    }
+
+    fn undo_push(&mut self) {
+        self.undo_stack.push(self.full[self.active].points.clone());
+        if self.undo_stack.len() > 3 { self.undo_stack.remove(0); }
+    }
+
     pub fn crop_remove(&mut self) {
         if self.selection.is_empty() { return; }
         let idx = self.active;
-        let n = self.full[idx].points.len();
-        let mut mask = vec![false; n];
-        for &i in &self.selection { if i < mask.len() { mask[i] = true; } }
-        let mut k = 0;
-        self.full[idx].points.retain(|_| {
-            let keep = !mask.get(k).copied().unwrap_or(false);
-            k += 1; keep
-        });
+        self.undo_push();
+        let sel: std::collections::HashSet<(u32,u32,u32)> = self.selection.iter()
+            .filter_map(|&i| self.clouds[idx].points.get(i))
+            .map(|p| (p.position[0].to_bits(), p.position[1].to_bits(), p.position[2].to_bits()))
+            .collect();
+        self.full[idx].points.retain(|p| !sel.contains(&(p.position[0].to_bits(), p.position[1].to_bits(), p.position[2].to_bits())));
         self.full[idx].recalc_bounds();
         self.selection.clear(); self.select_points.clear();
         self.selection_dirty = true;
