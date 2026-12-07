@@ -97,6 +97,15 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         let (sw, sh) = (app.screen_size[0], app.screen_size[1]);
         let fill = egui::Color32::from_rgba_unmultiplied(0, 150, 255, 45);
         let line = egui::Color32::from_rgb(0, 150, 255);
+        if app.select_mode == SelectMode::Frame {
+            if let Some((pa, pb)) = app.select_preview {
+                if let (Some(sa), Some(sb)) = (project_pt(&vp, &pa, sw, sh), project_pt(&vp, &pb, sw, sh)) {
+                    let rect = egui::Rect::from_min_max(egui::pos2(sa.0, sa.1), egui::pos2(sb.0, sb.1));
+                    painter.rect_filled(rect, 0.0, fill);
+                    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.5_f32, line));
+                }
+            }
+        }
         match &app.select_state {
             SelectState::Closed(pts) if pts.len() >= 3 => {
                 let sp: Vec<egui::Pos2> = pts.iter()
