@@ -265,7 +265,7 @@ fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: W
                      ]),
                      None => None,
                  };
-                 self.app.snap_marker = if self.markers_wanted() { Some(tool_pt) } else { None };
+                 self.app.snap_marker = None;
                  // Рамка: при перетаскивании ЛКМ второй угол рамки следует за курсором
                  if self.app.tool == Tool::Select && self.app.select_mode == SelectMode::Frame
                      && self.select_lmb_frame_drag {

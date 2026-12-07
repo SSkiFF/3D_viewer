@@ -48,7 +48,7 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
 
     // 2. Прицел привязки (snap_marker) — 4 засечки, ПУСТой центр (без перекрестия),
     //    рисуем только когда курсор в 3D-виде (не над окнами egui)
-    let over_ui = ctx.is_pointer_over_area();
+    let over_ui = ctx.is_pointer_over_area() || ctx.wants_pointer_input();
     let in_select_tool = app.tool == Tool::Select || app.tool == Tool::Section;
     if !over_ui {
         // Активный инструмент: прицел рисуем ВСЕГДА по позиции курсора (даже если мировая
