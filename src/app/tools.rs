@@ -286,27 +286,40 @@ impl App {
         self.say(format!("Контур «{}»: выделено {} точек", lp.name, self.select_points.len()));
     }
 
-    pub fn compute_select(&mut self) {
+       pub fn compute_select(&mut self) {
         self.select_points.clear();
         let idx = self.active;
         let Some(c) = self.clouds.get(idx) else { return; };
+        // Выделение «как на экране»: и контур, и точки проверяются в экранных координатах
+        let vp = glam::Mat4::from_cols_array_2d(&self.view_proj);
+        let (sw, sh) = (self.screen_size[0], self.screen_size[1]);
+        let to_screen = |p: &Vec3| -> Option<(f32, f32)> {
+            let clip = vp * glam::Vec4::new(p.x, p.y, p.z, 1.0);
+            if clip.w <= 0.0 { return None; }
+            Some(((clip.x / clip.w * 0.5 + 0.5) * sw, (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * sh))
+        };
         let step = (c.points.len() / 1_200_000).max(1);
         match &self.select_state {
             SelectState::Frame { a, b } => {
-                let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
-                let (y0, y1) = (a.y.min(b.y), a.y.max(b.y));
+                let (Some(sa), Some(sb)) = (to_screen(a), to_screen(b)) else { return };
+                let (x0, x1) = (sa.0.min(sb.0), sa.0.max(sb.0));
+                let (y0, y1) = (sa.1.min(sb.1), sa.1.max(sb.1));
                 for (i, p) in c.points.iter().enumerate().step_by(step) {
-                    if p.position[0] >= x0 && p.position[0] <= x1
-                        && p.position[1] >= y0 && p.position[1] <= y1 {
-                        self.select_points.push(i);
+                    if let Some((sx, sy)) = to_screen(&Vec3::from(p.position)) {
+                        if sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1 {
+                            self.select_points.push(i);
+                        }
                     }
                 }
             }
             SelectState::Closed(pts) if pts.len() >= 3 => {
-                let poly: Vec<(f32, f32)> = pts.iter().map(|p| (p.x, p.y)).collect();
+                let poly: Vec<(f32, f32)> = pts.iter().filter_map(|p| to_screen(p)).collect();
+                if poly.len() < 3 { return; }
                 for (i, p) in c.points.iter().enumerate().step_by(step) {
-                    if dxf_reader::point_in_polygon_2d(p.position[0], p.position[1], &poly) {
-                        self.select_points.push(i);
+                    if let Some((sx, sy)) = to_screen(&Vec3::from(p.position)) {
+                        if dxf_reader::point_in_polygon_2d(sx, sy, &poly) {
+                            self.select_points.push(i);
+                        }
                     }
                 }
             }
