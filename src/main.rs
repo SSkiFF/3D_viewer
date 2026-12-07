@@ -20,6 +20,7 @@ use glam::{Vec3, Vec4};
 use crate::renderer::gpu::{RenderState, plan_tiles};
 use crate::renderer::camera::Camera;
 use crate::app::{ViewCmd, Tool, SelectMode, SelectState, SectionState};
+#[cfg(windows)]
 use winit::platform::windows::WindowAttributesExtWindows;
 const GRID: f32 = 24.0;
 struct State {
@@ -581,8 +582,9 @@ rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error)
 let event_loop = EventLoop::new()?;
  let attrs = Window::default_attributes()
      .with_title("3D Point Cloud Viewer")
-     .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0))
-     .with_drag_and_drop(true);
+     .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
+ #[cfg(windows)]
+ let attrs = attrs.with_drag_and_drop(true);
  #[allow(deprecated)]
  let window = Arc::new(event_loop.create_window(attrs)?);
  // Иконка окна из вшитого icon.ico (работает даже если файл удалён после сборки)

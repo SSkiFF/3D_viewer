@@ -38,12 +38,21 @@ fn paint_outside_mask(painter: &egui::Painter, region: &[(f32, f32)], screen: eg
     let mx = region.iter().fold(egui::pos2(f32::MIN, f32::MIN), |a, &(x, y)| a.max(egui::pos2(x, y)));
     let outer = [mn, egui::pos2(mx.x, mn.y), mx, egui::pos2(mn.x, mx.y)];
     let inner: Vec<egui::Pos2> = region.iter().rev().map(|&(x, y)| egui::pos2(x, y)).collect();
-    let mut fp = egui::epaint::PathFill::new(egui::PathShape {
-        points: Vec::new(), closed: true, fill, stroke: egui::Stroke::NONE,
-    });
-    fp.extend_with_convex_polygons(&outer);
-    fp.extend_with_convex_polygons(&inner);
-    painter.add(fp);
+    // Сегментная «рамка-лента»: заливаем полосу между внешним прямоугольником
+    // и внутренним контуром — работает в любом egui 0.29 без PathFill/EVEN_ODD.
+    let n = inner.len();
+    for i in 0..n {
+        let a = inner[i];
+        let b = inner[(i + 1) % n];
+        let na = outer[i];
+        let nb = outer[(i + 1) % n];
+        painter.add(egui::Shape::convex_polygon(vec![a, b, nb, na], fill, egui::Stroke::NONE));
+    }
+    // Обводка самого контура выделения
+    let mut ring = inner.clone();
+    if ring.len() >= 3 { ring.push(ring[0]); }
+    painter.add(egui::Shape::closed_line(ring, egui::Stroke::new(1.5_f32, fill)));
+    let _ = screen;
 }
 
 /// Оверлеи поверх 3D-вида
@@ -115,7 +124,7 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("poly_vertices")));
     {
         let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
-        let (sw, sh) = app.screen_size;
+        let (sw, sh) = (app.screen_size[0], app.screen_size[1]);
         let screen = ctx.screen_rect();
         let mut region_pts: Option<Vec<Vec3>> = None;
         match &app.select_state {
