@@ -18,14 +18,10 @@ fn paint_poly_fill(painter: &egui::Painter, poly: &[egui::Pos2], fill: egui::Col
         pts.iter().map(|p| p.x).sum::<f32>() / n,
         pts.iter().map(|p| p.y).sum::<f32>() / n,
     );
-    let mut mesh = egui::epaint::Mesh::default();
-    let ci = mesh.add_vertex(center);
-    let mut vids: Vec<u32> = Vec::with_capacity(pts.len());
-    for p in &pts { vids.push(mesh.add_vertex(*p)); }
-    for i in 0..vids.len() {
-        mesh.add_tri(ci, vids[i], vids[(i + 1) % vids.len()]);
+    for i in 0..pts.len() {
+        let tri = vec![center, pts[i], pts[(i + 1) % pts.len()]];
+        painter.add(egui::Shape::convex_polygon(tri, fill, egui::Stroke::NONE));
     }
-    painter.add(egui::Shape::mesh(mesh));
     let mut ring = pts;
     let first = ring[0];
     ring.push(first);
