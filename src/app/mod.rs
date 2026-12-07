@@ -513,8 +513,11 @@ impl App {
         if self.selection.is_empty() { return; }
         let idx = self.active;
         self.undo_push();
-        let new: Vec<Point> = self.selection.iter()
-            .filter_map(|&i| self.clouds[idx].points.get(i).copied()).collect();
+        let poly = self.cut_region();
+        if poly.len() < 3 { self.say("Сначала постройте контур"); return; }
+        let new: Vec<Point> = self.full[idx].points.iter()
+            .filter(|p| dxf_reader::point_in_polygon_2d(p.position[0], p.position[1], &poly))
+            .copied().collect();
         self.full[idx].points = new;
         self.full[idx].recalc_bounds();
         self.selection.clear(); self.select_points.clear();
@@ -546,11 +549,9 @@ impl App {
         if self.selection.is_empty() { return; }
         let idx = self.active;
         self.undo_push();
-        let sel: std::collections::HashSet<(u32,u32,u32)> = self.selection.iter()
-            .filter_map(|&i| self.clouds[idx].points.get(i))
-            .map(|p| (p.position[0].to_bits(), p.position[1].to_bits(), p.position[2].to_bits()))
-            .collect();
-        self.full[idx].points.retain(|p| !sel.contains(&(p.position[0].to_bits(), p.position[1].to_bits(), p.position[2].to_bits())));
+        let poly = self.cut_region();
+        if poly.len() < 3 { self.say("Сначала постройте контур"); return; }
+        self.full[idx].points.retain(|p| !dxf_reader::point_in_polygon_2d(p.position[0], p.position[1], &poly));
         self.full[idx].recalc_bounds();
         self.selection.clear(); self.select_points.clear();
         self.selection_dirty = true;
