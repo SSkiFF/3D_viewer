@@ -2,36 +2,12 @@
 use anyhow::Result;
 use std::path::Path;
 
-fn entity_color(entity: &dxf::entities::Entity, drawing: &dxf::Drawing) -> [f32; 3] {
-    use dxf::entities::EntityColor;
-    match entity.common.color {
-        EntityColor::TrueColor(rgb) => {
-            let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
-            let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
-            let b = (rgb & 0xFF) as f32 / 255.0;
-            [r, g, b]
-        }
-        EntityColor::ByLayer => {
-            if let Some(layer) = drawing.layers().find(|l| l.name == entity.common.layer) {
-                if let EntityColor::TrueColor(rgb) = layer.color {
-                    let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
-                    let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
-                    let b = (rgb & 0xFF) as f32 / 255.0;
-                    return [r, g, b];
-                }
-            }
-            [1.0, 1.0, 0.0]
-        }
-        _ => [1.0, 1.0, 0.0],
-    }
-}
-
 pub fn load_dxf(path: &Path) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().unwrap().to_string_lossy().to_string());
     let drawing = dxf::Drawing::load_file(path)?;
     let mut lines = Vec::new();
+    let color = [1.0, 1.0, 0.0];
     for entity in drawing.entities() {
-        let color = entity_color(entity, &drawing);
         match &entity.specific {
             dxf::entities::EntityType::Line(l) => {
                 lines.push(CadLine {
@@ -45,7 +21,7 @@ pub fn load_dxf(path: &Path) -> Result<PointCloud> {
                 for w in verts.windows(2) {
                     lines.push(CadLine { start: [w[0].0, w[0].1, 0.0], end: [w[1].0, w[1].1, 0.0], color });
                 }
-                if p.is_closed && verts.len() >= 2 {
+                if p.is_closed() && verts.len() >= 2 {
                     let last = verts[verts.len() - 1];
                     let first = verts[0];
                     lines.push(CadLine { start: [last.0, last.1, 0.0], end: [first.0, first.1, 0.0], color });
