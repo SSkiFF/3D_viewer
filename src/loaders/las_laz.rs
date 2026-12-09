@@ -37,7 +37,9 @@ fn read_range(path: &Path, a: usize, b: usize, stride: usize) -> Result<(Vec<Sam
                 if pos[k] > mx[k] { mx[k] = pos[k]; }
             }
             let color = if let Some(c) = p.color {
-                [c.red as f32 / 65535.0, c.green as f32 / 65535.0, c.blue as f32 / 65535.0]
+                let max_val = c.red.max(c.green).max(c.blue);
+                let scale = if max_val < 1024 { 255.0 } else { 65535.0 };
+                [c.red as f32 / scale, c.green as f32 / scale, c.blue as f32 / scale]
             } else {
                 [0.8, 0.8, 0.8]
             };
