@@ -375,6 +375,7 @@ self.camera.handle_button(button, state, pos);
 }
 self.window.request_redraw();
 }
+}
 WindowEvent::MouseWheel { delta, .. } => {
 if !egui_wants { self.camera.handle_scroll(delta); self.window.request_redraw(); }
 }
