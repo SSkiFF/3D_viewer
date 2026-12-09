@@ -434,13 +434,10 @@ impl App {
         let center = (mn + mx) * 0.5; let size = (mx - mn).length().max(1.0);
         Some((center, size))
     }
-    pub fn fit_all_visible(&self) -> Option<(Vec3, f32)> {
-        let mut mn = Vec3::splat(f32::MAX); let mut mx = Vec3::splat(f32::MIN); let mut any = false;
-        for (i, c) in self.clouds.iter().enumerate() {
-            if !self.visible.get(i).copied().unwrap_or(true) { continue; }
-            if c.points.is_empty() && c.lines.is_empty() { continue; }
-            mn = mn.min(c.bounds_min); mx = mx.max(c.bounds_max); any = true;
-        }
+        if !any { return None; }
+        let center = (mn + mx) * 0.5; let size = (mx - mn).length().max(1.0);
+        Some((center, size))
+    }
         if !any { return None; }
         let center = (mn + mx) * 0.5; let size = (mx - mn).length().max(1.0);
         Some((center, size))
