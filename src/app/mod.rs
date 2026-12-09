@@ -23,7 +23,7 @@ use crate::loaders::{las_laz, txt, e57, dxf, dwg};
 use crate::tools::{wall_finder, exporter, classify, dtm, dxf_reader};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ViewCmd { Fit, FitCloud(usize), FitCloud(usize), FitCloud(usize), Top, Bottom, Front, Back, Left, Right, Iso }
+pub enum ViewCmd { Fit, FitCloud(usize), FitCloud(usize), FitCloud(usize), FitCloud(usize), Top, Bottom, Front, Back, Left, Right, Iso }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tool { Navigate, Measure, Select, Section }
@@ -448,6 +448,17 @@ impl App {
         let center = (mn + mx) * 0.5; let size = (mx - mn).length().max(1.0);
         Some((center, size))
     }
+    pub fn fit_all_visible(&self) -> Option<(Vec3, f32)> {
+        let mut mn = Vec3::splat(f32::MAX); let mut mx = Vec3::splat(f32::MIN); let mut any = false;
+        for (i, c) in self.clouds.iter().enumerate() {
+            if !self.visible.get(i).copied().unwrap_or(true) { continue; }
+            if c.points.is_empty() && c.lines.is_empty() { continue; }
+            mn = mn.min(c.bounds_min); mx = mx.max(c.bounds_max); any = true;
+        }
+        if !any { return None; }
+        let center = (mn + mx) * 0.5; let size = (mx - mn).length().max(1.0);
+        Some((center, size))
+    }
     }
     pub fn fit_all_visible(&self) -> Option<(Vec3, f32)> {
         let mut mn = Vec3::splat(f32::MAX); let mut mx = Vec3::splat(f32::MIN); let mut any = false;
@@ -658,6 +669,12 @@ impl App {
         let idx = self.active;
         for (i, p) in self.full[idx].points.iter_mut().enumerate() {
             if let Some(&cl) = classes.get(i) {
+                if (cl as usize) < 8 { p.color = classify::CLASS_COLORS[cl as usize]; }
+            }
+        }
+        self.cloud_dirty = true;
+        self.say("Классификация завершена");
+    }
                 if (cl as usize) < 8 { p.color = classify::CLASS_COLORS[cl as usize]; }
             }
         }

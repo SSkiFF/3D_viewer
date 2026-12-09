@@ -359,8 +359,7 @@ fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: W
                      let dbl = self.last_middle
                          .map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
                     if dbl {
-                         if let Some((c, s)) = self.app.fit_all_visible() { self.camera.fit(c, s); }
-                         self.last_middle = None;
+                    if let Some((c, s)) = self.app.fit_all_visible() { self.camera.fit(c, s); }
                      } else { self.last_middle = Some(now); }
                  }
              } else {
@@ -429,6 +428,7 @@ fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: W
              if let Some(cmd) = self.app.view_cmd.take() {
                  match cmd {
                      ViewCmd::Fit => { if let Some((c, s)) = self.app.fit_all_visible() { self.camera.fit(c, s); } }
+                ViewCmd::FitCloud(i) => { if let Some(c) = self.app.clouds.get(i) { let center = c.center(); let size = c.size().length().max(1.0); self.camera.fit(center, size); } }
                 ViewCmd::FitCloud(i) => { if let Some(c) = self.app.clouds.get(i) { let center = c.center(); let size = c.size().length().max(1.0); self.camera.fit(center, size); } }
 ViewCmd::FitCloud(i) => { if let Some(c) = self.app.clouds.get(i) { let center = c.center(); let size = c.size().length().max(1.0); self.camera.fit(center, size); } }
                      ViewCmd::Top => self.camera.set_orientation(0.0, 89.0),
