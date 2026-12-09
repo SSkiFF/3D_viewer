@@ -3,36 +3,13 @@ use anyhow::Result;
 use std::path::Path;
 use acadrust::DwgReader;
 
-fn acad_color(entity: &acadrust::entities::EntityCommon, doc: &acadrust::CadDocument) -> [f32; 3] {
-    match &entity.color {
-        acadrust::types::Color::TrueColor(rgb) => {
-            let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
-            let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
-            let b = (rgb & 0xFF) as f32 / 255.0;
-            [r, g, b]
-        }
-        acadrust::types::Color::ByLayer => {
-            if let Some(layer) = doc.layers.get(&entity.layer) {
-                if let acadrust::types::Color::TrueColor(rgb) = &layer.color {
-                    let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
-                    let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
-                    let b = (rgb & 0xFF) as f32 / 255.0;
-                    return [r, g, b];
-                }
-            }
-            [1.0, 1.0, 0.0]
-        }
-        _ => [1.0, 1.0, 0.0],
-    }
-}
-
 pub fn load_dwg(path: &Path) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().unwrap().to_string_lossy().to_string());
     let mut reader = DwgReader::from_file(path).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let doc = reader.read().map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let mut lines = Vec::new();
     for e in doc.entities() {
-        let color = acad_color(e.common(), &doc);
+        let color = [1.0, 1.0, 0.0];
         match e {
             acadrust::EntityType::Line(l) => {
                 lines.push(CadLine {

@@ -121,7 +121,7 @@ fn marker_verts(p: Vec3, s: f32, base: [f32; 3]) -> Vec<LineVertex> {
 }
 
 pub struct RenderState {
-    pub cloud_lines: Option<(Buffer, u32),
+    pub cloud_lines: Option<(Buffer, u32)>,
 
     pub surface: Surface<'static>,
     pub device: Device,

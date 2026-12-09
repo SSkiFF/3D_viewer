@@ -3,17 +3,17 @@ use anyhow::Result;
 use std::path::Path;
 
 fn entity_color(entity: &dxf::entities::Entity, drawing: &dxf::Drawing) -> [f32; 3] {
-    use dxf::entities::Color;
+    use dxf::entities::EntityColor;
     match entity.common.color {
-        Color::TrueColor(rgb) => {
+        EntityColor::TrueColor(rgb) => {
             let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
             let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
             let b = (rgb & 0xFF) as f32 / 255.0;
             [r, g, b]
         }
-        Color::ByLayer => {
-            if let Some(layer) = drawing.layers().get(&entity.common.layer) {
-                if let Color::TrueColor(rgb) = layer.color {
+        EntityColor::ByLayer => {
+            if let Some(layer) = drawing.layers().find(|l| l.name == entity.common.layer) {
+                if let EntityColor::TrueColor(rgb) = layer.color {
                     let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
                     let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
                     let b = (rgb & 0xFF) as f32 / 255.0;
@@ -45,14 +45,14 @@ pub fn load_dxf(path: &Path) -> Result<PointCloud> {
                 for w in verts.windows(2) {
                     lines.push(CadLine { start: [w[0].0, w[0].1, 0.0], end: [w[1].0, w[1].1, 0.0], color });
                 }
-                if p.is_closed() && verts.len() >= 2 {
+                if p.is_closed && verts.len() >= 2 {
                     let last = verts[verts.len() - 1];
                     let first = verts[0];
                     lines.push(CadLine { start: [last.0, last.1, 0.0], end: [first.0, first.1, 0.0], color });
                 }
             }
             dxf::entities::EntityType::Polyline(p) => {
-                let verts: Vec<(f32, f32, f32)> = p.vertices().iter().map(|v| (v.location.x as f32, v.location.y as f32, v.location.z as f32)).collect();
+                let verts: Vec<(f32, f32, f32)> = p.vertices().map(|v| (v.location.x as f32, v.location.y as f32, v.location.z as f32)).collect();
                 for w in verts.windows(2) {
                     lines.push(CadLine { start: [w[0].0, w[0].1, w[0].2], end: [w[1].0, w[1].1, w[1].2], color });
                 }
