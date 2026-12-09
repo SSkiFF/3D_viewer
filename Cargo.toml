@@ -27,7 +27,8 @@ anyhow = "1.0"          # Удобная обработка ошибок
 
 # Форматы файлов
 las = { version = "0.8", features = ["laz"] } # LAS/LAZ поддержка
-dxf = "0.6"`nacadrust = { version = "0.6.9", default-features = false }             # DXF
+dxf = "0.6"
+acadrust = { version = "0.6.9", default-features = false }
 
 # Логирование
 log = "0.4"
