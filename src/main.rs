@@ -460,7 +460,7 @@ fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: W
                  let idx = self.app.active;
                  if let Some(d) = self.app.clouds.get(idx) {
                      let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
-                     if let Some(rs) = &mut self.render_state { rs.replace_cloud(idx, plan); }
+                     if let Some(rs) = &mut self.render_state { rs.replace_cloud(idx, plan); rs.update_cloud_lines(&d.lines); }
                  }
                  self.app.cloud_dirty = false;
              }

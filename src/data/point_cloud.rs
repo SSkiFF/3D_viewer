@@ -18,6 +18,14 @@ pub struct PointCloud {
     /// реальный мировой центр (для перевода локальных координат обратно в проектные)
     pub origin: [f64; 3],
     pub octree: Option<PointCloudOctree>,
+    pub lines: Vec<CadLine>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CadLine {
+    pub start: [f32; 3],
+    pub end: [f32; 3],
+    pub color: [f32; 3],
 }
 
 impl PointCloud {
@@ -29,6 +37,7 @@ impl PointCloud {
             bounds_max: Vec3::splat(f32::MIN),
             origin: [0.0; 3],
             octree: None,
+            lines: Vec::new(),
         }
     }
     pub fn recalc_bounds(&mut self) {

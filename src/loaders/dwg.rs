@@ -5,13 +5,19 @@ use acadrust::DwgReader;
 
 fn acad_color(entity: &acadrust::entities::EntityCommon, doc: &acadrust::CadDocument) -> [f32; 3] {
     match &entity.color {
-        acadrust::types::Color::TrueColor { r, g, b } => {
-            [*r as f32 / 255.0, *g as f32 / 255.0, *b as f32 / 255.0]
+        acadrust::types::Color::TrueColor(rgb) => {
+            let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
+            let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
+            let b = (rgb & 0xFF) as f32 / 255.0;
+            [r, g, b]
         }
         acadrust::types::Color::ByLayer => {
             if let Some(layer) = doc.layers.get(&entity.layer) {
-                if let acadrust::types::Color::TrueColor { r, g, b } = &layer.color {
-                    return [*r as f32 / 255.0, *g as f32 / 255.0, *b as f32 / 255.0];
+                if let acadrust::types::Color::TrueColor(rgb) = &layer.color {
+                    let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
+                    let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
+                    let b = (rgb & 0xFF) as f32 / 255.0;
+                    return [r, g, b];
                 }
             }
             [1.0, 1.0, 0.0]
@@ -36,15 +42,14 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
                 });
             }
             acadrust::EntityType::LwPolyline(p) => {
-                let elev = p.elevation as f32;
                 let verts: Vec<(f32, f32)> = p.vertices.iter().map(|v| (v.location.x as f32, v.location.y as f32)).collect();
                 for w in verts.windows(2) {
-                    lines.push(CadLine { start: [w[0].0, w[0].1, elev], end: [w[1].0, w[1].1, elev], color });
+                    lines.push(CadLine { start: [w[0].0, w[0].1, 0.0], end: [w[1].0, w[1].1, 0.0], color });
                 }
                 if p.is_closed && verts.len() >= 2 {
                     let last = verts[verts.len() - 1];
                     let first = verts[0];
-                    lines.push(CadLine { start: [last.0, last.1, elev], end: [first.0, first.1, elev], color });
+                    lines.push(CadLine { start: [last.0, last.1, 0.0], end: [first.0, first.1, 0.0], color });
                 }
             }
             acadrust::EntityType::Polyline2D(p) => {

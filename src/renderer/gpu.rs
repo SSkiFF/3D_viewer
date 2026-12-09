@@ -121,6 +121,8 @@ fn marker_verts(p: Vec3, s: f32, base: [f32; 3]) -> Vec<LineVertex> {
 }
 
 pub struct RenderState {
+    pub cloud_lines: Option<(Buffer, u32),
+
     pub surface: Surface<'static>,
     pub device: Device,
     pub queue: Queue,
@@ -288,6 +290,7 @@ impl RenderState {
             section_line: None, section_preview_line: None,
             select_line: None, select_preview_line: None,
             marker_line: None, snap_line: None, overlay_line: None,
+            cloud_lines: None,
             last_shown: 0, egui_renderer,
         }
     }
@@ -453,6 +456,11 @@ impl RenderState {
         }
     }
 
+    pub fn update_cloud_lines(&mut self, lines: &[crate::data::point_cloud::CadLine]) {
+        let v: Vec<LineVertex> = lines.iter().map(|l| seg(Vec3::from(l.start), Vec3::from(l.end), l.color)).collect();
+        self.cloud_lines = self.lines_buf(&v);
+    }
+
     pub fn update_overlay(&mut self, bounds: Option<(Vec3, Vec3)>, grid: bool) {
         let mut v = Vec::new();
         if let Some((mn, mx)) = bounds {
@@ -553,6 +561,7 @@ impl RenderState {
             rp.set_pipeline(&self.line_pipeline);
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
             if let Some((b, c)) = &self.overlay_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+            if let Some((b, c)) = &self.cloud_lines { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.measure_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.section_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.section_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
