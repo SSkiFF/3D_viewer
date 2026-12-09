@@ -423,6 +423,9 @@ impl App {
     }
 
     pub fn center_active(&self) -> Option<(Vec3, f32)> {
+        let c = self.clouds.get(self.active)?;
+        Some((c.center(), c.size().length().max(1.0)))
+    }
     pub fn fit_all_visible(&self) -> Option<(Vec3, f32)> {
         let mut mn = Vec3::splat(f32::MAX); let mut mx = Vec3::splat(f32::MIN); let mut any = false;
         for (i, c) in self.clouds.iter().enumerate() {
