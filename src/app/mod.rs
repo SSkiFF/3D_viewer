@@ -615,7 +615,6 @@ impl App {
         self.cloud_dirty = true;
         self.say("Классификация завершена");
     }
-    pub fn rebuild_display(&mut self) { self.cloud_dirty = true; }
 
     pub fn export_active(&mut self) {
         let Some(c) = self.clouds.get(self.active) else { self.say("Нет облака для экспорта"); return; };
