@@ -191,6 +191,7 @@ impl App {
                     resp.context_menu(|ui| {
                         if ui.button("🗑 Удалить").clicked() { self.remove_cloud(i); ui.close_menu(); }
                         if ui.button("🔍 Приблизить").clicked() { self.view_cmd = Some(ViewCmd::FitCloud(i)); ui.close_menu(); }
+                        if ui.button("🔍 Приблизить").clicked() { self.view_cmd = Some(ViewCmd::FitCloud(i)); ui.close_menu(); }
                         if ui.button("🔍 Приблизить").clicked() { self.view_cmd = Some(ViewCmd::FitCloud(i)); ui.close_menu(); }`nif ui.button("💾 Экспорт текущего отображения").clicked() { self.active = i; self.export_active(); ui.close_menu(); }
                     });
                 });
