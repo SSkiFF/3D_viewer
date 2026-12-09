@@ -442,6 +442,10 @@ impl App {
         let center = (mn + mx) * 0.5; let size = (mx - mn).length().max(1.0);
         Some((center, size))
     }
+        if !any { return None; }
+        let center = (mn + mx) * 0.5; let size = (mx - mn).length().max(1.0);
+        Some((center, size))
+    }
         let c = self.clouds.get(self.active)?;
         Some((c.center(), c.size().length().max(1.0)))
     }
