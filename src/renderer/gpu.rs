@@ -597,7 +597,8 @@ struct Uniforms {
     view_proj: [[f32; 4]; 4],
     model: [[f32; 4]; 4],
     screen_size: [f32; 2],
-    _pad: [f32; 2],
+    point_size: f32,
+    camera_distance: f32,
 }
 
 #[repr(C)]

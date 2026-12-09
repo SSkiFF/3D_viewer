@@ -23,7 +23,7 @@ use crate::loaders::{las_laz, txt, e57, dxf, dwg};
 use crate::tools::{wall_finder, exporter, classify, dtm, dxf_reader};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ViewCmd { Fit, Top, Bottom, Front, Back, Left, Right, Iso }
+pub enum ViewCmd { Fit, FitCloud(usize), Top, Bottom, Front, Back, Left, Right, Iso }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tool { Navigate, Measure, Select, Section }

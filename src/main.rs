@@ -428,7 +428,8 @@ fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: W
              }
              if let Some(cmd) = self.app.view_cmd.take() {
                  match cmd {
-                     ViewCmd::Fit => { if let Some((c, s)) = self.app.center_active() { self.camera.fit(c, s); } }
+                     ViewCmd::Fit => { if let Some((c, s)) = self.app.fit_all_visible() { self.camera.fit(c, s); } }
+ViewCmd::FitCloud(i) => { if let Some(c) = self.app.clouds.get(i) { let center = c.center(); let size = c.size().length().max(1.0); self.camera.fit(center, size); } }
                      ViewCmd::Top => self.camera.set_orientation(0.0, 89.0),
                      ViewCmd::Bottom => self.camera.set_orientation(0.0, -89.0),
                      ViewCmd::Front => self.camera.set_orientation(-90.0, 0.0),

@@ -176,6 +176,7 @@ impl App {
             ui.label("Облака точек:");
             if self.clouds.is_empty() { ui.label("(пусто)"); }
             for i in 0..self.clouds.len() {
+                if i >= self.visible.len() { continue; }
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.visible[i], "");
                     let n = format!("{} ({} pts)", self.clouds[i].name, self.clouds[i].points.len());
@@ -189,7 +190,7 @@ impl App {
                     }
                     resp.context_menu(|ui| {
                         if ui.button("🗑 Удалить").clicked() { self.remove_cloud(i); ui.close_menu(); }
-                        if ui.button("💾 Экспорт текущего отображения").clicked() { self.active = i; self.export_active(); ui.close_menu(); }
+                        if ui.button("🔍 Приблизить").clicked() { self.view_cmd = Some(ViewCmd::FitCloud(i)); ui.close_menu(); }`nif ui.button("💾 Экспорт текущего отображения").clicked() { self.active = i; self.export_active(); ui.close_menu(); }
                     });
                 });
             }
@@ -258,6 +259,7 @@ impl App {
                     if self.color_mode == ColorMode::Mono {
                         ui.separator();
                         for i in 0..self.clouds.len() {
+                if i >= self.visible.len() { continue; }
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(self.clouds[i].name.clone()).weak());
                                 if let Some(c) = self.mono_colors.get_mut(i) {
