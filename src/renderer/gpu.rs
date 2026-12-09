@@ -493,7 +493,8 @@ impl RenderState {
             view_proj: vp.to_cols_array_2d(),
             model: Mat4::IDENTITY.to_cols_array_2d(),
             screen_size: [self.config.width as f32, self.config.height as f32],
-            _pad: [0.0; 2],
+            point_size: 2.0,
+        camera_distance: camera.distance,
         };
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }

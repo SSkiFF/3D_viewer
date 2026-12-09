@@ -358,8 +358,7 @@ fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: W
                      let now = Instant::now();
                      let dbl = self.last_middle
                          .map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
-                     if dbl {
-                         if let Some((c, s)) = self.app.center_active() { self.camera.fit(c, s); }
+                         if let Some((c, s)) = self.app.fit_all_visible() { self.camera.fit(c, s); }
                          self.last_middle = None;
                      } else { self.last_middle = Some(now); }
                  }
