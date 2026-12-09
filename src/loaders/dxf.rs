@@ -1,4 +1,4 @@
-﻿use crate::data::point_cloud::{CadLine, PointCloud};
+use crate::data::point_cloud::{CadLine, PointCloud};
 use anyhow::Result;
 use std::path::Path;
 
