@@ -396,6 +396,12 @@ impl App {
     }
 
     pub fn add_cloud(&mut self, cloud: PointCloud) -> (Vec3, f32) {
+        let mut cloud = cloud;
+        if !self.clouds.is_empty() && (cloud.bounds_max.z - cloud.bounds_min.z).abs() < 1e-3 {
+            let dz = self.ground_z - cloud.bounds_min.z;
+            for p in cloud.points.iter_mut() { p.position[2] += dz; }
+            cloud.recalc_bounds();
+        }
         let c = cloud.center();
         let s = cloud.size().length().max(1.0);
         {
