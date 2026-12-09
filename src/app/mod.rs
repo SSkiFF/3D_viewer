@@ -602,13 +602,20 @@ impl App {
     pub fn apply_classes(&mut self, classes: Vec<u8>) {
         let mut counts = [0u64; 8];
         for cl in &classes { let k = *cl as usize; if k < 8 { counts[k] += 1; } }
-        self.classes = classes;
+        self.classes = classes.clone();
         self.class_counts = counts;
         self.classified = true;
         self.class_visible = [true; 8];
-        self.rebuild_display();
+        let idx = self.active;
+        for (i, p) in self.full[idx].points.iter_mut().enumerate() {
+            if let Some(&cl) = classes.get(i) {
+                if (cl as usize) < 8 { p.color = classify::CLASS_COLORS[cl as usize]; }
+            }
+        }
+        self.cloud_dirty = true;
         self.say("Классификация завершена");
     }
+    pub fn rebuild_display(&mut self) { self.cloud_dirty = true; }
 
     pub fn export_active(&mut self) {
         let Some(c) = self.clouds.get(self.active) else { self.say("Нет облака для экспорта"); return; };
