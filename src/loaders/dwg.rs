@@ -85,23 +85,27 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
                 }
                 acadrust::EntityType::Point(pt) => {
                     let r = 0.05f32;
-                    lines.push(CadLine { start: [pt.location.x as f32 - r, pt.location.y as f32, pt.location.z as f32], end: [pt.location.x as f32 + r, pt.location.y as f32, pt.location.z as f32], color });
-                    lines.push(CadLine { start: [pt.location.x as f32, pt.location.y as f32 - r, pt.location.z as f32], end: [pt.location.x as f32, pt.location.y as f32 + r, pt.location.z as f32], color });
+                    let x = pt.location.x as f32;
+                    let y = pt.location.y as f32;
+                    let z = pt.location.z as f32;
+                    lines.push(CadLine { start: [x - r, y, z], end: [x + r, y, z], color });
+                    lines.push(CadLine { start: [x, y - r, z], end: [x, y + r, z], color });
                 }
                 acadrust::EntityType::Spline(s) => {
+                    // control_points: Vec<Vector3> (не Point!)
                     let n = s.control_points.len().max(2) * 8;
                     for k in 0..n.saturating_sub(1) {
                         let t1 = k as f32 / n as f32;
                         let t2 = (k + 1) as f32 / n as f32;
-                        let p1 = spline_eval(&s.control_points, t1);
-                        let p2 = spline_eval(&s.control_points, t2);
+                        let p1 = spline_eval_vec3(&s.control_points, t1);
+                        let p2 = spline_eval_vec3(&s.control_points, t2);
                         lines.push(CadLine { start: p1, end: p2, color });
                     }
                 }
                 acadrust::EntityType::Ellipse(el) => {
                     let n = 64;
                     let maj = (el.major_axis.x * el.major_axis.x + el.major_axis.y * el.major_axis.y).sqrt() as f32;
-                    let ratio = el.minor_to_major_ratio as f32;
+                    let ratio = el.minor_axis_ratio as f32;
                     let ang = el.major_axis.y.atan2(el.major_axis.x) as f32;
                     let (cs, sn) = (ang.cos(), ang.sin());
                     let cx = el.center.x as f32;
@@ -118,27 +122,19 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
                     }
                 }
                 acadrust::EntityType::Face3D(f) => {
-                    let pts: Vec<[f32; 3]> = f.points.iter().map(|p| [p.x as f32, p.y as f32, p.z as f32]).collect();
-                    for i in 0..pts.len() {
-                        let j = (i + 1) % pts.len();
-                        lines.push(CadLine { start: pts[i], end: pts[j], color });
+                    // Поля: first_corner, second_corner, third_corner, fourth_corner (Vector3)
+                    let corners = [
+                        [f.first_corner.x as f32, f.first_corner.y as f32, f.first_corner.z as f32],
+                        [f.second_corner.x as f32, f.second_corner.y as f32, f.second_corner.z as f32],
+                        [f.third_corner.x as f32, f.third_corner.y as f32, f.third_corner.z as f32],
+                        [f.fourth_corner.x as f32, f.fourth_corner.y as f32, f.fourth_corner.z as f32],
+                    ];
+                    for i in 0..4 {
+                        let j = (i + 1) % 4;
+                        lines.push(CadLine { start: corners[i], end: corners[j], color });
                     }
                 }
-                acadrust::EntityType::Insert(ins) => {
-                    if let Some(block) = ins.block {
-                        for ent in block.entities {
-                            if let acadrust::EntityType::Line(l) = ent {
-                                let x1 = ins.position.x + l.start.x;
-                                let y1 = ins.position.y + l.start.y;
-                                let z1 = ins.position.z + l.start.z;
-                                let x2 = ins.position.x + l.end.x;
-                                let y2 = ins.position.y + l.end.y;
-                                let z2 = ins.position.z + l.end.z;
-                                lines.push(CadLine { start: [x1 as f32, y1 as f32, z1 as f32], end: [x2 as f32, y2 as f32, z2 as f32], color });
-                            }
-                        }
-                    }
-                }
+                // Insert без доступа к блокам документа не развернуть — пропускаем
                 _ => { skipped += 1; }
             }
         }));
@@ -146,23 +142,19 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
     }
     cloud.lines = lines;
     cloud.recalc_bounds();
-    log::info!("DWG loaded: {} lines from {} entities ({} skipped)", lines.len(), total, skipped);
-    Ok(cloud)
-}
-
-fn spline_eval(ctrl: &[acadrust::Point], t: f32) -> [f32; 3] {
+    log::info!("DWG loaded: {} lines from fn spline_eval_vec3(ctrl: &[glam::Vec3], t: f32) -> [f32; 3] {
     if ctrl.is_empty() { return [0.0, 0.0, 0.0]; }
-    if ctrl.len() == 1 { return [ctrl[0].x as f32, ctrl[0].y as f32, ctrl[0].z as f32]; }
+    if ctrl.len() == 1 { return [ctrl[0].x, ctrl[0].y, ctrl[0].z]; }
     let n = ctrl.len() - 1;
     let tf = t * n as f32;
     let i = (tf.floor() as usize).min(n);
     let j = (i + 1).min(n);
     let frac = tf - i as f32;
-    let a = &ctrl[i];
-    let b = &ctrl[j];
+    let a = ctrl[i];
+    let b = ctrl[j];
     [
-        (a.x + (b.x - a.x) * frac as f64) as f32,
-        (a.y + (b.y - a.y) * frac as f64) as f32,
-        (a.z + (b.z - a.z) * frac as f64) as f32,
+        a.x + (b.x - a.x) * frac,
+        a.y + (b.y - a.y) * frac,
+        a.z + (b.z - a.z) * frac,
     ]
 }

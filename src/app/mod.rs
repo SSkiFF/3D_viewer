@@ -149,6 +149,7 @@ pub struct App {
     pub cursor_screen: Option<egui::Pos2>,
     pub view_proj: [[f32; 4]; 4],
     pub screen_size: [f32; 2],
+    pub camera_distance: f32,
     pub section_axis: Option<SectionAxis>,
     pub show_section_axis_dialog: bool,
     pub show_plan_window: bool,
@@ -218,6 +219,7 @@ impl App {
             cursor_screen: None,
             view_proj: [[0.0; 4]; 4],
             screen_size: [1280.0, 720.0],
+            camera_distance: 10.0,
             section_axis: Some(SectionAxis::Horizontal),
             show_section_axis_dialog: false,
             show_plan_window: false,
@@ -833,4 +835,6 @@ impl App {
     pub fn camera_distance_for_scale(&self) -> f32 {
         self.view_proj[3][3].abs().max(0.001)
     }
+
+    pub fn camera_distance_for_scale(&self) -> f32 { self.camera_distance }
 }

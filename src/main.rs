@@ -540,6 +540,7 @@ impl ApplicationHandler for State {
                 self.app.view_yaw = self.camera.yaw;
                 self.app.view_pitch = self.camera.pitch;
                 self.app.view_proj = self.camera.build_view_projection_matrix().to_cols_array_2d();
+                self.app.camera_distance = self.camera.distance;
                 
                 let raw = self.egui_state.as_mut().unwrap().take_egui_input(&self.window);
                 let out = self.egui_context.run(raw, |ctx| {
