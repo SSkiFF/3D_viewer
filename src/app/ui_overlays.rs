@@ -3,7 +3,7 @@ use super::*;
 /// Масштабная линейка: автоматически выбирает единицы (мм/см/м/км)
 fn draw_scale_bar(ctx: &egui::Context, camera_distance: f32) {
     // Используем content_rect — область 3D-вида без боковых панелей egui
-    let sr = ctx.content_rect();
+    let sr = ctx.available_rect();
     let bar_screen_px = 120.0f32;
     let meters_per_px = camera_distance / sr.width().max(1.0);
     let bar_meters = bar_screen_px * meters_per_px;
