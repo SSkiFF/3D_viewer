@@ -141,6 +141,13 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
         if res.is_err() { skipped += 1; }
     }
 	log::info!("DWG loaded: {} lines from {} entities ({} skipped)", lines.len(), total, skipped);
+    // Фильтр мусорных линий: убираем NaN, inf и аномально большие координаты (> 100 км)
+    lines.retain(|l| {
+        let ok_start = l.start.iter().all(|&c| c.is_finite() && c.abs() < 100_000.0);
+        let ok_end = l.end.iter().all(|&c| c.is_finite() && c.abs() < 100_000.0);
+        ok_start && ok_end
+    });
+    log::info!("DWG after filter: {} lines (was {})", lines.len(), total);
     cloud.lines = lines;
     cloud.recalc_bounds();
     Ok(cloud)
