@@ -246,7 +246,7 @@ return;
 }
 }
 }
-if self.camera.is_dragging() || !egui_wants {
+if self.camera.is_dragging() {
 self.camera.handle_move(self.last_cursor);
 self.window.request_redraw();
 }
