@@ -15,6 +15,7 @@ struct PointIn {
 struct PointOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec3<f32>,
+    @builtin(point_size) point_size: f32,
 };
 
 @vertex
@@ -22,7 +23,7 @@ fn vs_points(in: PointIn) -> PointOut {
     var o: PointOut;
     o.clip = u.view_proj * u.model * vec4<f32>(in.position, 1.0);
     o.color = in.color;
-    let boost = max(1.0, u.camera_distance / 500.0);
+    o.point_size = u.point_size;
     return o;
 }
 

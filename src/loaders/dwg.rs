@@ -140,14 +140,28 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
         }));
         if res.is_err() { skipped += 1; }
     }
-	log::info!("DWG loaded: {} lines from {} entities ({} skipped)", lines.len(), total, skipped);
-    // Фильтр мусорных линий: убираем NaN, inf и аномально большие координаты (> 100 км)
+    // Нормализация координат: сдвигаем к центру, чтобы избежать inf/NaN при f32
+    if !lines.is_empty() {
+        let mut min = Vec3::splat(f32::MAX);
+        let mut max = Vec3::splat(f32::MIN);
+        for l in &lines {
+            min = min.min(Vec3::from(l.start));
+            max = max.max(Vec3::from(l.end));
+        }
+        let center = (min + max) * 0.5;
+        for l in lines.iter_mut() {
+            l.start = [l.start[0] - center.x, l.start[1] - center.y, l.start[2] - center.z];
+            l.end = [l.end[0] - center.x, l.end[1] - center.y, l.end[2] - center.z];
+        }
+        cloud.origin = [center.x as f64, center.y as f64, center.z as f64];
+    }
+    
+    // Фильтр только inf/NaN (без порога 100_000)
     lines.retain(|l| {
-        let ok_start = l.start.iter().all(|&c| c.is_finite() && c.abs() < 100_000.0);
-        let ok_end = l.end.iter().all(|&c| c.is_finite() && c.abs() < 100_000.0);
-        ok_start && ok_end
+        l.start.iter().all(|&c| c.is_finite()) && l.end.iter().all(|&c| c.is_finite())
     });
-    log::info!("DWG after filter: {} lines (was {})", lines.len(), total);
+    
+    log::info!("DWG loaded: {} lines from {} entities ({} skipped)", lines.len(), total, skipped);
     cloud.lines = lines;
     cloud.recalc_bounds();
     Ok(cloud)
