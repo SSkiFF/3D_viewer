@@ -836,5 +836,4 @@ impl App {
         self.view_proj[3][3].abs().max(0.001)
     }
 
-    pub fn camera_distance_for_scale(&self) -> f32 { self.camera_distance }
 }

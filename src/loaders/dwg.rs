@@ -92,12 +92,15 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
                     lines.push(CadLine { start: [x, y - r, z], end: [x, y + r, z], color });
                 }
                 acadrust::EntityType::Spline(s) => {
-                    let n = s.control_points.len().max(2) * 8;
+                    let pts: Vec<[f32; 3]> = s.control_points.iter()
+                        .map(|v| [v.x as f32, v.y as f32, v.z as f32])
+                        .collect();
+                    let n = pts.len().max(2) * 8;
                     for k in 0..n.saturating_sub(1) {
                         let t1 = k as f32 / n as f32;
                         let t2 = (k + 1) as f32 / n as f32;
-                        let p1 = spline_eval_vec3(&s.control_points, t1);
-                        let p2 = spline_eval_vec3(&s.control_points, t2);
+                        let p1 = spline_eval_arr(&pts, t1);
+                        let p2 = spline_eval_arr(&pts, t2);
                         lines.push(CadLine { start: p1, end: p2, color });
                     }
                 }
@@ -143,9 +146,9 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
     Ok(cloud)
 }
 
-fn spline_eval_vec3(ctrl: &[glam::Vec3], t: f32) -> [f32; 3] {
+fn spline_eval_arr(ctrl: &[[f32; 3]], t: f32) -> [f32; 3] {
     if ctrl.is_empty() { return [0.0, 0.0, 0.0]; }
-    if ctrl.len() == 1 { return [ctrl[0].x, ctrl[0].y, ctrl[0].z]; }
+    if ctrl.len() == 1 { return ctrl[0]; }
     let n = ctrl.len() - 1;
     let tf = t * n as f32;
     let i = (tf.floor() as usize).min(n);
@@ -154,8 +157,8 @@ fn spline_eval_vec3(ctrl: &[glam::Vec3], t: f32) -> [f32; 3] {
     let a = ctrl[i];
     let b = ctrl[j];
     [
-        a.x + (b.x - a.x) * frac,
-        a.y + (b.y - a.y) * frac,
-        a.z + (b.z - a.z) * frac,
+        a[0] + (b[0] - a[0]) * frac,
+        a[1] + (b[1] - a[1]) * frac,
+        a[2] + (b[2] - a[2]) * frac,
     ]
 }
