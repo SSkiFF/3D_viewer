@@ -829,4 +829,8 @@ impl App {
             Err(e) => self.say(format!("Ошибка экспорта: {}", e)),
         }
     }
+
+    pub fn camera_distance_for_scale(&self) -> f32 {
+        self.view_proj[3][3].abs().max(0.001)
+    }
 }
