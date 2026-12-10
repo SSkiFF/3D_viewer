@@ -140,9 +140,9 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
         }));
         if res.is_err() { skipped += 1; }
     }
+	log::info!("DWG loaded: {} lines from {} entities ({} skipped)", lines.len(), total, skipped);
     cloud.lines = lines;
     cloud.recalc_bounds();
-    log::info!("DWG loaded: {} lines from {} entities ({} skipped)", lines.len(), total, skipped);
     Ok(cloud)
 }
 
