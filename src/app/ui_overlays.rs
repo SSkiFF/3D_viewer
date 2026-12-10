@@ -18,10 +18,10 @@ fn draw_scale_bar(ctx: &egui::Context, camera_distance: f32) {
                         else { (format!("{:.2}", nice / 1000.0), "км") };
     let bar_px = nice / meters_per_px;
     let margin = 16.0f32;
-    let x0 = sr.right() - margin - bar_px;
+    let x0 = sr.left() + margin;   //было слева линейка let x0 = sr.right() - margin - bar_px;
     let y = sr.bottom() - margin - 28.0;
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("scale_bar")));
-    let bg = egui::Rect::from_min_max(egui::pos2(x0 - 8.0, y - 18.0), egui::pos2(sr.right() - margin, y + 14.0));
+	let bg = egui::Rect::from_min_max(egui::pos2(x0 - 8.0, y - 18.0), egui::pos2(x0 + bar_px + 8.0, y + 14.0)); // было слева линейка let bg = egui::Rect::from_min_max(egui::pos2(x0 - 8.0, y - 18.0), egui::pos2(sr.right() - margin, y + 14.0));
     painter.rect_filled(bg, 6.0, egui::Color32::from_black_alpha(180));
     let col = egui::Color32::WHITE;
     let st = egui::Stroke::new(2.0_f32, col);
