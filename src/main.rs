@@ -278,6 +278,12 @@ self.window.request_redraw();
 }
 }
 WindowEvent::MouseInput { state, button, .. } => {
+                // Сбрасываем select_lmb_press_time при любом Released, чтобы избежать зависания orbit-режима
+                if state == ElementState::Released {
+                    self.select_lmb_press_time = None;
+                    self.select_lmb_dragging = false;
+                    self.select_orbit_started = false;
+                }
 let pos = self.last_cursor;
 if state == ElementState::Pressed {
 if !egui_wants {
