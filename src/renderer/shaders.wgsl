@@ -1,4 +1,4 @@
-﻿struct Uniforms {
+struct Uniforms {
     view_proj: mat4x4<f32>,
     model: mat4x4<f32>,
     screen_size: vec2<f32>,
