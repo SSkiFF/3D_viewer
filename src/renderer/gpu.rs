@@ -4,6 +4,7 @@ use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::renderer::camera::Camera;
 use crate::app::SelectState;
+use crate::app::PointShape;
 use glam::{Mat4, Vec3, Vec4};
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -495,7 +496,6 @@ impl RenderState {
     }
 
 pub fn render(
-use crate::app::PointShape;
     &mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32,
     paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool,
     win_w: u32, _win_h: u32, point_size: f32, round: bool, shape: PointShape,
@@ -515,8 +515,9 @@ let uniforms = Uniforms {
     screen_size: [self.config.width as f32, self.config.height as f32],
     point_size,
     camera_distance: camera.distance,
+    round: if round { 1.0 } else { 0.0 },
     point_shape: shape_val,
-    _pad: [0.0; 2],
+    _pad: [0.0; 1],
 };
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }
