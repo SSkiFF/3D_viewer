@@ -78,17 +78,6 @@ fn ring(center: Vec3, u: Vec3, v: Vec3, r: f32, color: [f32; 3], n: usize) -> Ve
     out
 }
 
-fn rect_verts(a: Vec3, b: Vec3, color: [f32; 3]) -> Vec<LineVertex> {
-    let z = a.z.min(b.z);
-    let p = [
-        Vec3::new(a.x, a.y, z), Vec3::new(b.x, a.y, z),
-        Vec3::new(b.x, b.y, z), Vec3::new(a.x, b.y, z),
-    ];
-    let mut v = Vec::with_capacity(4);
-    for i in 0..4 { v.push(seg(p[i], p[(i + 1) % 4], color)); }
-    v
-}
-
 fn poly_verts(pts: &[Vec3], color: [f32; 3]) -> Vec<LineVertex> {
     let mut v = Vec::new();
     for i in 0..pts.len().saturating_sub(1) { v.push(seg(pts[i], pts[i + 1], color)); }
@@ -127,7 +116,7 @@ pub struct RenderState {
     pub queue: Queue,
     pub config: SurfaceConfiguration,
     pub hardware: bool,
-    point_pipeline: RenderPipeline,
+    point_quad_pipeline: RenderPipeline,
     line_pipeline: RenderPipeline,
     uniform_buffer: Buffer,
     uniform_bind_group: BindGroup,
@@ -148,9 +137,8 @@ pub struct RenderState {
     overlay_line: Option<(Buffer, u32)>,
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
-    backend: wgpu::Backend,
-    point_quad_pipeline: Option<RenderPipeline>,
-    quad_instance_buffer: Option<Buffer>,
+    // Статичный буфер углов квада (4 вершины: (-1,-1),(1,-1),(-1,1),(1,1))
+    quad_corner_buffer: Buffer,
 }
 
 impl RenderState {
@@ -166,9 +154,8 @@ impl RenderState {
     }
 
     pub async fn new(window: Arc<winit::window::Window>) -> Self {
-        // Приоритет: Vulkan > OpenGL > DX12 (DX12 не поддерживает @builtin(point_size))
         let instance = Instance::new(InstanceDescriptor {
-            backends: Backends::VULKAN | Backends::GL | Backends::DX12,
+            backends: Backends::all(),
             ..Default::default()
         });
         let surface = instance.create_surface(window.clone()).unwrap();
@@ -178,7 +165,6 @@ impl RenderState {
             compatible_surface: Some(&surface),
         }).await.expect("adapter");
         let info = adapter.get_info();
-        let backend = info.backend;
         let hardware = matches!(info.device_type, DeviceType::DiscreteGpu | DeviceType::IntegratedGpu);
         let (device, queue) = adapter.request_device(&DeviceDescriptor {
             label: None, required_features: Features::empty(),
@@ -242,26 +228,39 @@ impl RenderState {
             stencil: StencilState::default(),
             bias: DepthBiasState::default(),
         };
-        let point_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("points"), layout: Some(&pl),
+
+        // Пайплайн для точек (instanced quads): 4 вершины × N инстансов
+        let point_quad_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("point_quads"), layout: Some(&pl),
             vertex: VertexState {
-                module: &shader, entry_point: "vs_points", compilation_options: PipelineCompilationOptions::default(),
-                buffers: &[VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Point>() as u64, step_mode: VertexStepMode::Vertex,
-                    attributes: &[
-                        VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 },
-                        VertexAttribute { offset: 12, shader_location: 1, format: VertexFormat::Float32x3 },
-                    ],
-                }],
+                module: &shader, entry_point: "vs_point_quad", compilation_options: PipelineCompilationOptions::default(),
+                buffers: &[
+                    // Буфер 0: углы квада (4 вершины, step_mode=Vertex)
+                    VertexBufferLayout {
+                        array_stride: 8,  // vec2<f32>
+                        step_mode: VertexStepMode::Vertex,
+                        attributes: &[VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x2 }],
+                    },
+                    // Буфер 1: точки (position+color, step_mode=Instance)
+                    VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Point>() as u64,
+                        step_mode: VertexStepMode::Instance,
+                        attributes: &[
+                            VertexAttribute { offset: 0, shader_location: 1, format: VertexFormat::Float32x3 },
+                            VertexAttribute { offset: 12, shader_location: 2, format: VertexFormat::Float32x3 },
+                        ],
+                    },
+                ],
             },
             fragment: Some(FragmentState {
                 module: &shader, entry_point: "fs_points", compilation_options: PipelineCompilationOptions::default(),
                 targets: &[Some(ColorTargetState { format: config.format, blend: Some(BlendState::REPLACE), write_mask: ColorWrites::ALL })],
             }),
-            primitive: PrimitiveState { topology: PrimitiveTopology::PointList, ..Default::default() },
+            primitive: PrimitiveState { topology: PrimitiveTopology::TriangleStrip, ..Default::default() },
             depth_stencil: Some(depth_points),
             multisample: MultisampleState::default(), multiview: None, cache: None,
         });
+
         let line_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("lines"), layout: Some(&pl),
             vertex: VertexState {
@@ -283,10 +282,20 @@ impl RenderState {
             depth_stencil: Some(depth_lines),
             multisample: MultisampleState::default(), multiview: None, cache: None,
         });
+
+        // Статичный буфер углов квада: TriangleStrip с 4 вершинами даёт 2 треугольника (квадрат)
+        // Порядок: (-1,-1), (1,-1), (-1,1), (1,1) — это TriangleStrip
+        let corners: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+        let quad_corner_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("quad_corners"),
+            contents: bytemuck::cast_slice(&corners),
+            usage: BufferUsages::VERTEX,
+        });
+
         let depth_texture = Self::make_depth(&device, config.width, config.height);
         Self {
             surface, device, queue, config, hardware,
-            point_pipeline, line_pipeline,
+            point_quad_pipeline, line_pipeline,
             uniform_buffer, uniform_bind_group, depth_texture,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
             budget: 6_000_000.0,
@@ -297,9 +306,7 @@ impl RenderState {
             marker_line: None, snap_line: None, overlay_line: None,
             cloud_lines: None,
             last_shown: 0, egui_renderer,
-            backend,
-            point_quad_pipeline: None,
-            quad_instance_buffer: None,
+            quad_corner_buffer,
         }
     }
 
@@ -552,19 +559,24 @@ impl RenderState {
                 }),
                 occlusion_query_set: None, timestamp_writes: None,
             });
-            rp.set_pipeline(&self.point_pipeline);
+
+            // Рендер точек как instanced quads: 4 вершины × N инстансов = 2*N треугольников
+            rp.set_pipeline(&self.point_quad_pipeline);
             rp.set_bind_group(0, &self.uniform_bind_group, &[]);
+            rp.set_vertex_buffer(0, self.quad_corner_buffer.slice(..));
             for (ci, ti, d0, count) in &list {
                 let d = (d0 * m).min(1.0);
                 let n = ((*count as f32 * d) as u32).min(*count).max(1);
-                rp.set_vertex_buffer(0, self.tiles[*ci][*ti].buffer.slice(..));
-                rp.draw(0..n, 0..1);
+                rp.set_vertex_buffer(1, self.tiles[*ci][*ti].buffer.slice(..));
+                rp.draw(0..4, 0..n);  // 4 угла × n инстансов
                 shown += n as u64;
             }
             for (b, c) in &self.selection_chunks {
-                rp.set_vertex_buffer(0, b.slice(..));
-                rp.draw(0..*c, 0..1);
+                rp.set_vertex_buffer(1, b.slice(..));
+                rp.draw(0..4, 0..*c);
             }
+
+            // Рендер линий
             rp.set_pipeline(&self.line_pipeline);
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
             if let Some((b, c)) = &self.overlay_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
