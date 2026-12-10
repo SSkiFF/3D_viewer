@@ -15,7 +15,7 @@ struct PointIn {
 struct PointOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec3<f32>,
-    @builtin(point_size) point_size: f32,
+    point_size: f32,
 };
 
 @vertex
