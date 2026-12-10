@@ -64,7 +64,7 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
                 painter.line_segment([egui::pos2(c.x, c.y + gap), egui::pos2(c.x, c.y + gap + len)], st);
                 painter.line_segment([egui::pos2(c.x - gap - len, c.y), egui::pos2(c.x - gap, c.y)], st);
                 painter.line_segment([egui::pos2(c.x + gap, c.y), egui::pos2(c.x + gap + len, c.y)], st);
-				painter.circle_stroke(c, gap - 2.0, egui::Stroke::new(1.2_f32, col));
+                painter.circle_stroke(c, gap - 2.0, egui::Stroke::new(1.2_f32, col));
             }
         }
         if let Some(p) = app.snap_marker {
@@ -90,7 +90,7 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         }
     }
 
-        // 3. Заливка области выделения внутри контура (экранное пространство)
+    // 3. Заливка области выделения внутри контура (экранное пространство)
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("poly_vertices")));
     if app.tool == Tool::Select {
         let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
