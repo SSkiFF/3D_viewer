@@ -232,20 +232,8 @@ self.window.request_redraw();
 WindowEvent::CursorMoved { position, .. } => {
 self.last_cursor = (position.x, position.y);
 self.app.cursor_screen = Some(egui::pos2(position.x as f32, position.y as f32));
-if self.app.tool == Tool::Select && self.app.select_mode != SelectMode::Frame {
-if let Some(t) = self.select_lmb_press_time {
-if !self.select_lmb_dragging && t.elapsed().as_millis() > 200 {
-self.select_lmb_dragging = true;
-self.select_orbit_started = true;
-self.camera.handle_button(MouseButton::Left, ElementState::Pressed, self.last_cursor);
-}
-if self.select_lmb_dragging {
-self.camera.handle_move(self.last_cursor);
-self.window.request_redraw();
-return;
-}
-}
-}
+            // LOGIC REMOVED: Auto-orbit in Select mode caused stuck rotation.
+            // If you want to rotate in Select mode, use Middle Mouse Button or switch to Navigate.
 if self.camera.is_dragging() {
 self.camera.handle_move(self.last_cursor);
 self.window.request_redraw();
@@ -274,16 +262,15 @@ if self.app.select_preview.is_some() { self.app.select_update_preview(tool_pt); 
 }
 if preview && self.last_select_redraw.elapsed().as_millis() > 33 {
 self.last_select_redraw = Instant::now();
+self.camera.handle_button(button, state, pos);
 self.window.request_redraw();
 }
 }
 WindowEvent::MouseInput { state, button, .. } => {
-                // Сбрасываем select_lmb_press_time при любом Released, чтобы избежать зависания orbit-режима
-                if state == ElementState::Released {
-                    self.select_lmb_press_time = None;
-                    self.select_lmb_dragging = false;
-                    self.select_orbit_started = false;
-                }
+            // FIX: Ensure camera stops rotating immediately when any button is released
+            if state == ElementState::Released {
+                self.camera.handle_button(button, ElementState::Released, self.last_cursor);
+            }
 let pos = self.last_cursor;
 if state == ElementState::Pressed {
 if !egui_wants {
