@@ -2,6 +2,7 @@ use crate::data::point_cloud::{CadLine, PointCloud};
 use anyhow::Result;
 use std::path::Path;
 use acadrust::DwgReader;
+use glam::Vec3;
 
 pub fn load_dwg(path: &Path) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().unwrap().to_string_lossy().to_string());
