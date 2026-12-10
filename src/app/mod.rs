@@ -29,6 +29,8 @@ pub enum ColorMode { Rgb, Bright, Height, Intensity, Mono }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Ramp { Bgyr, Viridis, Gray, Thermal }
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PointShape { Points, Squares, Spheres }
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SelectMode { Frame, Polyline, Dxf, MapPolyline }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SecTool { View, Measure }
@@ -112,6 +114,7 @@ pub struct App {
     pub show_legend: bool,
     pub show_color_menu: bool,
     pub color_mode: ColorMode,
+	pub point_shape: PointShape,
     pub brightness: f32,
     pub saturation: f32,
     pub(crate) applied_brightness: f32,
@@ -158,6 +161,7 @@ pub struct App {
     pub plan_spacing: f32,
     pub show_help: bool,
     pub show_full_help: bool,
+
 }
 
 fn load_cloud(path: &Path) -> Result<PointCloud, String> {
@@ -200,6 +204,7 @@ impl App {
             cloud_dirty: false, replan_all: false,
             show_state: false, show_legend: true, show_color_menu: false,
             color_mode: ColorMode::Rgb,
+			point_shape: PointShape::Spheres,
             brightness: 1.0, saturation: 1.0,
             applied_brightness: 1.0, applied_saturation: 1.0,
             mono_colors: Vec::new(),
@@ -228,6 +233,7 @@ impl App {
             plan_spacing: 0.5,
             show_help: false,
             show_full_help: false,
+
         }
     }
 

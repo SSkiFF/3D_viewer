@@ -514,7 +514,8 @@ impl ApplicationHandler for State {
                     self.ov_key = ov;
                 }
                 
-                let msize = (self.camera.distance * 0.018 * self.app.point_size).clamp(0.02, 12.0);
+                // Screen-space размер маркеров: ~40 пикселей на любом зуме
+				let msize = (self.camera.distance * 0.003 * self.app.point_size).clamp(0.05, 2.0);
                 let marks = self.collect_markers();
                 let tail = marks.last().copied();
                 if marks.len() != self.mk_count || tail != self.mk_tail || (msize - self.mk_size).abs() > self.mk_size * 0.08 {
@@ -559,9 +560,9 @@ impl ApplicationHandler for State {
                 let ws = self.window.inner_size();
                 
                 if let Some(rs) = &mut self.render_state {
-                            if let Err(e) = rs.render(&self.camera, td, ppp, &jobs,
-            &self.app.visible, self.app.walls_visible, ws.width, ws.height,
-            self.app.point_size, self.app.round_points) {
+               if let Err(e) = rs.render(&self.camera, td, ppp, &jobs,
+    &self.app.visible, self.app.walls_visible, ws.width, ws.height,
+    self.app.point_size, self.app.round_points, self.app.point_shape) {
                         if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) { rs.resize(ws); }
                     }
                     self.app.shown_points = rs.last_shown;

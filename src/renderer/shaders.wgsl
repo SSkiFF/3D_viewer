@@ -5,6 +5,7 @@ struct Uniforms {
     point_size: f32,
     camera_distance: f32,
     round: f32,
+	point_shape: f32,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
@@ -40,15 +41,24 @@ fn vs_points(
 
 @fragment
 fn fs_points(in: PointOut) -> @location(0) vec4<f32> {
-    if (u.round < 0.5) {
+    let shape = u.point_shape;
+    
+    if (shape < 0.5) {
+        // Точки: маленькие (радиус 0.5 от размера)
+        if (dot(in.uv, in.uv) > 0.25) { discard; }
         return vec4<f32>(in.color, 1.0);
     }
+    
+    if (shape < 1.5) {
+        // Квадраты: без обрезки
+        return vec4<f32>(in.color, 1.0);
+    }
+    
+    // Сферы: круги с затенением
     let r2 = dot(in.uv, in.uv);
     if (r2 > 1.0) { discard; }
-    // нормаль полусферы
     let nz = sqrt(max(0.0, 1.0 - r2));
     let n = normalize(vec3<f32>(in.uv.x, in.uv.y, nz));
-    // свет: сверху-слева-спереди, вид: +Z (к камере)
     let l = normalize(vec3<f32>(-0.45, -0.6, 0.66));
     let v = vec3<f32>(0.0, 0.0, 1.0);
     let diff = max(dot(n, l), 0.0);
@@ -56,7 +66,6 @@ fn fs_points(in: PointOut) -> @location(0) vec4<f32> {
     let spec = pow(max(dot(n, h), 0.0), 28.0);
     let shade = 0.38 + diff * 0.72;
     let c = in.color * shade + vec3<f32>(spec * 0.55);
-    // мягкий край
     let edge = smoothstep(1.0, 0.82, sqrt(r2));
     return vec4<f32>(min(c, vec3<f32>(1.0)), edge);
 }

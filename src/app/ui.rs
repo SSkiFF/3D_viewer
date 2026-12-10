@@ -240,6 +240,11 @@ changed |= ui.radio_value(&mut self.color_mode, ColorMode::Height, "По выс�
 changed |= ui.radio_value(&mut self.color_mode, ColorMode::Intensity, "По интенсивности").changed();
 changed |= ui.radio_value(&mut self.color_mode, ColorMode::Mono, "Монохром").changed();
 ui.separator();
+ui.label(egui::RichText::new("Форма точек:").strong());
+changed |= ui.radio_value(&mut self.point_shape, PointShape::Points, "1. Точки (1-2 px)").changed();
+changed |= ui.radio_value(&mut self.point_shape, PointShape::Squares, "2. Квадраты").changed();
+changed |= ui.radio_value(&mut self.point_shape, PointShape::Spheres, "3. Сферы (по умолч.)").changed();
+ui.separator();
 let r1 = ui.add(egui::Slider::new(&mut self.brightness, 0.2..=3.0).text("Яркость"));
 let r2 = ui.add(egui::Slider::new(&mut self.saturation, 0.0..=3.0).text("Насыщенность"));
 dragging = r1.dragged() || r2.dragged();
