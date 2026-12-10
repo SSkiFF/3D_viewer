@@ -505,13 +505,14 @@ impl RenderState {
         let depth_view = self.depth_texture.create_view(&TextureViewDescriptor::default());
         let vp = camera.build_view_projection_matrix();
         let uniforms = Uniforms {
-            view_proj: vp.to_cols_array_2d(),
-            model: Mat4::IDENTITY.to_cols_array_2d(),
-            screen_size: [self.config.width as f32, self.config.height as f32],
-            point_size,
-            camera_distance: camera.distance,
-            round: if round { 1.0 } else { 0.0 },
-        };
+    view_proj: vp.to_cols_array_2d(),
+    model: Mat4::IDENTITY.to_cols_array_2d(),
+    screen_size: [self.config.width as f32, self.config.height as f32],
+    point_size,
+    camera_distance: camera.distance,
+    round: if round { 1.0 } else { 0.0 },
+    _pad: [0.0; 3],
+};
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }
         let eff_ppp = ppp * (self.config.width as f32 / win_w.max(1) as f32);
@@ -615,6 +616,7 @@ struct Uniforms {
     point_size: f32,
     camera_distance: f32,
     round: f32,
+    _pad: [f32; 3],  // WGSL выравнивает по 16 байт (mat4x4), нужно 160 байт
 }
 
 #[repr(C)]
