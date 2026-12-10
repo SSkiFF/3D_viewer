@@ -92,7 +92,6 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
                     lines.push(CadLine { start: [x, y - r, z], end: [x, y + r, z], color });
                 }
                 acadrust::EntityType::Spline(s) => {
-                    // control_points: Vec<Vector3> (не Point!)
                     let n = s.control_points.len().max(2) * 8;
                     for k in 0..n.saturating_sub(1) {
                         let t1 = k as f32 / n as f32;
@@ -122,7 +121,6 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
                     }
                 }
                 acadrust::EntityType::Face3D(f) => {
-                    // Поля: first_corner, second_corner, third_corner, fourth_corner (Vector3)
                     let corners = [
                         [f.first_corner.x as f32, f.first_corner.y as f32, f.first_corner.z as f32],
                         [f.second_corner.x as f32, f.second_corner.y as f32, f.second_corner.z as f32],
@@ -134,7 +132,6 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
                         lines.push(CadLine { start: corners[i], end: corners[j], color });
                     }
                 }
-                // Insert без доступа к блокам документа не развернуть — пропускаем
                 _ => { skipped += 1; }
             }
         }));
@@ -142,7 +139,11 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
     }
     cloud.lines = lines;
     cloud.recalc_bounds();
-    log::info!("DWG loaded: {} lines from fn spline_eval_vec3(ctrl: &[glam::Vec3], t: f32) -> [f32; 3] {
+    log::info!("DWG loaded: {} lines from {} entities ({} skipped)", lines.len(), total, skipped);
+    Ok(cloud)
+}
+
+fn spline_eval_vec3(ctrl: &[glam::Vec3], t: f32) -> [f32; 3] {
     if ctrl.is_empty() { return [0.0, 0.0, 0.0]; }
     if ctrl.len() == 1 { return [ctrl[0].x, ctrl[0].y, ctrl[0].z]; }
     let n = ctrl.len() - 1;

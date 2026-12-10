@@ -1,4 +1,5 @@
 use super::*;
+
 /// Масштабная линейка: автоматически выбирает единицы (мм/см/м/км)
 fn draw_scale_bar(ctx: &egui::Context, camera_distance: f32) {
     let sr = ctx.screen_rect();
@@ -40,12 +41,10 @@ fn project_pt(vp: &glam::Mat4, p: &Vec3, sw: f32, sh: f32) -> Option<(f32, f32)>
     Some(((c.x / c.w * 0.5 + 0.5) * sw, (1.0 - (c.y / c.w * 0.5 + 0.5)) * sh))
 }
 
-
 /// Полупрозрачная заливка произвольного простого полигона (веер от центроида)
-/// + обводка. Не зависит от числа вершин — паники с outer[i] больше нет.
 fn paint_poly_fill(painter: &egui::Painter, poly: &[egui::Pos2], fill: egui::Color32, outline: egui::Color32) {
     let mut pts: Vec<egui::Pos2> = poly.to_vec();
-    if pts.len() >= 2 && pts.first() == pts.last() { pts.pop(); } // убрать дубль замыкающей вершины
+    if pts.len() >= 2 && pts.first() == pts.last() { pts.pop(); }
     if pts.len() < 3 { return; }
     let n = pts.len() as f32;
     let center = egui::pos2(
@@ -63,40 +62,6 @@ fn paint_poly_fill(painter: &egui::Painter, poly: &[egui::Pos2], fill: egui::Col
 }
 
 /// Оверлеи поверх 3D-вида
-/// Масштабная линейка: автоматически выбирает единицы (мм/см/м/км)
-fn draw_scale_bar(ctx: &egui::Context, camera_distance: f32) {
-    let sr = ctx.screen_rect();
-    let bar_screen_px = 120.0f32;
-    let meters_per_px = camera_distance / sr.width().max(1.0);
-    let bar_meters = bar_screen_px * meters_per_px;
-    if !bar_meters.is_finite() || bar_meters <= 0.0 { return; }
-    let exp10 = (bar_meters.log10().floor()) as i32;
-    let base = 10.0f32.powi(exp10);
-    let nice = if bar_meters / base < 2.0 { base }
-               else if bar_meters / base < 5.0 { base * 2.0 }
-               else { base * 5.0 };
-    let (label, unit) = if nice < 0.001 { (format!("{:.0}", nice * 1000.0), "мм") }
-                        else if nice < 0.01 { (format!("{:.1}", nice * 100.0), "см") }
-                        else if nice < 1000.0 { (format!("{:.1}", nice), "м") }
-                        else { (format!("{:.2}", nice / 1000.0), "км") };
-    let bar_px = nice / meters_per_px;
-    let margin = 16.0f32;
-    let x0 = sr.right() - margin - bar_px;
-    let y = sr.bottom() - margin - 28.0;
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("scale_bar")));
-    let bg = egui::Rect::from_min_max(egui::pos2(x0 - 8.0, y - 18.0), egui::pos2(sr.right() - margin, y + 14.0));
-    painter.rect_filled(bg, 6.0, egui::Color32::from_black_alpha(180));
-    let col = egui::Color32::WHITE;
-    let st = egui::Stroke::new(2.0_f32, col);
-    painter.line_segment([egui::pos2(x0, y), egui::pos2(x0 + bar_px, y)], st);
-    let tick_h = 6.0f32;
-    painter.line_segment([egui::pos2(x0, y - tick_h), egui::pos2(x0, y + tick_h)], st);
-    painter.line_segment([egui::pos2(x0 + bar_px, y - tick_h), egui::pos2(x0 + bar_px, y + tick_h)], st);
-    let font = egui::FontId::proportional(12.0);
-    let text = format!("{} {}", label, unit);
-    painter.text(egui::pos2(x0 + bar_px * 0.5, y - 14.0), egui::Align2::CENTER_BOTTOM, text, font, col);
-}
-
 pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
     // 1. Координаты курсора
     {
@@ -114,18 +79,15 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         painter.galley(rect.min, galley, egui::Color32::WHITE);
     }
 
-    // 2. Прицел привязки (snap_marker) — 4 засечки, ПУСТой центр (без перекрестия),
-    //    рисуем только когда курсор в 3D-виде (не над окнами egui)
+    // 2. Прицел привязки
     let over_ui = ctx.is_pointer_over_area() || ctx.wants_pointer_input();
     let in_select_tool = app.tool == Tool::Select || app.tool == Tool::Measure || app.tool == Tool::Section;
     if !over_ui {
-        // Активный инструмент: прицел рисуем ВСЕГДА по позиции курсора (даже если мировая
-        // точка ещё не посчитана) — иначе «пропадает» прицел при выборе точек полилинии
         if in_select_tool {
             if let Some(c) = app.cursor_screen {
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("cursor_crosshair")));
-                let gap = 8.0_f32;   // пустая зона вокруг выбранной точки
-                let len = 9.0_f32;   // длина засечек
+                let gap = 8.0_f32;
+                let len = 9.0_f32;
                 let col = egui::Color32::from_rgb(255, 230, 60);
                 let st = egui::Stroke::new(1.6_f32, col);
                 painter.line_segment([egui::pos2(c.x, c.y - gap - len), egui::pos2(c.x, c.y - gap)], st);
@@ -143,22 +105,18 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
                 let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * app.screen_size[1];
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hover_point")));
                 let c = egui::pos2(px, py);
-                let gap = 6.0_f32;   // отступ засечек от центра (пустая зона)
-                let len = 5.0_f32;   // длина засечки
+                let gap = 6.0_f32;
+                let len = 5.0_f32;
                 let st = egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(255, 230, 60));
-                // верхняя засечка
                 painter.line_segment([egui::pos2(c.x, c.y - gap - len), egui::pos2(c.x, c.y - gap)], st);
-                // нижняя засечка
                 painter.line_segment([egui::pos2(c.x, c.y + gap), egui::pos2(c.x, c.y + gap + len)], st);
-                // левая засечка
                 painter.line_segment([egui::pos2(c.x - gap - len, c.y), egui::pos2(c.x - gap, c.y)], st);
-                // правая засечка
                 painter.line_segment([egui::pos2(c.x + gap, c.y), egui::pos2(c.x + gap + len, c.y)], st);
             }
         }
     }
 
-    // 3. Заливка области выделения внутри контура (экранное пространство)
+    // 3. Заливка области выделения
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("poly_vertices")));
     if app.tool == Tool::Select {
         let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
@@ -244,4 +202,7 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
             mag_painter.line_segment([egui::pos2(center.x, center.y - 6.0), egui::pos2(center.x, center.y + 6.0)], egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 80, 80)));
         }
     }
+
+    // 5. Масштабная линейка (правый нижний угол)
+    draw_scale_bar(ctx, app.camera_distance_for_scale());
 }
