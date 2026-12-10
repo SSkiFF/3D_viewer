@@ -517,7 +517,7 @@ let uniforms = Uniforms {
     camera_distance: camera.distance,
     round: if round { 1.0 } else { 0.0 },
     point_shape: shape_val,
-    _pad: [0.0; 1],
+    _pad: [0.0; 2],
 };
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }
