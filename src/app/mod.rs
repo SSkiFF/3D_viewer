@@ -753,6 +753,7 @@ pub fn export_selection(&mut self) {
         Ok(_) => self.say(format!("Экспортировано {} точек: {}", nc.points.len(), path.display())),
         Err(e) => self.say(format!("Ошибка экспорта: {}", e)),
     }
+}
 pub fn rebuild_display(&mut self) { self.cloud_dirty = true; }
 pub(crate) fn cut_region(&self) -> Vec<(f32, f32)> {
     match &self.select_state {
