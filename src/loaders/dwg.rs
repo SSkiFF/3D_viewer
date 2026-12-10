@@ -2,7 +2,6 @@ use crate::data::point_cloud::{CadLine, PointCloud};
 use anyhow::Result;
 use std::path::Path;
 use acadrust::DwgReader;
-use glam::Vec3;
 
 pub fn load_dwg(path: &Path) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().unwrap().to_string_lossy().to_string());
@@ -141,27 +140,29 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
         }));
         if res.is_err() { skipped += 1; }
     }
-    // Нормализация координат: сдвигаем к центру, чтобы избежать inf/NaN при f32
-    if !lines.is_empty() {
-        let mut min = Vec3::splat(f32::MAX);
-        let mut max = Vec3::splat(f32::MIN);
-        for l in &lines {
-            min = min.min(Vec3::from(l.start));
-            max = max.max(Vec3::from(l.end));
-        }
-        let center = (min + max) * 0.5;
-        for l in lines.iter_mut() {
-            l.start = [l.start[0] - center.x, l.start[1] - center.y, l.start[2] - center.z];
-            l.end = [l.end[0] - center.x, l.end[1] - center.y, l.end[2] - center.z];
-        }
-        cloud.origin = [center.x as f64, center.y as f64, center.z as f64];
-    }
-    
-    // Фильтр только inf/NaN (без порога 100_000)
+    // 1) убираем только NaN/inf (никаких порогов по модулю!)
     lines.retain(|l| {
         l.start.iter().all(|&c| c.is_finite()) && l.end.iter().all(|&c| c.is_finite())
     });
-    
+    // 2) нормализация: сдвигаем координаты к центру, глобальный центр в origin
+    if !lines.is_empty() {
+        let mut mn = [f32::MAX; 3];
+        let mut mx = [f32::MIN; 3];
+        for l in &lines {
+            for k in 0..3 {
+                mn[k] = mn[k].min(l.start[k]).min(l.end[k]);
+                mx[k] = mx[k].max(l.start[k]).max(l.end[k]);
+            }
+        }
+        let cx = (mn[0] + mx[0]) * 0.5;
+        let cy = (mn[1] + mx[1]) * 0.5;
+        let cz = (mn[2] + mx[2]) * 0.5;
+        for l in lines.iter_mut() {
+            l.start = [l.start[0] - cx, l.start[1] - cy, l.start[2] - cz];
+            l.end = [l.end[0] - cx, l.end[1] - cy, l.end[2] - cz];
+        }
+        cloud.origin = [cx as f64, cy as f64, cz as f64];
+    }
     log::info!("DWG loaded: {} lines from {} entities ({} skipped)", lines.len(), total, skipped);
     cloud.lines = lines;
     cloud.recalc_bounds();

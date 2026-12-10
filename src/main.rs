@@ -430,7 +430,7 @@ impl ApplicationHandler for State {
                             let idx = self.app.active;
                             let d = &self.app.clouds[idx];
                             let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
-                            if let Some(rs) = &mut self.render_state { rs.add_cloud(plan); }
+                            if let Some(rs) = &mut self.render_state { rs.add_cloud(plan); rs.update_cloud_lines(&d.lines); }
                             self.camera.fit(c, s);
                             self.app.say(format!("Загружено: {} точек", d.points.len()));
                         }

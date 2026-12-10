@@ -8,13 +8,14 @@ struct Uniforms {
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
+// Точки = инстансированные квады, размер в ЭКРАННЫХ пикселях (screen-space).
+// Работает одинаково на DX12 / Vulkan / OpenGL.
 struct PointOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec3<f32>,
     @location(1) uv: vec2<f32>,
 };
 
-// буфер0 = углы квада (vertex), буфер1 = точки (instance)
 @vertex
 fn vs_points(
     @location(0) corner: vec2<f32>,
@@ -26,10 +27,9 @@ fn vs_points(
     if (clip.w <= 0.0) {
         o.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
         o.color = color;
-        o.uv = corner;
+        o.uv = vec2<f32>(2.0, 2.0);
         return o;
     }
-    // диаметр = point_size пикселей, смещение в NDC (screen-space)
     let half_ndc = vec2<f32>(u.point_size / max(u.screen_size.x, 1.0),
                              u.point_size / max(u.screen_size.y, 1.0));
     o.clip = vec4<f32>(clip.xy + corner * half_ndc * clip.w, clip.z, clip.w);
@@ -40,12 +40,25 @@ fn vs_points(
 
 @fragment
 fn fs_points(in: PointOut) -> @location(0) vec4<f32> {
-    if (u.round > 0.5) {
-        if (dot(in.uv, in.uv) > 1.0) {
-            discard;
-        }
+    if (u.round < 0.5) {
+        return vec4<f32>(in.color, 1.0);
     }
-    return vec4<f32>(in.color, 1.0);
+    let r2 = dot(in.uv, in.uv);
+    if (r2 > 1.0) { discard; }
+    // нормаль полусферы
+    let nz = sqrt(max(0.0, 1.0 - r2));
+    let n = normalize(vec3<f32>(in.uv.x, in.uv.y, nz));
+    // свет: сверху-слева-спереди, вид: +Z (к камере)
+    let l = normalize(vec3<f32>(-0.45, -0.6, 0.66));
+    let v = vec3<f32>(0.0, 0.0, 1.0);
+    let diff = max(dot(n, l), 0.0);
+    let h = normalize(l + v);
+    let spec = pow(max(dot(n, h), 0.0), 28.0);
+    let shade = 0.38 + diff * 0.72;
+    let c = in.color * shade + vec3<f32>(spec * 0.55);
+    // мягкий край
+    let edge = smoothstep(1.0, 0.82, sqrt(r2));
+    return vec4<f32>(min(c, vec3<f32>(1.0)), edge);
 }
 
 struct LineIn {
