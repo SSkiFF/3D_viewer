@@ -114,27 +114,30 @@ pub device: Device,
 pub queue: Queue,
 pub config: SurfaceConfiguration,
 pub hardware: bool,
-point_pipeline: RenderPipeline,
-line_pipeline: RenderPipeline,
-uniform_buffer: Buffer,
-uniform_bind_group: BindGroup,
-depth_texture: Texture,
-tiles: Vec<Vec<Tile>>,
-plans: Vec<Option<TilePlan>>,
-cursors: Vec<usize>,
-budget: f32,
-selection_chunks: Vec<(Buffer, u32)>,
-wall_line: Option<(Buffer, u32)>,
-measure_line: Option<(Buffer, u32)>,
-section_line: Option<(Buffer, u32)>,
-section_preview_line: Option<(Buffer, u32)>,
-select_line: Option<(Buffer, u32)>,
-select_preview_line: Option<(Buffer, u32)>,
-marker_line: Option<(Buffer, u32)>,
-snap_line: Option<(Buffer, u32)>,
-overlay_line: Option<(Buffer, u32)>,
+	point_pipeline: RenderPipeline,
+	line_pipeline: RenderPipeline,
+	uniform_buffer: Buffer,
+	uniform_bind_group: BindGroup,
+	depth_texture: Texture,
+	tiles: Vec<Vec<Tile>>,
+	plans: Vec<Option<TilePlan>>,
+	cursors: Vec<usize>,
+	budget: f32,
+	selection_chunks: Vec<(Buffer, u32)>,
+	wall_line: Option<(Buffer, u32)>,
+	measure_line: Option<(Buffer, u32)>,
+	section_line: Option<(Buffer, u32)>,
+	section_preview_line: Option<(Buffer, u32)>,
+	select_line: Option<(Buffer, u32)>,
+	select_preview_line: Option<(Buffer, u32)>,
+	marker_line: Option<(Buffer, u32)>,
+	snap_line: Option<(Buffer, u32)>,
+	overlay_line: Option<(Buffer, u32)>,
 pub last_shown: u64,
 pub egui_renderer: egui_wgpu::Renderer,
+    backend: wgpu::Backend,
+    point_quad_pipeline: Option<RenderPipeline>,
+    quad_instance_buffer: Option<Buffer>,
 }
 impl RenderState {
 fn make_depth(device: &Device, w: u32, h: u32) -> Texture {
@@ -148,7 +151,11 @@ view_formats: &[],
 })
 }
 pub async fn new(window: Arc<winit::window::Window>) -> Self {
-let instance = Instance::new(InstanceDescriptor { backends: Backends::all(), ..Default::default() });
+// Приоритет: Vulkan > OpenGL > DX12 (DX12 не поддерживает @builtin(point_size))
+let instance = Instance::new(InstanceDescriptor {
+    backends: Backends::VULKAN | Backends::GL | Backends::DX12,
+    ..Default::default()
+});
 let surface = instance.create_surface(window.clone()).unwrap();
 let adapter = instance.request_adapter(&RequestAdapterOptions {
 power_preference: PowerPreference::HighPerformance,
