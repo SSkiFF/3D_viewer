@@ -795,4 +795,38 @@ impl App {
             Err(e) => self.say(format!("Ошибка экспорта: {}", e)),
         }
     }
+
+    pub fn export_visible_classes(&mut self) {
+        if !self.classified || self.classes.is_empty() { self.say("Сначала выполните классификацию"); return; }
+        let idx = self.active;
+        let (origin, name, pts) = {
+            let c = &self.clouds[idx];
+            let pts: Vec<Point> = c.points.iter().enumerate()
+                .filter(|(i, _)| {
+                    self.classes.get(*i).map(|cl| {
+                        let k = *cl as usize;
+                        k < 8 && self.class_visible[k]
+                    }).unwrap_or(false)
+                })
+                .map(|(_, p)| *p).collect();
+            (c.origin, c.name.clone(), pts)
+        };
+        if pts.is_empty() { self.say("Нет видимых классов для экспорта"); return; }
+        let mut nc = PointCloud::new(format!("{}_классы", name));
+        nc.points = pts;
+        nc.origin = origin;
+        nc.recalc_bounds();
+        let desktop = std::env::var("USERPROFILE")
+            .map(|h| PathBuf::from(h).join("Desktop"))
+            .unwrap_or_else(|_| PathBuf::from("."));
+        let mut dlg = rfd::FileDialog::new()
+            .set_file_name(format!("{}_классы.las", name))
+            .add_filter("LAS", &["las"]);
+        if desktop.exists() { dlg = dlg.set_directory(&desktop); }
+        let Some(path) = dlg.save_file() else { return; };
+        match self.write_cloud_to(&nc, &path) {
+            Ok(_) => self.say(format!("Экспортировано {} точек (видимые классы): {}", nc.points.len(), path.display())),
+            Err(e) => self.say(format!("Ошибка экспорта: {}", e)),
+        }
+    }
 }

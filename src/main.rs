@@ -251,13 +251,10 @@ impl ApplicationHandler for State {
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_cursor = (position.x, position.y);
                 self.app.cursor_screen = Some(egui::pos2(position.x as f32, position.y as f32));
-                
-                // FIX: Только явное перетаскивание двигает камеру. Авто-орбита удалена.
                 if self.camera.is_dragging() {
                     self.camera.handle_move(self.last_cursor);
                     self.window.request_redraw();
                 }
-
                 let preview = self.app.section_preview.is_some() || self.app.select_preview.is_some();
                 let interval = if preview { 40 } else { 100 };
                 if self.last_cursor_pick.elapsed().as_millis() > interval {
@@ -273,7 +270,8 @@ impl ApplicationHandler for State {
                         None => None,
                     };
                     self.app.snap_marker = None;
-                    if self.app.tool == Tool::Select && self.app.select_mode == SelectMode::Frame && self.select_lmb_frame_drag {
+                    if self.app.tool == Tool::Select && self.app.select_mode == SelectMode::Frame
+                        && self.select_lmb_frame_drag {
                         self.app.select_update_preview(tool_pt);
                     }
                     if self.app.section_preview.is_some() { self.app.section_update_frame(tool_pt); }
@@ -284,20 +282,25 @@ impl ApplicationHandler for State {
                     self.window.request_redraw();
                 }
             }
-
             WindowEvent::MouseInput { state, button, .. } => {
                 let pos = self.last_cursor;
-                
-                // FIX: Жёсткий сброс состояния камеры при ЛЮБОМ отпускании кнопки
                 if state == ElementState::Released {
                     self.camera.handle_button(button, ElementState::Released, pos);
                     self.select_lmb_press_time = None;
                     self.select_lmb_dragging = false;
                     self.select_orbit_started = false;
+                    self.select_lmb_frame_drag = false;
+                    self.window.request_redraw();
                 }
-
                 if state == ElementState::Pressed {
-                    if !egui_wants {
+                    if button == MouseButton::Middle {
+                        let now = Instant::now();
+                        let dbl = self.last_middle.map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
+                        if dbl {
+                            if let Some((c, s)) = self.app.fit_all_visible() { self.camera.fit(c, s); }
+                            self.last_middle = None;
+                        } else { self.last_middle = Some(now); self.camera.handle_button(button, state, pos); }
+                    } else if !egui_wants {
                         match self.app.tool {
                             Tool::Navigate => {
                                 if button == MouseButton::Left {
@@ -305,7 +308,6 @@ impl ApplicationHandler for State {
                                     let dbl = self.last_left.map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
                                     if dbl {
                                         let p = self.pick_tool(pos.0, pos.1, ww, wh);
-                                        self.camera.handle_button(button, ElementState::Released, pos);
                                         self.camera.set_pivot(p);
                                         self.app.say("Ось вращения установлена (двойной клик)");
                                         self.last_left = None;
@@ -326,9 +328,8 @@ impl ApplicationHandler for State {
                             }
                             Tool::Section => {
                                 if button == MouseButton::Left {
-                                    if self.app.section_axis.is_none() {
-                                        self.app.say("Сначала выберите ось сечения (X/Y/H)");
-                                    } else {
+                                    if self.app.section_axis.is_none() { self.app.say("Сначала выберите ось сечения (X/Y/H)"); }
+                                    else {
                                         let p = self.pick_tool(pos.0, pos.1, ww, wh);
                                         if self.app.section_preview.is_some() { self.app.section_finish_frame(p); }
                                         else { self.app.section_start_frame(p); }
@@ -340,18 +341,21 @@ impl ApplicationHandler for State {
                             }
                             Tool::Select => {
                                 if button == MouseButton::Left {
-                                    if self.app.select_mode == SelectMode::Frame {
+                                    let has_sel = matches!(self.app.select_state, SelectState::Frame { .. } | SelectState::Closed(_));
+                                    if has_sel {
+                                        self.camera.handle_button(button, state, pos);
+                                    } else if self.app.select_mode == SelectMode::Frame {
                                         let p = self.pick_tool(pos.0, pos.1, ww, wh);
                                         self.app.select_add_point(p);
                                         self.app.snap_marker = None;
                                         self.select_lmb_frame_drag = matches!(self.app.select_state, SelectState::Drawing(_));
-                                    } else {
-                                        self.select_lmb_press_time = Some(Instant::now());
-                                        self.select_lmb_dragging = false;
-                                        self.select_orbit_started = false;
+                                    } else if self.app.select_mode == SelectMode::Polyline {
+                                        let p = self.pick_tool(pos.0, pos.1, ww, wh);
+                                        self.app.select_add_point(p);
                                     }
                                 } else if button == MouseButton::Right {
-                                    if self.app.select_mode == SelectMode::Polyline && matches!(self.app.select_state, SelectState::Drawing(_)) {
+                                    if self.app.select_mode == SelectMode::Polyline
+                                        && matches!(self.app.select_state, SelectState::Drawing(_)) {
                                         self.app.show_polyline_menu = true;
                                         self.app.polyline_menu_pos = Some((pos.0 as f32, pos.1 as f32));
                                     } else { self.app.select_cancel(); }
@@ -360,40 +364,8 @@ impl ApplicationHandler for State {
                         }
                     }
                 }
-
-                if button == MouseButton::Middle {
-                    let now = Instant::now();
-                    let dbl = self.last_middle.map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
-                    if dbl {
-                        if let Some((c, s)) = self.app.fit_all_visible() { self.camera.fit(c, s); }
-                        self.last_middle = None;
-                    } else { self.last_middle = Some(now); }
-                } else {
-                    if self.app.tool == Tool::Select && button == MouseButton::Left {
-                        if self.app.select_mode == SelectMode::Frame {
-                            if matches!(self.app.select_state, SelectState::Drawing(_)) {
-                                let p = self.pick_tool(pos.0, pos.1, ww, wh);
-                                self.app.select_add_point(p);
-                            }
-                            self.select_lmb_frame_drag = false;
-                        } else if let Some(t) = self.select_lmb_press_time.take() {
-                            if !self.select_lmb_dragging && t.elapsed().as_millis() < 250 {
-                                let p = self.pick_tool(pos.0, pos.1, ww, wh);
-                                self.app.select_add_point(p);
-                                self.app.snap_marker = None;
-                            }
-                        }
-                        self.select_lmb_dragging = false;
-                        self.select_orbit_started = false;
-                    }
-                    // Вызов handle_button для Pressed (Released уже обработан выше)
-                    if state == ElementState::Pressed {
-                        self.camera.handle_button(button, state, pos);
-                    }
-                }
                 self.window.request_redraw();
             }
-
             WindowEvent::MouseWheel { delta, .. } => {
                 if !egui_wants { self.camera.handle_scroll(delta); self.window.request_redraw(); }
             }

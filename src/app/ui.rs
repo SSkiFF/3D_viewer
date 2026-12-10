@@ -558,7 +558,7 @@ ui.label(format!("Точек: {}", c.points.len()));
 }
 ui.separator();
 ui.add_enabled_ui(!self.selection.is_empty(), |ui| {
-if ui.button("💾 Экспорт выбранных").clicked() { self.export_selection(); }
+if ui.button("💾 Экспорт выбранных").clicked() { self.export_visible_classes(); }
 });
 });
 self.show_legend = open;

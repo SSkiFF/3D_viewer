@@ -68,8 +68,8 @@ impl Camera {
         match state {
             ElementState::Pressed => {
                 self.mode = match button {
-                    MouseButton::Left => DragMode::Orbit,
-                    MouseButton::Right | MouseButton::Middle => DragMode::Pan,
+                MouseButton::Left | MouseButton::Middle => DragMode::Orbit,
+                MouseButton::Right => DragMode::Pan,
                     _ => DragMode::None,
                 };
                 self.last = pos;
