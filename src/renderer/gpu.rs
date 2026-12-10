@@ -116,7 +116,7 @@ pub struct RenderState {
     pub queue: Queue,
     pub config: SurfaceConfiguration,
     pub hardware: bool,
-    point_quad_pipeline: RenderPipeline,
+    point_pipeline: RenderPipeline,
     line_pipeline: RenderPipeline,
     uniform_buffer: Buffer,
     uniform_bind_group: BindGroup,
@@ -137,7 +137,6 @@ pub struct RenderState {
     overlay_line: Option<(Buffer, u32)>,
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
-    // Статичный буфер углов квада (4 вершины: (-1,-1),(1,-1),(-1,1),(1,1))
     quad_corner_buffer: Buffer,
 }
 
@@ -155,7 +154,7 @@ impl RenderState {
 
     pub async fn new(window: Arc<winit::window::Window>) -> Self {
         let instance = Instance::new(InstanceDescriptor {
-            backends: Backends::all(),
+            backends: Backends::VULKAN | Backends::GL | Backends::DX12,
             ..Default::default()
         });
         let surface = instance.create_surface(window.clone()).unwrap();
@@ -229,19 +228,18 @@ impl RenderState {
             bias: DepthBiasState::default(),
         };
 
-        // Пайплайн для точек (instanced quads): 4 вершины × N инстансов
-        let point_quad_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("point_quads"), layout: Some(&pl),
+        // Точки = инстансированные квады (screen-space), работают на DX12/Vulkan/OpenGL
+        let point_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("points"), layout: Some(&pl),
             vertex: VertexState {
-                module: &shader, entry_point: "vs_point_quad", compilation_options: PipelineCompilationOptions::default(),
+                module: &shader, entry_point: "vs_points",
+                compilation_options: PipelineCompilationOptions::default(),
                 buffers: &[
-                    // Буфер 0: углы квада (4 вершины, step_mode=Vertex)
                     VertexBufferLayout {
-                        array_stride: 8,  // vec2<f32>
+                        array_stride: 8,
                         step_mode: VertexStepMode::Vertex,
                         attributes: &[VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x2 }],
                     },
-                    // Буфер 1: точки (position+color, step_mode=Instance)
                     VertexBufferLayout {
                         array_stride: std::mem::size_of::<Point>() as u64,
                         step_mode: VertexStepMode::Instance,
@@ -253,7 +251,8 @@ impl RenderState {
                 ],
             },
             fragment: Some(FragmentState {
-                module: &shader, entry_point: "fs_points", compilation_options: PipelineCompilationOptions::default(),
+                module: &shader, entry_point: "fs_points",
+                compilation_options: PipelineCompilationOptions::default(),
                 targets: &[Some(ColorTargetState { format: config.format, blend: Some(BlendState::REPLACE), write_mask: ColorWrites::ALL })],
             }),
             primitive: PrimitiveState { topology: PrimitiveTopology::TriangleStrip, ..Default::default() },
@@ -264,7 +263,8 @@ impl RenderState {
         let line_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("lines"), layout: Some(&pl),
             vertex: VertexState {
-                module: &shader, entry_point: "vs_lines", compilation_options: PipelineCompilationOptions::default(),
+                module: &shader, entry_point: "vs_lines",
+                compilation_options: PipelineCompilationOptions::default(),
                 buffers: &[VertexBufferLayout {
                     array_stride: std::mem::size_of::<LineVertex>() as u64, step_mode: VertexStepMode::Instance,
                     attributes: &[
@@ -275,7 +275,8 @@ impl RenderState {
                 }],
             },
             fragment: Some(FragmentState {
-                module: &shader, entry_point: "fs_lines", compilation_options: PipelineCompilationOptions::default(),
+                module: &shader, entry_point: "fs_lines",
+                compilation_options: PipelineCompilationOptions::default(),
                 targets: &[Some(ColorTargetState { format: config.format, blend: Some(BlendState::REPLACE), write_mask: ColorWrites::ALL })],
             }),
             primitive: PrimitiveState { topology: PrimitiveTopology::LineList, ..Default::default() },
@@ -283,8 +284,7 @@ impl RenderState {
             multisample: MultisampleState::default(), multiview: None, cache: None,
         });
 
-        // Статичный буфер углов квада: TriangleStrip с 4 вершинами даёт 2 треугольника (квадрат)
-        // Порядок: (-1,-1), (1,-1), (-1,1), (1,1) — это TriangleStrip
+        // 4 угла квада для TriangleStrip: (-1,-1),(1,-1),(-1,1),(1,1)
         let corners: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
         let quad_corner_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("quad_corners"),
@@ -295,7 +295,7 @@ impl RenderState {
         let depth_texture = Self::make_depth(&device, config.width, config.height);
         Self {
             surface, device, queue, config, hardware,
-            point_quad_pipeline, line_pipeline,
+            point_pipeline, line_pipeline,
             uniform_buffer, uniform_bind_group, depth_texture,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
             budget: 6_000_000.0,
@@ -498,7 +498,7 @@ impl RenderState {
     pub fn render(
         &mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32,
         paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool,
-        win_w: u32, _win_h: u32, point_size: f32,
+        win_w: u32, _win_h: u32, point_size: f32, round: bool,
     ) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
@@ -510,6 +510,7 @@ impl RenderState {
             screen_size: [self.config.width as f32, self.config.height as f32],
             point_size,
             camera_distance: camera.distance,
+            round: if round { 1.0 } else { 0.0 },
         };
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }
@@ -559,24 +560,20 @@ impl RenderState {
                 }),
                 occlusion_query_set: None, timestamp_writes: None,
             });
-
-            // Рендер точек как instanced quads: 4 вершины × N инстансов = 2*N треугольников
-            rp.set_pipeline(&self.point_quad_pipeline);
+            rp.set_pipeline(&self.point_pipeline);
             rp.set_bind_group(0, &self.uniform_bind_group, &[]);
             rp.set_vertex_buffer(0, self.quad_corner_buffer.slice(..));
             for (ci, ti, d0, count) in &list {
                 let d = (d0 * m).min(1.0);
                 let n = ((*count as f32 * d) as u32).min(*count).max(1);
                 rp.set_vertex_buffer(1, self.tiles[*ci][*ti].buffer.slice(..));
-                rp.draw(0..4, 0..n);  // 4 угла × n инстансов
+                rp.draw(0..4, 0..n);
                 shown += n as u64;
             }
             for (b, c) in &self.selection_chunks {
                 rp.set_vertex_buffer(1, b.slice(..));
                 rp.draw(0..4, 0..*c);
             }
-
-            // Рендер линий
             rp.set_pipeline(&self.line_pipeline);
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
             if let Some((b, c)) = &self.overlay_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
@@ -617,6 +614,7 @@ struct Uniforms {
     screen_size: [f32; 2],
     point_size: f32,
     camera_distance: f32,
+    round: f32,
 }
 
 #[repr(C)]

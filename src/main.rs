@@ -559,8 +559,9 @@ impl ApplicationHandler for State {
                 let ws = self.window.inner_size();
                 
                 if let Some(rs) = &mut self.render_state {
-                    if let Err(e) = rs.render(&self.camera, td, ppp, &jobs,
-						&self.app.visible, self.app.walls_visible, ws.width, ws.height, self.app.point_size) {
+                            if let Err(e) = rs.render(&self.camera, td, ppp, &jobs,
+            &self.app.visible, self.app.walls_visible, ws.width, ws.height,
+            self.app.point_size, self.app.round_points) {
                         if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) { rs.resize(ws); }
                     }
                     self.app.shown_points = rs.last_shown;
@@ -590,7 +591,7 @@ fn main() -> anyhow::Result<()> {
     
     let event_loop = EventLoop::new()?;
     let attrs = Window::default_attributes()
-        .with_title("3D Point Cloud Viewer")
+    .with_title(format!("3D Point Cloud Viewer v{}", env!("CARGO_PKG_VERSION")))
         .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
     
     #[cfg(windows)]

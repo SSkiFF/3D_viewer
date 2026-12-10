@@ -182,7 +182,7 @@ impl App {
             snap_enabled: true, snap_marker: None, ground_z: 0.0,
             base_dir: PathBuf::from("."), cuts_dir: PathBuf::from("./viewer_cuts"),
             autosave: true, tree_remove: None,
-            show_props: true, point_size: 1.0, round_points: false,
+            show_props: true, point_size: 1.0, round_points: true,
             show_bounds: false, show_octree: false,
             ramp: Ramp::Bgyr, hist: Vec::new(), hist_key: (usize::MAX, 0), hist_max: 1.0,
             shift_vals: [0.0; 3], scale_val: 1.0, show_shift_dialog: false,
