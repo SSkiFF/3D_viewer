@@ -104,14 +104,18 @@ impl App {
                     }
                     ui.checkbox(&mut self.show_bounds, "Габариты (рамка в 3D)");
                     ui.checkbox(&mut self.show_octree, "Показать ячейки сетки");
-                    ui.horizontal(|ui| {
-                        ui.label("Размер точек");
-                        ui.add(egui::Slider::new(&mut self.point_size, 1.0..=8.0).show_value(false));
-                        ui.label(format!("{:.0} пкс", self.point_size));
-					changed |= ui.radio_value(&mut self.point_shape, PointShape::Points, "1. Точки (1-2 px)").changed();
-					changed |= ui.radio_value(&mut self.point_shape, PointShape::Squares, "2. Квадраты").changed();
-					changed |= ui.radio_value(&mut self.point_shape, PointShape::Spheres, "3. Сферы").changed();
-                    });
+                    let mut shape_changed = false;
+ui.horizontal(|ui| {
+    ui.label("Размер точек");
+    ui.add(egui::Slider::new(&mut self.point_size, 1.0..=10.0).show_value(false));
+    ui.label(format!("{:.0} пкс", self.point_size));
+});
+ui.horizontal(|ui| {
+    shape_changed |= ui.radio_value(&mut self.point_shape, PointShape::Points, "1. Точки").changed();
+    shape_changed |= ui.radio_value(&mut self.point_shape, PointShape::Squares, "2. Квадраты").changed();
+    shape_changed |= ui.radio_value(&mut self.point_shape, PointShape::Spheres, "3. Сферы").changed();
+});
+if shape_changed { self.rebuild_display(); }
                     ui.horizontal(|ui| {
                         ui.label("Цвета");
                         let prev = self.color_mode;
