@@ -357,10 +357,12 @@ impl ApplicationHandler for State {
                                         self.camera.handle_button(button, state, pos);
                                     } else if self.app.select_mode == SelectMode::Frame {
                                         let p = self.pick_tool(pos.0, pos.1, ww, wh);
+										self.app.select_add_point(p);
                                         self.app.snap_marker = None;
                                         self.select_lmb_frame_drag = matches!(self.app.select_state, SelectState::Drawing(_));
                                     } else if self.app.select_mode == SelectMode::Polyline {
                                         let p = self.pick_tool(pos.0, pos.1, ww, wh);
+										self.app.select_add_point(p);
                                     }
                                 } else if button == MouseButton::Right {
                                     if self.app.select_mode == SelectMode::Polyline
