@@ -336,11 +336,10 @@ impl RenderState {
         if i < self.tiles.len() { self.tiles.remove(i); self.plans.remove(i); self.cursors.remove(i); }
     }
 
-    pub fn pending(&self) -> usize {
-        self.plans.iter().enumerate()
-            .map(|(i, p)| p.as_ref().map(|pl| pl.cells.len().saturating_sub(self.cursors[i])).unwrap_or(0))
-            .sum()
-    }
+    pub fn remove_cloud(&mut self, i: usize) {
+    if i < self.tiles.len() { self.tiles.remove(i); self.plans.remove(i); self.cursors.remove(i); }
+    if i < self.cloud_lines.len() { self.cloud_lines.remove(i); }
+}
 
     pub fn tick_uploads(&mut self, clouds: &[PointCloud]) {
         let mut done = 0;
