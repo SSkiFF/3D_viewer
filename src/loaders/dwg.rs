@@ -17,13 +17,10 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
                 acadrust::EntityType::Line(l) => {
                     // Пытаемся прочитать цвет, если не получается — жёлтый
                     let color = match l.common.color {
-                        Some(c) => match c {
-                            acadrust::Color::Rgb(r, g, b) => [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0],
-                            acadrust::Color::ByLayer => [1.0, 1.0, 0.0],
-                            acadrust::Color::ByBlock => [1.0, 1.0, 1.0],
-                            _ => [1.0, 1.0, 0.0],
-                        },
-                        None => [1.0, 1.0, 0.0],
+                        acadrust::Color::Rgb { r, g, b } => [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0],
+                        acadrust::Color::ByLayer => [1.0, 1.0, 0.0],
+                        acadrust::Color::ByBlock => [1.0, 1.0, 1.0],
+                        _ => [1.0, 1.0, 0.0],
                     };
                 }
                 acadrust::EntityType::LwPolyline(p) => {
