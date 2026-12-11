@@ -562,7 +562,7 @@ impl ApplicationHandler for State {
                 if let Some(rs) = &mut self.render_state {
                if let Err(e) = rs.render(&self.camera, td, ppp, &jobs,
     &self.app.visible, self.app.walls_visible, ws.width, ws.height,
-    self.app.point_size, self.app.round_points, self.app.point_shape) {
+    self.app.point_size, self.app.point_shape) {
                         if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) { rs.resize(ws); }
                     }
                     self.app.shown_points = rs.last_shown;

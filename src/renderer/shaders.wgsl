@@ -4,8 +4,7 @@ struct Uniforms {
     screen_size: vec2<f32>,
     point_size: f32,
     camera_distance: f32,
-    //round: f32,закоментил
-	point_shape: f32,
+    point_shape: f32,  // 0 = точки, 1 = квадраты, 2 = сферы
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
@@ -42,19 +41,16 @@ fn vs_points(
 @fragment
 fn fs_points(in: PointOut) -> @location(0) vec4<f32> {
     let shape = u.point_shape;
-    
     if (shape < 0.5) {
-        // Точки: маленькие (радиус 0.5 от размера)
+        // Точки: маленький круг радиусом 0.5 от размера квада
         if (dot(in.uv, in.uv) > 0.25) { discard; }
         return vec4<f32>(in.color, 1.0);
     }
-    
     if (shape < 1.5) {
         // Квадраты: без обрезки
         return vec4<f32>(in.color, 1.0);
     }
-    
-    // Сферы: круги с затенением
+    // Сферы: круг с объёмным затенением и бликом
     let r2 = dot(in.uv, in.uv);
     if (r2 > 1.0) { discard; }
     let nz = sqrt(max(0.0, 1.0 - r2));

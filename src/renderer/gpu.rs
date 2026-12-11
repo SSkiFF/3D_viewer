@@ -98,13 +98,11 @@ fn box_verts(mn: Vec3, mx: Vec3, color: [f32; 3]) -> Vec<LineVertex> {
 
 fn marker_verts(p: Vec3, s: f32, _base: [f32; 3]) -> Vec<LineVertex> {
     // Зелёный прицел: перекрестие + круг
-    let col = [0.0, 1.0, 0.0];  // зелёный
+    let col = [0.0, 1.0, 0.0];
     let mut v = Vec::with_capacity(32);
-    // Перекрестие
     v.push(seg(p - Vec3::X * s * 0.5, p + Vec3::X * s * 0.5, col));
     v.push(seg(p - Vec3::Y * s * 0.5, p + Vec3::Y * s * 0.5, col));
     v.push(seg(p - Vec3::Z * s * 0.5, p + Vec3::Z * s * 0.5, col));
-    // Круг (32 сегмента)
     v.extend(ring(p, Vec3::X, Vec3::Y, s * 0.55, col, 32));
     v
 }
@@ -495,30 +493,29 @@ impl RenderState {
         self.overlay_line = self.lines_buf(&v);
     }
 
-pub fn render(
-    &mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32,
-    paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool,
-    win_w: u32, _win_h: u32, point_size: f32, round: bool, shape: PointShape,
-) -> Result<(), wgpu::SurfaceError> {
+    pub fn render(
+        &mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32,
+        paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool,
+        win_w: u32, _win_h: u32, point_size: f32, shape: PointShape,
+    ) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
         let depth_view = self.depth_texture.create_view(&TextureViewDescriptor::default());
         let vp = camera.build_view_projection_matrix();
         let shape_val = match shape {
-    PointShape::Points => 0.0,
-    PointShape::Squares => 1.0,
-    PointShape::Spheres => 2.0,
-};
-let uniforms = Uniforms {
-    view_proj: vp.to_cols_array_2d(),
-    model: Mat4::IDENTITY.to_cols_array_2d(),
-    screen_size: [self.config.width as f32, self.config.height as f32],
-    point_size,
-    camera_distance: camera.distance,
-    //round: if round { 1.0 } else { 0.0 },//закоментил
-    point_shape: shape_val,
-    _pad: [0.0; 2],
-};
+            PointShape::Points => 0.0,
+            PointShape::Squares => 1.0,
+            PointShape::Spheres => 2.0,
+        };
+        let uniforms = Uniforms {
+            view_proj: vp.to_cols_array_2d(),
+            model: Mat4::IDENTITY.to_cols_array_2d(),
+            screen_size: [self.config.width as f32, self.config.height as f32],
+            point_size,
+            camera_distance: camera.distance,
+            point_shape: shape_val,
+            _pad: [0.0; 3],
+        };
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }
         let eff_ppp = ppp * (self.config.width as f32 / win_w.max(1) as f32);
@@ -621,9 +618,8 @@ struct Uniforms {
     screen_size: [f32; 2],
     point_size: f32,
     camera_distance: f32,
-	point_shape: f32,
-   // round: f32, //закомитил
-    _pad: [f32; 2],
+    point_shape: f32,
+    _pad: [f32; 3],
 }
 
 #[repr(C)]
