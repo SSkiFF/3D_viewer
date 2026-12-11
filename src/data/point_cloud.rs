@@ -9,6 +9,13 @@ pub struct Point {
     pub intensity: f32,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct CadLine {
+    pub start: [f32; 3],
+    pub end: [f32; 3],
+    pub color: [f32; 3],
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PointCloud {
     pub name: String,
@@ -19,13 +26,6 @@ pub struct PointCloud {
     pub origin: [f64; 3],
     pub octree: Option<PointCloudOctree>,
     pub lines: Vec<CadLine>,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct CadLine {
-    pub start: [f32; 3],
-    pub end: [f32; 3],
-    pub color: [f32; 3],
 }
 
 impl PointCloud {
@@ -41,13 +41,19 @@ impl PointCloud {
         }
     }
     pub fn recalc_bounds(&mut self) {
-        if self.points.is_empty() { return; }
+        if self.points.is_empty() && self.lines.is_empty() { return; }
         let mut min = Vec3::splat(f32::MAX);
         let mut max = Vec3::splat(f32::MIN);
         for p in &self.points {
             let v = Vec3::from(p.position);
             min = min.min(v);
             max = max.max(v);
+        }
+        for l in &self.lines {
+            let a = Vec3::from(l.start);
+            let b = Vec3::from(l.end);
+            min = min.min(a).min(b);
+            max = max.max(a).max(b);
         }
         self.bounds_min = min;
         self.bounds_max = max;

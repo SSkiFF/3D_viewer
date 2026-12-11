@@ -108,8 +108,10 @@ impl App {
                         ui.label("Размер точек");
                         ui.add(egui::Slider::new(&mut self.point_size, 1.0..=8.0).show_value(false));
                         ui.label(format!("{:.0} пкс", self.point_size));
+					changed |= ui.radio_value(&mut self.point_shape, PointShape::Points, "1. Точки (1-2 px)").changed();
+					changed |= ui.radio_value(&mut self.point_shape, PointShape::Squares, "2. Квадраты").changed();
+					changed |= ui.radio_value(&mut self.point_shape, PointShape::Spheres, "3. Сферы").changed();
                     });
-                    ui.checkbox(&mut self.round_points, "Круглые точки");
                     ui.horizontal(|ui| {
                         ui.label("Цвета");
                         let prev = self.color_mode;
