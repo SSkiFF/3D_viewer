@@ -22,7 +22,8 @@ fn draw_scale_bar(ctx: &egui::Context, camera_distance: f32) {
     // Поднято выше: было -28.0, стало -70.0 (над координатами курсора)
     let y = sr.bottom() - margin - 70.0;
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("scale_bar")));
-    // Фон убран — только текст и линия
+    painter.set_clip_rect(clip);
+	// Фон убран — только текст и линия
     let col = egui::Color32::WHITE;
     let st = egui::Stroke::new(2.0_f32, col);
     painter.line_segment([egui::pos2(x0, y), egui::pos2(x0 + bar_px, y)], st);
@@ -64,7 +65,7 @@ fn paint_poly_fill(painter: &egui::Painter, poly: &[egui::Pos2], fill: egui::Col
 /// Оверлеи поверх 3D-вида. clip_rect = available_rect, чтобы ничего не наползало на панели.
 pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
     // Clip: рисуем только в области 3D-вида (между панелями egui)
-    let clip = ctx.available_rect();
+    let clip = ctx.input(|i| i.screen_rect()).intersect(ctx.available_rect());
 
     // 1. Координаты курсора (левый нижний угол 3D-вида)
     {
