@@ -8,6 +8,7 @@ pub mod magnifier;
 pub mod poly_markers;
 pub mod help;
 pub mod ui_overlays;
+pub mod hcut;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc::{self, Receiver}};
 use std::io::{BufWriter, Write};
@@ -161,6 +162,10 @@ pub struct App {
     pub plan_spacing: f32,
     pub show_help: bool,
     pub show_full_help: bool,
+	pub show_hcut: bool,
+    pub hcut_on: bool,
+    pub hcut_z: f32,
+    pub hcut_below: bool,
 
 }
 
@@ -233,6 +238,7 @@ impl App {
             plan_spacing: 0.5,
             show_help: false,
             show_full_help: false,
+			show_hcut: false, hcut_on: false, hcut_z: 0.0, hcut_below: true,
 
         }
     }

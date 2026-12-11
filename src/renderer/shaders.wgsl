@@ -4,12 +4,13 @@ struct Uniforms {
     screen_size: vec2<f32>,
     point_size: f32,
     camera_distance: f32,
-    point_shape: f32,  // 0 = точки, 1 = квадраты, 2 = сферы
+    point_shape: f32,   // 0 точки, 1 квадраты, 2 сферы
+    hcut: f32,          // 0 = выкл, иначе порог Z
+    hcut_below: f32,    // 1 = скрыть ВЫШЕ порога, 0 = скрыть НИЖЕ
+    _pad: f32,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
-// Точки = инстансированные квады, размер в ЭКРАННЫХ пикселях (screen-space).
-// Работает одинаково на DX12 / Vulkan / OpenGL.
 struct PointOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec3<f32>,
@@ -23,11 +24,19 @@ fn vs_points(
     @location(2) color: vec3<f32>,
 ) -> PointOut {
     var o: PointOut;
+    // Сечение по высоте
+    if (u.hcut > 0.0) {
+        if ((u.hcut_below > 0.5 && position.z > u.hcut) ||
+            (u.hcut_below < 0.5 && position.z < u.hcut)) {
+            o.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+            o.color = color; o.uv = vec2<f32>(2.0, 2.0);
+            return o;
+        }
+    }
     let clip = u.view_proj * u.model * vec4<f32>(position, 1.0);
     if (clip.w <= 0.0) {
         o.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
-        o.color = color;
-        o.uv = vec2<f32>(2.0, 2.0);
+        o.color = color; o.uv = vec2<f32>(2.0, 2.0);
         return o;
     }
     let half_ndc = vec2<f32>(u.point_size / max(u.screen_size.x, 1.0),
@@ -42,15 +51,12 @@ fn vs_points(
 fn fs_points(in: PointOut) -> @location(0) vec4<f32> {
     let shape = u.point_shape;
     if (shape < 0.5) {
-        // Точки: маленький круг радиусом 0.5 от размера квада
         if (dot(in.uv, in.uv) > 0.25) { discard; }
         return vec4<f32>(in.color, 1.0);
     }
     if (shape < 1.5) {
-        // Квадраты: без обрезки
         return vec4<f32>(in.color, 1.0);
     }
-    // Сферы: круг с объёмным затенением и бликом
     let r2 = dot(in.uv, in.uv);
     if (r2 > 1.0) { discard; }
     let nz = sqrt(max(0.0, 1.0 - r2));
@@ -81,6 +87,14 @@ struct LineOut {
 fn vs_lines(in: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
     var o: LineOut;
     let p = select(in.a, in.b, vi == 1u);
+    if (u.hcut > 0.0) {
+        if ((u.hcut_below > 0.5 && p.z > u.hcut) ||
+            (u.hcut_below < 0.5 && p.z < u.hcut)) {
+            o.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+            o.color = in.color;
+            return o;
+        }
+    }
     o.clip = u.view_proj * u.model * vec4<f32>(p, 1.0);
     o.color = in.color;
     return o;

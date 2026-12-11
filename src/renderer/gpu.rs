@@ -108,7 +108,7 @@ fn marker_verts(p: Vec3, s: f32, _base: [f32; 3]) -> Vec<LineVertex> {
 }
 
 pub struct RenderState {
-    pub cloud_lines: Option<(Buffer, u32)>,
+    pub cloud_lines: Vec<Option<(Buffer, u32)>>,
     pub surface: Surface<'static>,
     pub device: Device,
     pub queue: Queue,
@@ -302,7 +302,7 @@ impl RenderState {
             section_line: None, section_preview_line: None,
             select_line: None, select_preview_line: None,
             marker_line: None, snap_line: None, overlay_line: None,
-            cloud_lines: None,
+            cloud_lines: Vec::new(),
             last_shown: 0, egui_renderer,
             quad_corner_buffer,
         }
@@ -324,6 +324,7 @@ impl RenderState {
         self.tiles.push(Vec::new());
         self.plans.push(Some(plan));
         self.cursors.push(0);
+		self.cloud_lines.push(None);
     }
 
     pub fn replace_cloud(&mut self, i: usize, plan: TilePlan) {
@@ -331,6 +332,7 @@ impl RenderState {
     }
 
     pub fn remove_cloud(&mut self, i: usize) {
+		if i < self.cloud_lines.len() { self.cloud_lines.remove(i);
         if i < self.tiles.len() { self.tiles.remove(i); self.plans.remove(i); self.cursors.remove(i); }
     }
 
@@ -469,9 +471,9 @@ impl RenderState {
         }
     }
 
-    pub fn update_cloud_lines(&mut self, lines: &[crate::data::point_cloud::CadLine]) {
+    pub fn set_cloud_lines(&mut self, i: usize, lines: &[crate::data::point_cloud::CadLine]) {
         let v: Vec<LineVertex> = lines.iter().map(|l| seg(Vec3::from(l.start), Vec3::from(l.end), l.color)).collect();
-        self.cloud_lines = self.lines_buf(&v);
+        if i < self.cloud_lines.len() { self.cloud_lines[i] = self.lines_buf(&v); }
     }
 
     pub fn update_overlay(&mut self, bounds: Option<(Vec3, Vec3)>, grid: bool) {
@@ -496,7 +498,8 @@ impl RenderState {
     pub fn render(
         &mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32,
         paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool,
-        win_w: u32, _win_h: u32, point_size: f32, shape: PointShape,
+            win_w: u32, _win_h: u32, point_size: f32, shape: PointShape,
+    hcut: f32, hcut_below: bool,
     ) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
@@ -507,14 +510,16 @@ impl RenderState {
             PointShape::Squares => 1.0,
             PointShape::Spheres => 2.0,
         };
-        let uniforms = Uniforms {
+                let uniforms = Uniforms {
             view_proj: vp.to_cols_array_2d(),
             model: Mat4::IDENTITY.to_cols_array_2d(),
             screen_size: [self.config.width as f32, self.config.height as f32],
             point_size,
             camera_distance: camera.distance,
             point_shape: shape_val,
-            _pad: [0.0; 3],
+            hcut,
+            hcut_below: if hcut_below { 1.0 } else { 0.0 },
+            _pad: 0.0,
         };
         self.queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         for (id, d) in &textures_delta.set { self.egui_renderer.update_texture(&self.device, &self.queue, *id, d); }
@@ -581,7 +586,10 @@ impl RenderState {
             rp.set_pipeline(&self.line_pipeline);
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
             if let Some((b, c)) = &self.overlay_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
-            if let Some((b, c)) = &self.cloud_lines { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+                        for (ci, cl) in self.cloud_lines.iter().enumerate() {
+                if !visible.get(ci).copied().unwrap_or(true) { continue; }
+                if let Some((b, c)) = cl { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+            }
             if let Some((b, c)) = &self.measure_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.section_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.section_preview_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
@@ -619,7 +627,9 @@ struct Uniforms {
     point_size: f32,
     camera_distance: f32,
     point_shape: f32,
-    _pad: [f32; 3],
+    hcut: f32,
+    hcut_below: f32,
+    _pad: f32,
 }
 
 #[repr(C)]

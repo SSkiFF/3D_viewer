@@ -234,6 +234,11 @@ impl ApplicationHandler for State {
                                 self.app.show_props = !self.app.show_props;
                                 self.app.say(if self.app.show_props { "Свойства открыты" } else { "Свойства скрыты" });
                             }
+							        else if code == KeyCode::F4 {
+                                        self.app.show_hcut = true;
+                                        self.app.hcut_on = !self.app.hcut_on;
+                                        self.app.say(if self.app.hcut_on { "Сечение по высоте включено (F4)" } else { "Сечение по высоте выключено (F4)" });
+                                    }
 							else if code == KeyCode::F3 {
     if self.app.tool == Tool::Select {
         self.app.tool = Tool::Navigate;
@@ -469,7 +474,7 @@ impl ApplicationHandler for State {
                     let idx = self.app.active;
                     if let Some(d) = self.app.clouds.get(idx) {
                         let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
-                        if let Some(rs) = &mut self.render_state { rs.replace_cloud(idx, plan); rs.update_cloud_lines(&d.lines); }
+                           if let Some(rs) = &mut self.render_state { rs.replace_cloud(idx, plan); rs.set_cloud_lines(idx, &d.lines); }
                     }
                     self.app.cloud_dirty = false;
                 }
@@ -569,6 +574,7 @@ impl ApplicationHandler for State {
                 let out = self.egui_context.run(raw, |ctx| {
                     self.app.ui(ctx);
                     self.app.properties_panel(ctx);
+					self.app.hcut_panel(ctx);
                     let avail = ctx.available_rect();
                     self.app.viewcube(ctx, avail);
                 });
@@ -582,9 +588,10 @@ impl ApplicationHandler for State {
                 let ws = self.window.inner_size();
                 
                 if let Some(rs) = &mut self.render_state {
-               if let Err(e) = rs.render(&self.camera, td, ppp, &jobs,
-    &self.app.visible, self.app.walls_visible, ws.width, ws.height,
-    self.app.point_size, self.app.point_shape) {
+                                   if let Err(e) = rs.render(&self.camera, td, ppp, &jobs,
+                        &self.app.visible, self.app.walls_visible, ws.width, ws.height,
+                        self.app.point_size, self.app.point_shape,
+                        self.app.hcut_uniform().0, self.app.hcut_uniform().1) {
                         if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) { rs.resize(ws); }
                     }
                     self.app.shown_points = rs.last_shown;
