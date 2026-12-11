@@ -88,7 +88,13 @@ impl App {
                             });
                         });
                     };
-                    row(ui, "Тип", "Облако точек".into());
+                    let c = &self.clouds[idx];
+let type_str = if !c.lines.is_empty() {
+    format!("CAD ({} линий)", c.lines.len())
+} else {
+    "Облако точек".into()
+};
+row(ui, "Тип", type_str);
                     row(ui, "Точки", format!("{}", n));
                     row(ui, "Цвета (RGB)", "да".into());
                     row(ui, "Сетка тайлов", "576 ячеек · 24×24".into());

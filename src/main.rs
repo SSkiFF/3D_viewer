@@ -435,19 +435,30 @@ impl ApplicationHandler for State {
                 }
                 
                 if let Some(r) = self.app.poll_load() {
-                    match r {
-                        Ok(cloud) => {
-                            let (c, s) = self.app.add_cloud(cloud);
-                            let idx = self.app.active;
-                            let d = &self.app.clouds[idx];
-                            let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
-                            if let Some(rs) = &mut self.render_state { rs.add_cloud(plan); rs.update_cloud_lines(&d.lines); }
-                            self.camera.fit(c, s);
-                            self.app.say(format!("Загружено: {} точек", d.points.len()));
-                        }
-                        Err(e) => self.app.say(e),
-                    }
+    match r {
+        Ok(cloud) => {
+            let (c, s) = self.app.add_cloud(cloud);
+            let idx = self.app.active;
+            let d = &self.app.clouds[idx];
+            let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
+            if let Some(rs) = &mut self.render_state {
+                rs.add_cloud(plan);
+                // Передаём CAD-линии (DWG/DXF) в GPU
+                if !d.lines.is_empty() {
+                    rs.update_cloud_lines(&d.lines);
                 }
+            }
+            self.camera.fit(c, s);
+            let msg = if d.lines.is_empty() {
+                format!("Загружено: {} точек", d.points.len())
+            } else {
+                format!("Загружено: {} точек, {} CAD-линий", d.points.len(), d.lines.len())
+            };
+            self.app.say(msg);
+        }
+        Err(e) => self.app.say(e),
+    }
+}
                 
                 if !self.app.pending_removals.is_empty() {
                     let rem = std::mem::take(&mut self.app.pending_removals);
