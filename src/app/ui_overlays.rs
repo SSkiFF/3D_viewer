@@ -22,7 +22,6 @@ fn draw_scale_bar(ctx: &egui::Context, camera_distance: f32) {
     // Поднято выше: было -28.0, стало -70.0 (над координатами курсора)
     let y = sr.bottom() - margin - 70.0;
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("scale_bar")));
-    painter.set_clip_rect(clip);
 	// Фон убран — только текст и линия
     let col = egui::Color32::WHITE;
     let st = egui::Stroke::new(2.0_f32, col);
