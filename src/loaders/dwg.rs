@@ -16,20 +16,15 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
             match e {
                 acadrust::EntityType::Line(l) => {
                     // Пытаемся прочитать цвет, если не получается — жёлтый
-                    let color = match l.color {
+                    let color = match l.common.color {
                         Some(c) => match c {
-                            acadrust::Color::RGB(r, g, b) => [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0],
+                            acadrust::Color::Rgb(r, g, b) => [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0],
                             acadrust::Color::ByLayer => [1.0, 1.0, 0.0],
                             acadrust::Color::ByBlock => [1.0, 1.0, 1.0],
                             _ => [1.0, 1.0, 0.0],
                         },
                         None => [1.0, 1.0, 0.0],
                     };
-                    lines.push(CadLine {
-                        start: [l.start.x as f32, l.start.y as f32, l.start.z as f32],
-                        end: [l.end.x as f32, l.end.y as f32, l.end.z as f32],
-                        color,
-                    });
                 }
                 acadrust::EntityType::LwPolyline(p) => {
                     let verts: Vec<(f32, f32)> = p.vertices.iter().map(|v| (v.location.x as f32, v.location.y as f32)).collect();
