@@ -163,11 +163,10 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
         }
         cloud.origin = [cx as f64, cy as f64, cz as f64];
     }
-    log::info!("DWG loaded: {} lines from {} entities ({} skipped)", lines.len(), total, skipped);
+    let line_count = lines.len();
     cloud.lines = lines;
     cloud.recalc_bounds();
-	log::info!("DWG loaded: {} lines from {} entities ({} skipped), origin: {:?}", 
-    lines.len(), total, skipped, cloud.origin);
+    log::info!("DWG loaded: {} lines from {} entities ({} skipped)", line_count, total, skipped);
     Ok(cloud)
 }
 
