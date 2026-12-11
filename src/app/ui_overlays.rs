@@ -65,21 +65,23 @@ fn paint_poly_fill(painter: &egui::Painter, poly: &[egui::Pos2], fill: egui::Col
 
 /// Оверлеи поверх 3D-вида
 pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
-    // 1. Координаты курсора
-    {
-        let text = match app.cursor_world {
-            Some([x, y, z]) => format!("X: {:.3}   Y: {:.3}   Z: {:.3}", x, y, z),
-            None => "Курсор вне облака".to_string(),
-        };
-        let font = egui::FontId::monospace(14.0);
-        let sr = ctx.screen_rect();
-        let galley = ctx.fonts(|f| f.layout_no_wrap(text, font, egui::Color32::WHITE));
-        let pos = egui::pos2(sr.right() - 14.0, sr.bottom() - 40.0);
-        let rect = egui::Align2::RIGHT_BOTTOM.anchor_size(pos, galley.size());
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("coords")));
-        painter.rect_filled(rect.expand(6.0), 4.0, egui::Color32::from_black_alpha(190));
-        painter.galley(rect.min, galley, egui::Color32::WHITE);
-    }
+    // 1. Координаты курсора (в левом нижнем углу 3D-вида, не поверх панелей)
+{
+    let text = match app.cursor_world {
+        Some([x, y, z]) => format!("X: {:.3}   Y: {:.3}   Z: {:.3}", x, y, z),
+        None => "Курсор вне облака".to_string(),
+    };
+    let font = egui::FontId::monospace(14.0);
+    let sr = ctx.available_rect();  // было screen_rect()
+    let galley = ctx.fonts(|f| f.layout_no_wrap(text, font, egui::Color32::WHITE));
+    let margin = 16.0f32;
+    let x = sr.left() + margin;
+    let y = sr.bottom() - margin - galley.size().y;
+    let rect = egui::Rect::from_min_size(egui::pos2(x, y), galley.size());
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("coords")));
+    painter.rect_filled(rect.expand(6.0), 4.0, egui::Color32::from_black_alpha(190));
+    painter.galley(rect.min, galley, egui::Color32::WHITE);
+}
 
     // 2. Прицел привязки
     let over_ui = ctx.is_pointer_over_area() || ctx.wants_pointer_input();

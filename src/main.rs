@@ -149,30 +149,32 @@ impl State {
     }
 
     fn pick_point_d(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<(Vec3, f32)> {
-        let c = self.app.clouds.get(self.app.active)?;
-        if c.points.is_empty() { return None; }
-        let vp = self.camera.build_view_projection_matrix();
-        let step = (c.points.len() / 200_000).max(1);
-        let mut best: Option<(f32, [f32; 3])> = None;
-        for p in c.points.iter().step_by(step) {
-            let clip = vp * Vec4::new(p.position[0], p.position[1], p.position[2], 1.0);
-            if clip.w <= 0.0 { continue; }
-            let px = (clip.x / clip.w * 0.5 + 0.5) * ww;
-            let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * wh;
-            let dx = px - sx as f32;
-            let dy = py - sy as f32;
-            let d2 = dx * dx + dy * dy;
-            if d2 < 1600.0 && best.map(|(b, _)| d2 < b).unwrap_or(true) {
-                best = Some((d2, p.position));
-            }
+    let c = self.app.clouds.get(self.app.active)?;
+    if c.points.is_empty() { return None; }
+    let vp = self.camera.build_view_projection_matrix();
+    // Адаптивный шаг: для малых облаков — все точки, для больших — каждые 50_000
+    let step = if c.points.len() < 500_000 { 1 } else { (c.points.len() / 50_000).max(1) };
+    let mut best: Option<(f32, [f32; 3])> = None;
+    for p in c.points.iter().step_by(step) {
+        let clip = vp * Vec4::new(p.position[0], p.position[1], p.position[2], 1.0);
+        if clip.w <= 0.0 { continue; }
+        let px = (clip.x / clip.w * 0.5 + 0.5) * ww;
+        let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * wh;
+        let dx = px - sx as f32;
+        let dy = py - sy as f32;
+        let d2 = dx * dx + dy * dy;
+        // Радиус привязки: 20px (400 px²) — стандарт для CAD
+        if d2 < 400.0 && best.map(|(b, _)| d2 < b).unwrap_or(true) {
+            best = Some((d2, p.position));
         }
-        best.map(|(d2, p)| (Vec3::from(p), d2))
     }
+    best.map(|(d2, p)| (Vec3::from(p), d2))
+}
 
     fn pick_tool(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Vec3 {
         if self.app.snap_enabled {
             if let Some((p, d2)) = self.pick_point_d(sx, sy, ww, wh) {
-                if d2 < 144.0 { return p; }
+                if d2 < 400.0 { return p; }
             }
         }
         self.pick_free(sx, sy, ww, wh)
