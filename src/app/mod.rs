@@ -204,7 +204,7 @@ impl App {
             cloud_dirty: false, replan_all: false,
             show_state: false, show_legend: true, show_color_menu: false,
             color_mode: ColorMode::Rgb,
-			point_shape: PointShape::Spheres,
+			point_shape: PointShape::Points,
             brightness: 1.0, saturation: 1.0,
             applied_brightness: 1.0, applied_saturation: 1.0,
             mono_colors: Vec::new(),

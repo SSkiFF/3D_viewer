@@ -4,7 +4,7 @@ struct Uniforms {
     screen_size: vec2<f32>,
     point_size: f32,
     camera_distance: f32,
-    round: f32,
+    //round: f32,закоментил
 	point_shape: f32,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;

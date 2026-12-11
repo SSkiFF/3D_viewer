@@ -515,7 +515,7 @@ let uniforms = Uniforms {
     screen_size: [self.config.width as f32, self.config.height as f32],
     point_size,
     camera_distance: camera.distance,
-    round: if round { 1.0 } else { 0.0 },
+    //round: if round { 1.0 } else { 0.0 },//закоментил
     point_shape: shape_val,
     _pad: [0.0; 2],
 };
@@ -622,7 +622,7 @@ struct Uniforms {
     point_size: f32,
     camera_distance: f32,
 	point_shape: f32,
-    round: f32,
+   // round: f32, //закомитил
     _pad: [f32; 2],
 }
 
