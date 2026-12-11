@@ -2,7 +2,6 @@ use super::*;
 
 /// Масштабная линейка: автоматически выбирает единицы (мм/см/м/км)
 fn draw_scale_bar(ctx: &egui::Context, camera_distance: f32) {
-    // Используем content_rect — область 3D-вида без боковых панелей egui
     let sr = ctx.available_rect();
     let bar_screen_px = 120.0f32;
     let meters_per_px = camera_distance / sr.width().max(1.0);
@@ -19,12 +18,11 @@ fn draw_scale_bar(ctx: &egui::Context, camera_distance: f32) {
                         else { (format!("{:.2}", nice / 1000.0), "км") };
     let bar_px = nice / meters_per_px;
     let margin = 16.0f32;
-    // Левый нижний угол 3D-вида (не всего окна!)
     let x0 = sr.left() + margin;
-    let y = sr.bottom() - margin - 28.0;
+    // Поднято выше: было -28.0, стало -70.0 (над координатами курсора)
+    let y = sr.bottom() - margin - 70.0;
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("scale_bar")));
-    let bg = egui::Rect::from_min_max(egui::pos2(x0 - 8.0, y - 18.0), egui::pos2(x0 + bar_px + 8.0, y + 14.0));
-    painter.rect_filled(bg, 6.0, egui::Color32::from_black_alpha(180));
+    // Фон убран — только текст и линия
     let col = egui::Color32::WHITE;
     let st = egui::Stroke::new(2.0_f32, col);
     painter.line_segment([egui::pos2(x0, y), egui::pos2(x0 + bar_px, y)], st);
@@ -63,33 +61,38 @@ fn paint_poly_fill(painter: &egui::Painter, poly: &[egui::Pos2], fill: egui::Col
     painter.add(egui::Shape::closed_line(ring, egui::Stroke::new(1.5_f32, outline)));
 }
 
-/// Оверлеи поверх 3D-вида
+/// Оверлеи поверх 3D-вида. clip_rect = available_rect, чтобы ничего не наползало на панели.
 pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
-    // 1. Координаты курсора (в левом нижнем углу 3D-вида, не поверх панелей)
-{
-    let text = match app.cursor_world {
-        Some([x, y, z]) => format!("X: {:.3}   Y: {:.3}   Z: {:.3}", x, y, z),
-        None => "Курсор вне облака".to_string(),
-    };
-    let font = egui::FontId::monospace(14.0);
-    let sr = ctx.available_rect();  // было screen_rect()
-    let galley = ctx.fonts(|f| f.layout_no_wrap(text, font, egui::Color32::WHITE));
-    let margin = 16.0f32;
-    let x = sr.left() + margin;
-    let y = sr.bottom() - margin - galley.size().y;
-    let rect = egui::Rect::from_min_size(egui::pos2(x, y), galley.size());
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("coords")));
-    painter.rect_filled(rect.expand(6.0), 4.0, egui::Color32::from_black_alpha(190));
-    painter.galley(rect.min, galley, egui::Color32::WHITE);
-}
+    // Clip: рисуем только в области 3D-вида (между панелями egui)
+    let clip = ctx.available_rect();
 
-    // 2. Прицел привязки
+    // 1. Координаты курсора (левый нижний угол 3D-вида)
+    {
+        let text = match app.cursor_world {
+            Some([x, y, z]) => format!("X: {:.3}   Y: {:.3}   Z: {:.3}", x, y, z),
+            None => "Курсор вне облака".to_string(),
+        };
+        let font = egui::FontId::monospace(14.0);
+        let sr = clip;
+        let galley = ctx.fonts(|f| f.layout_no_wrap(text, font, egui::Color32::WHITE));
+        let margin = 16.0f32;
+        let x = sr.left() + margin;
+        let y = sr.bottom() - margin - galley.size().y;
+        let rect = egui::Rect::from_min_size(egui::pos2(x, y), galley.size());
+        let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("coords")));
+        painter.set_clip_rect(clip);
+        painter.rect_filled(rect.expand(6.0), 4.0, egui::Color32::from_black_alpha(190));
+        painter.galley(rect.min, galley, egui::Color32::WHITE);
+    }
+
+    // 2. Прицел привязки (snap_marker)
     let over_ui = ctx.is_pointer_over_area() || ctx.wants_pointer_input();
     let in_select_tool = app.tool == Tool::Select || app.tool == Tool::Measure || app.tool == Tool::Section;
     if !over_ui {
         if in_select_tool {
             if let Some(c) = app.cursor_screen {
-                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("cursor_crosshair")));
+                let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("cursor_crosshair")));
+                painter.set_clip_rect(clip);
                 let gap = 8.0_f32;
                 let len = 9.0_f32;
                 let col = egui::Color32::from_rgb(255, 230, 60);
@@ -103,11 +106,12 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         }
         if let Some(p) = app.snap_marker {
             let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
-            let clip = vp * glam::Vec4::new(p.x, p.y, p.z, 1.0);
-            if clip.w > 0.0 {
-                let px = (clip.x / clip.w * 0.5 + 0.5) * app.screen_size[0];
-                let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * app.screen_size[1];
-                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hover_point")));
+            let c_clip = vp * glam::Vec4::new(p.x, p.y, p.z, 1.0);
+            if c_clip.w > 0.0 {
+                let px = (c_clip.x / c_clip.w * 0.5 + 0.5) * app.screen_size[0];
+                let py = (1.0 - (c_clip.y / c_clip.w * 0.5 + 0.5)) * app.screen_size[1];
+                let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hover_point")));
+                painter.set_clip_rect(clip);
                 let c = egui::pos2(px, py);
                 let gap = 6.0_f32;
                 let len = 5.0_f32;
@@ -121,7 +125,8 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
     }
 
     // 3. Заливка области выделения
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("poly_vertices")));
+    let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("poly_vertices")));
+    painter.set_clip_rect(clip);
     if app.tool == Tool::Select {
         let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
         let (sw, sh) = (app.screen_size[0], app.screen_size[1]);
@@ -174,7 +179,8 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
             let rad = mag_size * 0.5;
             let src_rad = rad / app.magnifier.zoom;
             let mag_rect = egui::Rect::from_center_size(center, egui::vec2(mag_size, mag_size));
-            let mag_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("magnifier")));
+            let mut mag_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("magnifier")));
+            mag_painter.set_clip_rect(clip);
             mag_painter.rect_filled(mag_rect, 6.0, egui::Color32::from_black_alpha(235));
             mag_painter.rect_stroke(mag_rect, 6.0, egui::Stroke::new(2.0_f32, egui::Color32::YELLOW));
             if let Some(c) = app.clouds.get(app.active) {
@@ -186,10 +192,10 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
                 for p in c.points.iter().step_by(step) {
                     let pos = glam::Vec3::from(p.position);
                     if (pos - cursor_3d).length() > r3d { continue; }
-                    let clip = vp * glam::Vec4::new(pos.x, pos.y, pos.z, 1.0);
-                    if clip.w <= 0.0 { continue; }
-                    let sx = (clip.x / clip.w * 0.5 + 0.5) * app.screen_size[0];
-                    let sy = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * app.screen_size[1];
+                    let c_clip = vp * glam::Vec4::new(pos.x, pos.y, pos.z, 1.0);
+                    if c_clip.w <= 0.0 { continue; }
+                    let sx = (c_clip.x / c_clip.w * 0.5 + 0.5) * app.screen_size[0];
+                    let sy = (1.0 - (c_clip.y / c_clip.w * 0.5 + 0.5)) * app.screen_size[1];
                     let vx = sx - cursor.x; let vy = sy - cursor.y;
                     if vx * vx + vy * vy > src_rad * src_rad { continue; }
                     let mx = center.x + vx * z; let my = center.y + vy * z;
@@ -207,6 +213,6 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         }
     }
 
-    // 5. Масштабная линейка (правый нижний угол)
+    // 5. Масштабная линейка (правый нижний угол 3D-вида)
     draw_scale_bar(ctx, app.camera_distance_for_scale());
 }
