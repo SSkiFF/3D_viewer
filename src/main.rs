@@ -474,7 +474,7 @@ impl ApplicationHandler for State {
                     let idx = self.app.active;
                     if let Some(d) = self.app.clouds.get(idx) {
                         let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
-                           if let Some(rs) = &mut self.render_state { rs.replace_cloud(idx, plan); rs.set_cloud_lines(idx, &d.lines); }
+                           if let Some(rs) = &mut self.render_state { rs.replace_cloud(idx, plan); rs.update_cloud_lines(&d.lines); }
                     }
                     self.app.cloud_dirty = false;
                 }
