@@ -450,7 +450,7 @@ impl ApplicationHandler for State {
                 rs.add_cloud(plan);
                 // Передаём CAD-линии (DWG/DXF) в GPU
                 if !d.lines.is_empty() {
-                    rs.update_cloud_lines(&d.lines);
+                    rs.set_cloud_lines(idx, &d.lines);
                 }
             }
             self.camera.fit(c, s);
