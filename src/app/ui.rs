@@ -670,6 +670,7 @@ self.classify_params = crate::tools::classify::ClassifyParams::default();
 self.show_classify_settings = open;
 }
 crate::app::ui_overlays::draw_overlays(self, ctx);
+        crate::auto_plan::edit::draw_overlay(self, ctx);
 self.auto_plan.show(ctx);
 crate::auto_plan::cleanup::apply_requests(self);
         crate::auto_plan::apply_requests(self);

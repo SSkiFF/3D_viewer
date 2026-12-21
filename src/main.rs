@@ -241,6 +241,9 @@ impl ApplicationHandler for State {
                         if event.state == ElementState::Pressed {
                             let ctrl = self.keys.contains(&KeyCode::ControlLeft) || self.keys.contains(&KeyCode::ControlRight);
                             if ctrl && code == KeyCode::KeyZ { self.app.undo(); }
+                            else if code == KeyCode::Delete && self.app.auto_plan.edit_mode {
+                                crate::auto_plan::edit::on_delete(&mut self.app);
+                            }
                             else if code == KeyCode::F2 {
                                 self.app.show_props = !self.app.show_props;
                                 self.app.say(if self.app.show_props { "Свойства открыты" } else { "Свойства скрыты" });
@@ -278,6 +281,10 @@ impl ApplicationHandler for State {
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_cursor = (position.x, position.y);
                 self.app.cursor_screen = Some(egui::pos2(position.x as f32, position.y as f32));
+                if self.app.auto_plan.drag_vertex.is_some() {
+                    crate::auto_plan::edit::on_move(&mut self.app, position.x as f32, position.y as f32);
+                    self.window.request_redraw();
+                }
                 if self.camera.is_dragging() {
                     self.camera.handle_move(self.last_cursor);
                     self.window.request_redraw();
@@ -312,6 +319,7 @@ impl ApplicationHandler for State {
             WindowEvent::MouseInput { state, button, .. } => {
                 let pos = self.last_cursor;
                 if state == ElementState::Released {
+                    if button == MouseButton::Left { self.app.auto_plan.drag_vertex = None; }
                     self.camera.handle_button(button, ElementState::Released, pos);
                     self.select_lmb_press_time = None;
                     self.select_lmb_dragging = false;
@@ -329,7 +337,11 @@ impl ApplicationHandler for State {
                         } else { self.last_middle = Some(now); self.camera.handle_button(button, state, pos); }
                         self.window.request_redraw();
                     } else if !egui_wants {
-                        match self.app.tool {
+                        let edit_captured = self.app.auto_plan.edit_mode
+                            && button == MouseButton::Left
+                            && crate::auto_plan::edit::on_click(&mut self.app, pos.0 as f32, pos.1 as f32);
+                        if edit_captured { self.window.request_redraw(); }
+                        else { match self.app.tool {
                             Tool::Navigate => {
                                 if button == MouseButton::Left {
                                     let now = Instant::now();
@@ -389,7 +401,7 @@ impl ApplicationHandler for State {
                                     } else { self.app.select_cancel(); }
                                 } else { self.camera.handle_button(button, state, pos); }
                             }
-                        }
+                        } }
                     }
                 }
                 self.window.request_redraw();

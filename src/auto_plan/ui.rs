@@ -98,13 +98,31 @@ impl AutoPlanState {
                         ];
                         for layer in layers {
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut layer.visible, "");
-                                ui.label(egui::RichText::new(layer.name).color(layer.egui_color()).strong());
+                                if ui.checkbox(&mut layer.visible, "").changed() {
+                                    self.request_sync_plan = true;
+                                }
+                                let mut rgb = [
+                                    (layer.color[0] * 255.0).clamp(0.0, 255.0) as u8,
+                                    (layer.color[1] * 255.0).clamp(0.0, 255.0) as u8,
+                                    (layer.color[2] * 255.0).clamp(0.0, 255.0) as u8,
+                                ];
+                                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                                    layer.color = [rgb[0] as f32 / 255.0, rgb[1] as f32 / 255.0, rgb[2] as f32 / 255.0];
+                                    self.request_sync_plan = true;
+                                }
+                                ui.label(egui::RichText::new(layer.name).strong());
                                 ui.label(format!("элементов: {}", layer.count));
                             });
                         }
+                        ui.separator();
+                        if ui.checkbox(&mut self.edit_mode, "Редактировать вершины и линии плана").changed() {
+                            if !self.edit_mode { self.drag_vertex = None; }
+                        }
+                        if ui.button("Удалить выбранный элемент").clicked() {
+                            self.request_delete_selected = true;
+                        }
                         if ui.button("Очистить векторы плана").clicked() {
-                            let _ = export::clear_vectors(self);
+                            self.request_clear_plan = true;
                         }
                     });
                 ui.separator();
@@ -123,7 +141,7 @@ impl AutoPlanState {
                         });
                         ui.checkbox(&mut self.export.real_coords, "Экспортировать в реальных координатах (с учётом global_offset)");
                         if ui.button("Сохранить план в DXF").clicked() {
-                            let _ = export::run_plan_export(self);
+                            self.request_export = true;
                             self.stage_status = StageStatus::Running("Этап 4: экспорт");
                         }
                     });

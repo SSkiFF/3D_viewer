@@ -1,10 +1,23 @@
 pub mod cleanup;
+pub mod edit;
 pub mod outdoor;
 pub mod indoor;
 pub mod export;
 pub mod ui;
 
 use std::time::Instant;
+
+/// Цвет слоя плана по его типу.
+#[allow(dead_code)]
+pub fn layer_color(l: edit::PlanLayer) -> [f32; 3] {
+    match l {
+        edit::PlanLayer::Walls => COL_WALL,
+        edit::PlanLayer::Fences => COL_FENCE,
+        edit::PlanLayer::Stairs => COL_STAIR,
+        edit::PlanLayer::Windows => COL_WINDOW,
+        edit::PlanLayer::Doors => COL_DOOR,
+    }
+}
 
 pub const COL_WALL: [f32; 3] = [1.0, 0.25, 0.25];
 pub const COL_FENCE: [f32; 3] = [1.0, 0.9, 0.15];
@@ -99,7 +112,7 @@ pub struct ExportParams {
 
 impl Default for ExportParams {
     fn default() -> Self {
-        Self { scale: 1, real_coords: true }
+        Self { scale: 500, real_coords: true }
     }
 }
 
@@ -149,6 +162,17 @@ pub struct AutoPlanState {
     pub request_reset_cleanup: bool,
     pub request_outdoor: bool,
     pub request_indoor: bool,
+    pub request_sync_plan: bool,
+    pub request_export: bool,
+    pub request_clear_plan: bool,
+    pub request_delete_selected: bool,
+    /// Векторы плана с привязкой к слоям
+    pub plan_lines: Vec<edit::PlanLine>,
+    /// Режим редактирования вершин и линий
+    pub edit_mode: bool,
+    /// Выбранный элемент плана
+    pub selected_line: Option<usize>,
+    pub drag_vertex: Option<(usize, bool)>,
 }
 
 impl Default for AutoPlanState {
@@ -170,6 +194,14 @@ impl Default for AutoPlanState {
             request_reset_cleanup: false,
             request_outdoor: false,
             request_indoor: false,
+            request_sync_plan: false,
+            request_export: false,
+            request_clear_plan: false,
+            request_delete_selected: false,
+            plan_lines: Vec::new(),
+            edit_mode: false,
+            selected_line: None,
+            drag_vertex: None,
         }
     }
 }
@@ -185,11 +217,14 @@ impl AutoPlanState {
 /// Записывает найденные линии плана в активное облако и сразу отправляет в GPU.
 pub fn set_plan_lines(app: &mut crate::app::App, idx: usize, lines: Vec<crate::data::point_cloud::CadLine>) {
     if idx >= app.clouds.len() { return; }
-    app.clouds[idx].lines = lines;
-    app.plan_lines_dirty = true;
+    app.auto_plan.plan_lines = lines.into_iter().map(edit::PlanLine::from_cad).collect();
+    app.auto_plan.selected_line = None;
+    edit::sync_plan(app, idx);
 }
 
 pub fn apply_requests(app: &mut crate::app::App) {
+    edit::apply_requests(app);
     outdoor::apply_request(app);
     indoor::apply_request(app);
+    export::apply_request(app);
 }
