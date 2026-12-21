@@ -76,10 +76,11 @@ impl App {
                         ui.label("Имя");
                         ui.text_edit_singleline(&mut self.clouds[idx].name);
                     });
-                    let (n, origin, bmin, bmax, fname) = {
+                    let (n, bmin, bmax, fname) = {
                         let c = &self.clouds[idx];
-                        (c.points.len(), c.origin, c.bounds_min, c.bounds_max, c.name.clone())
+                        (c.points.len(), c.bounds_min, c.bounds_max, c.name.clone())
                     };
+                    let offset = self.real_offset();
                     let row = |ui: &mut egui::Ui, k: &str, v: String| {
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(k).weak());
@@ -152,7 +153,7 @@ if shape_changed { self.rebuild_display(); }
                     ui.separator();
 
                     ui.label(egui::RichText::new("Габариты (глобальные координаты)").strong());
-                    let g = |v: Vec3| [v.x as f64 + origin[0], v.y as f64 + origin[1], v.z as f64 + origin[2]];
+                    let g = |v: Vec3| [v.x as f64 + offset[0], v.y as f64 + offset[1], v.z as f64 + offset[2]];
                     let mn = g(bmin);
                     let mx = g(bmax);
                     row(ui, "Мин.", format!("{:.3}  {:.3}  {:.3}", mn[0], mn[1], mn[2]));

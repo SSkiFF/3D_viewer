@@ -111,6 +111,7 @@ impl Camera {
         if factor < 1.0 {
             if self.distance > min_d * 2.0 {
                 self.distance = (self.distance * factor).max(min_d);
+                self.sync_clip();
                 self.update_eye();
             } else {
                 self.dolly(self.fly_step);
@@ -119,14 +120,24 @@ impl Camera {
             self.dolly(-self.fly_step);
         } else {
             self.distance = (self.distance * factor).min(1e6);
+            self.sync_clip();
             self.update_eye();
         }
     }
 
+    fn sync_clip(&mut self) {
+        self.znear = (self.distance * 0.001).clamp(0.001, 1000.0);
+        self.zfar = (self.distance * 1000.0).max(self.zfar.min(1e9)).max(self.znear * 1000.0);
+    }
+
     pub fn fit(&mut self, center: Vec3, size: f32) {
+        let size = size.max(1e-3);
         self.target = center;
         self.distance = (size * 1.2).max(0.1);
         self.fly_step = (size * 0.02).max(0.05);
+        self.mode = DragMode::None;
+        self.znear = (self.distance * 0.001).clamp(0.001, 1000.0);
+        self.zfar = (self.distance + size * 200.0).max(self.znear * 1000.0);
         self.update_eye();
     }
 

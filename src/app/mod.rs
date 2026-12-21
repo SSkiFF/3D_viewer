@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, mpsc::{self, Receiver}};
 use std::io::{BufWriter, Write};
 use std::time::Instant;
 use las::Write as LasWrite;
-use glam::Vec3;
+use glam::{Vec3, DVec3};
 use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::loaders::format_detect::{self, PointCloudFormat};
@@ -130,6 +130,8 @@ pub struct App {
     pub mem_used: u64,
     pub mem_total: u64,
     pub cursor_world: Option<[f64; 3]>,
+    /// Единый якорь сцены: мировые координаты, соответствующие локальному нулю рендера
+    pub global_offset: Option<DVec3>,
     pub cursor_local: Option<[f32; 3]>,
     pub is_classifying: bool,
     pub classified: bool,
@@ -216,7 +218,7 @@ impl App {
             log: Vec::new(), show_log: false,
             last_status: String::new(), start: Instant::now(),
             shown_points: 0, cpu_usage: 0.0, mem_used: 0, mem_total: 0,
-            cursor_world: None, cursor_local: None,
+            cursor_world: None, cursor_local: None, global_offset: None,
             is_classifying: false, classified: false, classes: Vec::new(),
             class_counts: [0; 8], class_visible: [true; 8],
             classify_params: crate::tools::classify::ClassifyParams::default(),
@@ -300,9 +302,10 @@ impl App {
         let mut builder = las::Builder::from(las::Header::default());
         builder.version = las::Version::new(1, 2);
         builder.point_format = las::point::Format::new(3).map_err(|e| e.to_string())?;
-        builder.transforms.x.offset = cloud.origin[0];
-        builder.transforms.y.offset = cloud.origin[1];
-        builder.transforms.z.offset = cloud.origin[2];
+        let off = self.real_offset();
+        builder.transforms.x.offset = off[0];
+        builder.transforms.y.offset = off[1];
+        builder.transforms.z.offset = off[2];
         builder.transforms.x.scale = 0.001;
         builder.transforms.y.scale = 0.001;
         builder.transforms.z.scale = 0.001;
@@ -310,9 +313,9 @@ impl App {
         let mut w = las::Writer::from_path(&path, header).map_err(|e| e.to_string())?;
         for p in &cloud.points {
             let pt = las::Point {
-                x: p.position[0] as f64 + cloud.origin[0],
-                y: p.position[1] as f64 + cloud.origin[1],
-                z: p.position[2] as f64 + cloud.origin[2],
+                x: p.position[0] as f64 + off[0],
+                y: p.position[1] as f64 + off[1],
+                z: p.position[2] as f64 + off[2],
                 color: Some(las::Color {
                     red: (p.color[0] * 65535.0).clamp(0.0, 65535.0) as u16,
                     green: (p.color[1] * 65535.0).clamp(0.0, 65535.0) as u16,
@@ -330,11 +333,11 @@ impl App {
         let dir = self.ensure_cuts_dir()?;
         let safe: String = name.chars().map(|c| if "/:*?\"<>|".contains(c) { '_' } else { c }).collect();
         let path = dir.join(format!("{}_profile.xyz", safe));
-        let origin = self.clouds.get(self.active).map(|c| c.origin).unwrap_or([0.0; 3]);
+        let origin = self.real_offset();
         let mut w = BufWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
         for p in &self.slice_points {
             writeln!(w, "{:.3} {:.3} {:.3} {} {} {}",
-                p.t + origin[0] as f32, origin[1] as f32, p.z + origin[2] as f32,
+                p.t as f64 + origin[0], origin[1], p.z as f64 + origin[2],
                 (p.color[0] * 255.0).clamp(0.0, 255.0) as u8,
                 (p.color[1] * 255.0).clamp(0.0, 255.0) as u8,
                 (p.color[2] * 255.0).clamp(0.0, 255.0) as u8
@@ -384,13 +387,54 @@ impl App {
         } else { None }
     }
 
-    pub fn add_cloud(&mut self, cloud: PointCloud) -> (Vec3, f32) {
-        let mut cloud = cloud;
-        if !self.clouds.is_empty() && (cloud.bounds_max.z - cloud.bounds_min.z).abs() < 1e-3 {
-            let dz = self.ground_z - cloud.bounds_min.z;
-            for p in cloud.points.iter_mut() { p.position[2] += dz; }
-            cloud.recalc_bounds();
+    fn cloud_abs_center(cloud: &PointCloud) -> DVec3 {
+        let o = DVec3::new(cloud.origin[0], cloud.origin[1], cloud.origin[2]);
+        if cloud.points.is_empty() && cloud.lines.is_empty() { return o; }
+        let (mn, mx) = (cloud.bounds_min, cloud.bounds_max);
+        o + DVec3::new(
+            (mn.x as f64 + mx.x as f64) * 0.5,
+            (mn.y as f64 + mx.y as f64) * 0.5,
+            (mn.z as f64 + mx.z as f64) * 0.5,
+        )
+    }
+
+    /// Переводит локальные координаты облака в единый якорь сцены (вычитание global_offset в f64).
+    fn rebase_cloud(cloud: &mut PointCloud, offset: DVec3) {
+        let old = DVec3::new(cloud.origin[0], cloud.origin[1], cloud.origin[2]);
+        let d = old - offset;
+        if d.length_squared() > 0.0 {
+            for p in &mut cloud.points {
+                p.position[0] = (p.position[0] as f64 + d.x) as f32;
+                p.position[1] = (p.position[1] as f64 + d.y) as f32;
+                p.position[2] = (p.position[2] as f64 + d.z) as f32;
+            }
+            for l in &mut cloud.lines {
+                l.start[0] = (l.start[0] as f64 + d.x) as f32;
+                l.start[1] = (l.start[1] as f64 + d.y) as f32;
+                l.start[2] = (l.start[2] as f64 + d.z) as f32;
+                l.end[0] = (l.end[0] as f64 + d.x) as f32;
+                l.end[1] = (l.end[1] as f64 + d.y) as f32;
+                l.end[2] = (l.end[2] as f64 + d.z) as f32;
+            }
         }
+        cloud.origin = offset.to_array();
+        cloud.recalc_bounds();
+    }
+
+    pub fn real_offset(&self) -> [f64; 3] {
+        self.global_offset.map(|v| v.to_array()).unwrap_or([0.0; 3])
+    }
+
+    pub fn add_cloud(&mut self, mut cloud: PointCloud) -> (Vec3, f32) {
+        let offset = match self.global_offset {
+            Some(o) => o,
+            None => {
+                let o = Self::cloud_abs_center(&cloud);
+                self.global_offset = Some(o);
+                o
+            }
+        };
+        Self::rebase_cloud(&mut cloud, offset);
         let c = cloud.center();
         let s = cloud.size().length().max(1.0);
         {
@@ -416,7 +460,8 @@ impl App {
         Some((c.center(), c.size().length().max(1.0)))
     }
 
-    pub fn fit_all_visible(&self) -> Option<(Vec3, f32)> {
+    /// Общий bounding box сцены по всем видимым облакам и CAD-линиям.
+    pub fn scene_bounds(&self) -> Option<(Vec3, Vec3)> {
         let mut mn = Vec3::splat(f32::MAX);
         let mut mx = Vec3::splat(f32::MIN);
         let mut any = false;
@@ -427,7 +472,11 @@ impl App {
             mx = mx.max(c.bounds_max);
             any = true;
         }
-        if !any { return None; }
+        if any { Some((mn, mx)) } else { None }
+    }
+
+    pub fn fit_all_visible(&self) -> Option<(Vec3, f32)> {
+        let (mn, mx) = self.scene_bounds()?;
         let center = (mn + mx) * 0.5;
         let size = (mx - mn).length().max(1.0);
         Some((center, size))
@@ -448,6 +497,7 @@ impl App {
         self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
         if self.clouds.is_empty() {
             self.active = 0;
+            self.global_offset = None;
             self.selection.clear(); self.select_points.clear(); self.slice_points.clear();
             self.section_state = SectionState::None;
             self.select_state = SelectState::None;
@@ -631,14 +681,15 @@ impl App {
             .save_file() else { return; };
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("xyz").to_lowercase();
         let n = c.points.len();
+        let off = self.real_offset();
         let res: Result<(), String> = if ext == "las" || ext == "laz" {
             (|| -> Result<(), String> {
                 let mut builder = las::Builder::from(las::Header::default());
                 builder.version = las::Version::new(1, 2);
                 builder.point_format = las::point::Format::new(3).map_err(|e| e.to_string())?;
-                builder.transforms.x.offset = c.origin[0];
-                builder.transforms.y.offset = c.origin[1];
-                builder.transforms.z.offset = c.origin[2];
+                builder.transforms.x.offset = off[0];
+                builder.transforms.y.offset = off[1];
+                builder.transforms.z.offset = off[2];
                 builder.transforms.x.scale = 0.001;
                 builder.transforms.y.scale = 0.001;
                 builder.transforms.z.scale = 0.001;
@@ -646,9 +697,9 @@ impl App {
                 let mut w = las::Writer::from_path(&path, header).map_err(|e| e.to_string())?;
                 for p in &c.points {
                     let pt = las::Point {
-                        x: p.position[0] as f64 + c.origin[0],
-                        y: p.position[1] as f64 + c.origin[1],
-                        z: p.position[2] as f64 + c.origin[2],
+                        x: p.position[0] as f64 + off[0],
+                        y: p.position[1] as f64 + off[1],
+                        z: p.position[2] as f64 + off[2],
                         color: Some(las::Color {
                             red: (p.color[0] * 65535.0).clamp(0.0, 65535.0) as u16,
                             green: (p.color[1] * 65535.0).clamp(0.0, 65535.0) as u16,
@@ -666,9 +717,9 @@ impl App {
                 let mut w = BufWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
                 for p in &c.points {
                     writeln!(w, "{:.3} {:.3} {:.3} {} {} {}",
-                        p.position[0] as f64 + c.origin[0],
-                        p.position[1] as f64 + c.origin[1],
-                        p.position[2] as f64 + c.origin[2],
+                        p.position[0] as f64 + off[0],
+                        p.position[1] as f64 + off[1],
+                        p.position[2] as f64 + off[2],
                         (p.color[0] * 255.0).clamp(0.0, 255.0) as u8,
                         (p.color[1] * 255.0).clamp(0.0, 255.0) as u8,
                         (p.color[2] * 255.0).clamp(0.0, 255.0) as u8
@@ -758,9 +809,10 @@ impl App {
         let mut builder = las::Builder::from(las::Header::default());
         builder.version = las::Version::new(1, 2);
         builder.point_format = las::point::Format::new(3).map_err(|e| e.to_string())?;
-        builder.transforms.x.offset = cloud.origin[0];
-        builder.transforms.y.offset = cloud.origin[1];
-        builder.transforms.z.offset = cloud.origin[2];
+        let off = self.real_offset();
+        builder.transforms.x.offset = off[0];
+        builder.transforms.y.offset = off[1];
+        builder.transforms.z.offset = off[2];
         builder.transforms.x.scale = 0.001;
         builder.transforms.y.scale = 0.001;
         builder.transforms.z.scale = 0.001;
@@ -768,9 +820,9 @@ impl App {
         let mut w = las::Writer::from_path(path, header).map_err(|e| e.to_string())?;
         for p in &cloud.points {
             let pt = las::Point {
-                x: p.position[0] as f64 + cloud.origin[0],
-                y: p.position[1] as f64 + cloud.origin[1],
-                z: p.position[2] as f64 + cloud.origin[2],
+                x: p.position[0] as f64 + off[0],
+                y: p.position[1] as f64 + off[1],
+                z: p.position[2] as f64 + off[2],
                 color: Some(las::Color {
                     red: (p.color[0] * 65535.0).clamp(0.0, 65535.0) as u16,
                     green: (p.color[1] * 65535.0).clamp(0.0, 65535.0) as u16,
@@ -848,4 +900,44 @@ impl App {
         self.view_proj[3][3].abs().max(0.001)
     }
 
+}
+
+#[cfg(test)]
+mod offset_tests {
+    use super::*;
+
+    #[test]
+    fn shared_global_offset_aligns_all_formats() {
+        let mut app = App::new();
+        let mut dwg = PointCloud::new("cad".into());
+        dwg.lines.push(crate::data::point_cloud::CadLine {
+            start: [1000.0, 2000.0, -5.0],
+            end: [1010.0, 2010.0, 5.0],
+            color: [1.0, 1.0, 0.0],
+        });
+        dwg.recalc_bounds();
+        app.add_cloud(dwg);
+        assert!(app.global_offset.is_some());
+
+        let mut cloud = PointCloud::new("las".into());
+        cloud.origin = [1001.0, 2001.0, -4.0];
+        cloud.points.push(Point { position: [0.0, 0.0, 0.0], color: [1.0; 3], intensity: 0.0 });
+        cloud.recalc_bounds();
+        app.add_cloud(cloud);
+
+        let g = app.global_offset.unwrap();
+        assert_eq!(g, DVec3::new(1005.0, 2005.0, 0.0));
+        let to_d = |c: &PointCloud| {
+            let o = DVec3::new(c.origin[0], c.origin[1], c.origin[2]);
+            o + DVec3::new(c.center().x as f64, c.center().y as f64, c.center().z as f64)
+        };
+        let cad_center = to_d(&app.clouds[0]);
+        let las_abs = to_d(&app.clouds[1]);
+        assert!((cad_center.x - 1005.0).abs() < 1e-5 && (cad_center.y - 2005.0).abs() < 1e-5);
+        assert!((las_abs.x - 1001.0).abs() < 1e-5 && (las_abs.y - 2001.0).abs() < 1e-5);
+
+        app.remove_cloud(0);
+        app.remove_cloud(0);
+        assert!(app.global_offset.is_none());
+    }
 }

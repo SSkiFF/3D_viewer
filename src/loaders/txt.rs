@@ -5,38 +5,66 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
+fn parse_line(parts: &[&str], layout: &format_detect::TxtLayout) -> Option<([f64; 3], [f32; 3])> {
+    if parts.len() < 3 { return None; }
+    let x = parts.get(layout.x_index())?.parse::<f64>().ok()?;
+    let y = parts.get(layout.y_index())?.parse::<f64>().ok()?;
+    let z = parts.get(layout.z_index())?.parse::<f64>().ok()?;
+    let r = layout.r_index().and_then(|i| parts.get(i)).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.8);
+    let g = layout.g_index().and_then(|i| parts.get(i)).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.8);
+    let b = layout.b_index().and_then(|i| parts.get(i)).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.8);
+    Some(([x, y, z], [r, g, b]))
+}
+
 pub fn load_txt(path: &Path) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().unwrap().to_string_lossy().to_string());
     let layout = format_detect::detect_txt_layout(path)?;
-    
-    let file = File::open(path)?;
-    let reader = BufReader::new(file);
-    let mut points = Vec::new();
-    let mut skip_header = layout.has_header;
 
-    for line in reader.lines() {
-        let line = line?;
-        if skip_header {
-            skip_header = false;
-            continue;
-        }
-        
-        let parts: Vec<&str> = line.split(layout.separator).filter(|s| !s.is_empty()).collect();
-        if parts.len() < 3 { continue; }
-
-        if let (Ok(x), Ok(y), Ok(z)) = (
-            parts[layout.x_index()].parse::<f32>(),
-            parts[layout.y_index()].parse::<f32>(),
-            parts[layout.z_index()].parse::<f32>()
-        ) {
-            let r = layout.r_index().and_then(|i| parts.get(i)).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.8);
-            let g = layout.g_index().and_then(|i| parts.get(i)).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.8);
-            let b = layout.b_index().and_then(|i| parts.get(i)).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.8);
-
-            points.push(Point { position: [x, y, z], color: [r, g, b], intensity: 0.0 });
+    // Первый проход: точный f64 bbox для общего якоря сцены
+    let mut mn = [f64::MAX; 3];
+    let mut mx = [f64::MIN; 3];
+    let mut any = false;
+    {
+        let reader = BufReader::new(File::open(path)?);
+        let mut skip_header = layout.has_header;
+        for line in reader.lines() {
+            let line = line?;
+            if skip_header { skip_header = false; continue; }
+            let parts: Vec<&str> = line.split(layout.separator).filter(|s| !s.is_empty()).collect();
+            if let Some((p, _)) = parse_line(&parts, &layout) {
+                for k in 0..3 {
+                    if p[k] < mn[k] { mn[k] = p[k]; }
+                    if p[k] > mx[k] { mx[k] = p[k]; }
+                }
+                any = true;
+            }
         }
     }
-    
+    let origin = if any {
+        [(mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5]
+    } else { [0.0; 3] };
+    cloud.origin = origin;
+
+    // Второй проход: локальные координаты f32 относительно точного f64 якоря
+    let reader = BufReader::new(File::open(path)?);
+    let mut points = Vec::new();
+    let mut skip_header = layout.has_header;
+    for line in reader.lines() {
+        let line = line?;
+        if skip_header { skip_header = false; continue; }
+        let parts: Vec<&str> = line.split(layout.separator).filter(|s| !s.is_empty()).collect();
+        if let Some((p, color)) = parse_line(&parts, &layout) {
+            points.push(Point {
+                position: [
+                    (p[0] - origin[0]) as f32,
+                    (p[1] - origin[1]) as f32,
+                    (p[2] - origin[2]) as f32,
+                ],
+                color,
+                intensity: 0.0,
+            });
+        }
+    }
     cloud.points = points;
     cloud.recalc_bounds();
     Ok(cloud)

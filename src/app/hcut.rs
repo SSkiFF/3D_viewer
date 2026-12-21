@@ -20,7 +20,8 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label("Высота:");
                     ui.add(egui::Slider::new(&mut self.hcut_z, zmin..=zmax).show_value(false));
-                    ui.label(format!("{:.2} м", self.hcut_z));
+                    let rep = self.real_offset();
+                    ui.label(format!("{:.2} м", self.hcut_z as f64 + rep[2]));
                 });
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut self.hcut_below, true, "Скрыть выше");

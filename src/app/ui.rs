@@ -186,8 +186,9 @@ if ui.button("💾 Экспорт текущего отображения").clic
 }
 ui.separator();
 ui.checkbox(&mut self.walls_visible, "Стены (линии)");
+let wall_off = self.real_offset();
 for (i, w) in self.walls.iter().enumerate() {
-ui.label(format!("Стена #{}: L={:.2} Z={:.3}", i + 1, w.length(), w.avg_z));
+ui.label(format!("Стена #{}: L={:.2} Z={:.3}", i + 1, w.length(), w.avg_z as f64 + wall_off[2]));
 }
 ui.separator();
 ui.label(format!("Выделено: {}", self.selection.len()));
@@ -514,8 +515,14 @@ self.sec_add_pick(pick.0, pick.1);
 }
 }
 let axis_name = match self.section_axis { Some(SectionAxis::X)=>"X", Some(SectionAxis::Y)=>"Y", _=>"Дист" };
+let ro = self.real_offset();
+let (rt0, rt1, rz0, rz1) = match self.section_axis {
+    Some(SectionAxis::X) => (t_min as f64 + ro[0], t_max as f64 + ro[0], z_min as f64 + ro[2], z_max as f64 + ro[2]),
+    Some(SectionAxis::Y) => (t_min as f64 + ro[1], t_max as f64 + ro[1], z_min as f64 + ro[2], z_max as f64 + ro[2]),
+    _ => (t_min as f64, t_max as f64, z_min as f64 + ro[2], z_max as f64 + ro[2]),
+};
 painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP,
-format!("{} {:.2}–{:.2} м   Z {:.2}–{:.2} м", axis_name, t_min, t_max, z_min, z_max),
+format!("{} {:.2}–{:.2} м   Z {:.2}–{:.2} м", axis_name, rt0, rt1, rz0, rz1),
 egui::FontId::proportional(12.0), egui::Color32::from_rgb(150, 150, 160));
 } else {
 painter.text(rect.center(), egui::Align2::CENTER_CENTER,

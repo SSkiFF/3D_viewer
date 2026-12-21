@@ -187,6 +187,16 @@ impl State {
         }
     }
 
+    fn reset_view_to_scene(&mut self) {
+        if let Some((mn, mx)) = self.app.scene_bounds() {
+            let center = (mn + mx) * 0.5;
+            let size = (mx - mn).length().max(1e-3);
+            self.camera.fit(center, size);
+        } else if let Some((c, s)) = self.app.fit_all_visible() {
+            self.camera.fit(c, s);
+        }
+    }
+
     fn collect_markers(&self) -> Vec<Vec3> {
         let mut v: Vec<Vec3> = Vec::new();
         if !self.markers_wanted() { return v; }
@@ -277,14 +287,14 @@ impl ApplicationHandler for State {
                     self.last_cursor_pick = Instant::now();
                     let tool_pt = self.pick_tool(position.x, position.y, ww, wh);
                     self.app.cursor_local = Some(tool_pt.to_array());
-                    self.app.cursor_world = match self.app.clouds.get(self.app.active) {
-                        Some(c) => Some([
-                            tool_pt.x as f64 + c.origin[0],
-                            tool_pt.y as f64 + c.origin[1],
-                            tool_pt.z as f64 + c.origin[2],
-                        ]),
-                        None => None,
-                    };
+                    self.app.cursor_world = if self.app.clouds.get(self.app.active).is_some() {
+                        let o = self.app.real_offset();
+                        Some([
+                            tool_pt.x as f64 + o[0],
+                            tool_pt.y as f64 + o[1],
+                            tool_pt.z as f64 + o[2],
+                        ])
+                    } else { None };
                     self.app.snap_marker = None;
                     if self.app.tool == Tool::Select && self.app.select_mode == SelectMode::Frame
                         && self.select_lmb_frame_drag {
@@ -311,11 +321,12 @@ impl ApplicationHandler for State {
                 if state == ElementState::Pressed {
                     if button == MouseButton::Middle {
                         let now = Instant::now();
-                        let dbl = self.last_middle.map(|p| now.duration_since(p).as_millis() < 400).unwrap_or(false);
+                        let dbl = self.last_middle.map(|p| now.duration_since(p).as_millis() < 450).unwrap_or(false);
                         if dbl {
-                            if let Some((c, s)) = self.app.fit_all_visible() { self.camera.fit(c, s); }
+                            self.reset_view_to_scene();
                             self.last_middle = None;
                         } else { self.last_middle = Some(now); self.camera.handle_button(button, state, pos); }
+                        self.window.request_redraw();
                     } else if !egui_wants {
                         match self.app.tool {
                             Tool::Navigate => {
@@ -442,29 +453,30 @@ impl ApplicationHandler for State {
                 if let Some(r) = self.app.poll_load() {
     match r {
         Ok(cloud) => {
-            let (c, s) = self.app.add_cloud(cloud);
+            let _ = self.app.add_cloud(cloud);
             let idx = self.app.active;
-            let d = &self.app.clouds[idx];
-            let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
+            let (plan, lines_opt, msg) = {
+                let d = &self.app.clouds[idx];
+                (plan_tiles(&d.points, d.bounds_min, d.bounds_max),
+                 if d.lines.is_empty() { None } else { Some(d.lines.clone()) },
+                 if d.lines.is_empty() {
+                     format!("Загружено: {} точек", d.points.len())
+                 } else {
+                     format!("Загружено: {} точек, {} CAD-линий", d.points.len(), d.lines.len())
+                 })
+            };
             if let Some(rs) = &mut self.render_state {
                 rs.add_cloud(plan);
-                // Передаём CAD-линии (DWG/DXF) в GPU
-                if !d.lines.is_empty() {
-                    rs.set_cloud_lines(idx, &d.lines);
-                }
+                if let Some(lines) = &lines_opt { rs.set_cloud_lines(idx, lines); }
             }
-            self.camera.fit(c, s);
-            let msg = if d.lines.is_empty() {
-                format!("Загружено: {} точек", d.points.len())
-            } else {
-                format!("Загружено: {} точек, {} CAD-линий", d.points.len(), d.lines.len())
-            };
+            self.reset_view_to_scene();
+            self.window.request_redraw();
+            self.egui_context.request_repaint();
             self.app.say(msg);
         }
         Err(e) => self.app.say(e),
     }
 }
-                
                 if !self.app.pending_removals.is_empty() {
                     let rem = std::mem::take(&mut self.app.pending_removals);
                     if let Some(rs) = &mut self.render_state { for i in rem { rs.remove_cloud(i); } }

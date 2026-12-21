@@ -242,7 +242,7 @@ impl App {
     }
 
     pub fn select_load_dxf(&mut self, path: &Path) {
-        let origin = self.clouds.get(self.active).map(|c| c.origin).unwrap_or([0.0; 3]);
+        let origin = self.real_offset();
         let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         match dxf_reader::read_lwpolylines(path) {
             Ok(polys) => {
@@ -253,7 +253,7 @@ impl App {
                 for (i, poly) in polys.into_iter().enumerate() {
                     let n = poly.len();
                     let local: Vec<(f32, f32)> = poly.iter()
-                        .map(|(x, y)| (*x - origin[0] as f32, *y - origin[1] as f32))
+                        .map(|(x, y)| ((*x as f64 - origin[0]) as f32, (*y as f64 - origin[1]) as f32))
                         .collect();
                     self.loaded_polys.push(LoadedPoly {
                         name: format!("{} #{} ({} верш.)", fname, i + 1, n),
