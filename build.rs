@@ -2,16 +2,18 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn build_number() -> String {
+    // Нумерация сборок стартует с 001 для версии 0.2.1 (базовое смещение общей истории).
+    const BASE_OFFSET: u64 = 219;
     if let Ok(v) = std::env::var("GITHUB_RUN_NUMBER") {
         if let Ok(n) = v.trim().parse::<u64>() {
-            return format!("{:03}", n);
+            return format!("{:03}", n.saturating_sub(BASE_OFFSET).max(1));
         }
     }
     if let Ok(out) = Command::new("git").args(["rev-list", "--count", "HEAD"]).output() {
         if out.status.success() {
             if let Ok(t) = String::from_utf8(out.stdout) {
                 if let Ok(n) = t.trim().parse::<u64>() {
-                    return format!("{:03}", n);
+                    return format!("{:03}", n.saturating_sub(BASE_OFFSET).max(1));
                 }
             }
         }
@@ -44,6 +46,12 @@ fn main() {
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+            let windres = std::env::var("WINDRES").unwrap_or_else(|_| "x86_64-w64-mingw32-windres".to_string());
+            let ar = std::env::var("AR").unwrap_or_else(|_| "x86_64-w64-mingw32-ar".to_string());
+            res.set_windres_path(&windres);
+            res.set_ar_path(&ar);
+        }
         res.set_icon("icon.ico");
         res.set("FileVersion", env!("CARGO_PKG_VERSION"));
         res.set("ProductVersion", env!("CARGO_PKG_VERSION"));

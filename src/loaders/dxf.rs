@@ -71,38 +71,35 @@ pub fn load_dxf(path: &Path) -> Result<PointCloud> {
         }
     }
 
+    let median = |v: &mut Vec<f64>| -> f64 {
+        if v.is_empty() { return 0.0; }
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        v[v.len() / 2]
+    };
     let georef = raw.iter().any(|l| {
         l.start[0].abs() > 1000.0 || l.start[1].abs() > 1000.0 || l.end[0].abs() > 1000.0 || l.end[1].abs() > 1000.0
     });
-    let mut robust_center: Option<(f64, f64)> = None;
-    if georef {
-        let mut xs: Vec<f64> = Vec::new();
-        let mut ys: Vec<f64> = Vec::new();
-        for l in &raw {
-            for p in [l.start, l.end] {
-                if !(p[0].abs() < 10.0 && p[1].abs() < 10.0) {
-                    xs.push(p[0]);
-                    ys.push(p[1]);
-                }
-            }
+    // Медианный фильтр пространственных выбросов по всем вершинам чертежа.
+    let mut xs: Vec<f64> = Vec::with_capacity(raw.len() * 2);
+    let mut ys: Vec<f64> = Vec::with_capacity(raw.len() * 2);
+    let mut zs: Vec<f64> = Vec::with_capacity(raw.len() * 2);
+    for l in &raw {
+        for p in [l.start, l.end] {
+            if georef && p[0].abs() < 10.0 && p[1].abs() < 10.0 { continue; }
+            xs.push(p[0]);
+            ys.push(p[1]);
+            zs.push(p[2]);
         }
-        let median = |v: &mut Vec<f64>| -> f64 {
-            if v.is_empty() { return 0.0; }
-            v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            v[v.len() / 2]
-        };
-        let cx = median(&mut xs);
-        let cy = median(&mut ys);
-        robust_center = Some((cx, cy));
-        raw.retain(|l| {
-            let good = |p: [f64; 3]| {
-                !(p[0].abs() < 10.0 && p[1].abs() < 10.0)
-                    && (p[0] - cx).abs() <= 50_000.0
-                    && (p[1] - cy).abs() <= 50_000.0
-            };
-            good(l.start) && good(l.end)
-        });
     }
+    let (mx, my, mz) = (median(&mut xs), median(&mut ys), median(&mut zs));
+    raw.retain(|l| {
+        let good = |p: [f64; 3]| {
+            if georef && p[0].abs() < 10.0 && p[1].abs() < 10.0 { return false; }
+            (p[0] - mx).abs() <= 20_000.0 && (p[1] - my).abs() <= 20_000.0 && (p[2] - mz).abs() <= 2_000.0
+        };
+        good(l.start) && good(l.end)
+    });
+    let robust_center = Some((mx, my));
     let has_real_z = raw.iter().any(|l| l.start[2].abs() > 1e-4 || l.end[2].abs() > 1e-4);
     let mut flat_z_to_cloud = false;
     if has_real_z {
