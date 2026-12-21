@@ -115,7 +115,7 @@ impl App {
             codes.push(cls);
         }
         if pts.is_empty() { self.seg_result = Some(seg); self.say("Нет видимых классов для экспорта"); return; }
-        let ext_req = rfd::FileDialog::new()
+        let ext_req = crate::platform_io::FileDialog::new()
             .set_file_name(format!("{}_стены.las", src.name))
             .add_filter("LAS", &["las"])
             .add_filter("TXT (x y z class)", &["txt"])

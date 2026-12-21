@@ -65,7 +65,7 @@ self.prev_tool = self.tool;
 egui::TopBottomPanel::top("top").show(ctx, |ui| {
 ui.horizontal_wrapped(|ui| {
 if ui.button("📂 Открыть").on_hover_text("Загрузить облако точек или CAD").clicked() {
-if let Some(p) = rfd::FileDialog::new()
+if let Some(p) = crate::platform_io::FileDialog::new()
 .add_filter("Cloud/CAD", &["las", "laz", "e57", "txt", "dxf", "dwg"]).pick_file() {
 self.request_load(p);
 }
@@ -84,7 +84,7 @@ self.show_classify_settings = true;
 });
 if ui.button("💾 DXF").on_hover_text("Экспорт стен в DXF").clicked() {
 if self.walls.is_empty() { self.say("Нет стен!"); }
-else if let Some(sp) = rfd::FileDialog::new().set_file_name("walls.dxf").add_filter("DXF", &["dxf"]).save_file() {
+else if let Some(sp) = crate::platform_io::FileDialog::new().set_file_name("walls.dxf").add_filter("DXF", &["dxf"]).save_file() {
 match exporter::export_walls_to_dxf(&self.walls, &sp) {
 Ok(_) => self.say("DXF сохранён"),
 Err(e) => self.say(format!("Ошибка: {}", e)),
@@ -360,7 +360,7 @@ if ui.radio_value(&mut self.select_mode, SelectMode::Polyline, "2. Полили�
 if ui.radio_value(&mut self.select_mode, SelectMode::Dxf, "3. Загрузить DXF")
 .changed() {
 self.set_select_mode(SelectMode::Dxf);
-if let Some(p) = rfd::FileDialog::new().add_filter("DXF", &["dxf"]).pick_file() { self.select_load_dxf(&p); }
+if let Some(p) = crate::platform_io::FileDialog::new().add_filter("DXF", &["dxf"]).pick_file() { self.select_load_dxf(&p); }
 }
 if ui.radio_value(&mut self.select_mode, SelectMode::MapPolyline, "4. Полилиния на карте")
 .on_hover_text("Выбор ранее загруженного контура").changed() { self.set_select_mode(SelectMode::MapPolyline); }
@@ -382,7 +382,7 @@ if ui.button("✖ Сбросить контур").clicked() { self.select_cancel
 }
 SelectMode::Dxf => {
 if ui.button("📂 Выбрать DXF...").clicked() {
-if let Some(p) = rfd::FileDialog::new().add_filter("DXF", &["dxf"]).pick_file() { self.select_load_dxf(&p); }
+if let Some(p) = crate::platform_io::FileDialog::new().add_filter("DXF", &["dxf"]).pick_file() { self.select_load_dxf(&p); }
 }
 }
 SelectMode::MapPolyline => {

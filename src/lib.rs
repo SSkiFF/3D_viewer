@@ -1,0 +1,22 @@
+#![allow(deprecated)]
+
+pub mod app;
+pub mod auto_plan;
+pub mod data;
+pub mod loaders;
+pub mod platform_io;
+pub mod renderer;
+pub mod runner;
+pub mod segmentation;
+pub mod stl_smooth;
+pub mod stl_walls;
+pub mod tools;
+pub mod ui;
+
+/// Точка входа Android: android-activity вызывает `android_main` на главном
+/// потоке приложения (см. winit `AndroidApp`).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    runner::run_mobile(app);
+}

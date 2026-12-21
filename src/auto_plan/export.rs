@@ -91,7 +91,7 @@ pub fn export_plan(app: &mut crate::app::App) -> String {
         return msg;
     }
     let def_name = "auto_plan.dxf";
-    let Some(path) = rfd::FileDialog::new()
+    let Some(path) = crate::platform_io::FileDialog::new()
         .set_file_name(def_name)
         .add_filter("DXF", &["dxf"])
         .save_file() else {

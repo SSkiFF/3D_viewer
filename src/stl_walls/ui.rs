@@ -22,7 +22,7 @@ impl App {
         if seg.walls.is_empty() { self.say("Стены не найдены — нечего экспортировать"); return; }
         let mesh = build_wall_mesh(seg, &self.stl_params());
         if mesh.tris.is_empty() { self.say("Нет треугольников для экспорта"); return; }
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::platform_io::FileDialog::new()
             .set_file_name("walls_model.stl")
             .add_filter("STL (binary)", &["stl"])
             .save_file() else { return; };

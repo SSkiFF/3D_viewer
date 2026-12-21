@@ -107,6 +107,33 @@ impl Camera {
         }
     }
 
+    /// Сенсорное вращение (палец): те же коэффициенты, что и у мыши.
+    pub fn orbit_by(&mut self, dx: f32, dy: f32) {
+        if dx == 0.0 && dy == 0.0 { return; }
+        self.yaw -= dx * 0.005;
+        self.pitch = (self.pitch + dy * 0.005).clamp(-1.55, 1.55);
+        self.update_eye();
+    }
+
+    /// Сенсорный зум: factor < 1 — приблизиться, > 1 — отдалиться.
+    pub fn zoom_by(&mut self, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 { return; }
+        let min_d = 0.05;
+        self.distance = (self.distance * factor).clamp(min_d, 1e6);
+        self.sync_clip();
+        self.update_eye();
+    }
+
+    /// Сенсорное панорамирование двумя пальцами (в пикселях экрана).
+    pub fn pan_pixels(&mut self, dx: f32, dy: f32) {
+        if dx == 0.0 && dy == 0.0 { return; }
+        let r = self.right(); let u = self.up();
+        let s = self.distance * 0.0016;
+        self.target -= r * dx * s;
+        self.target += u * dy * s;
+        self.update_eye();
+    }
+
     /// Колесо: зум; упёрся в минимум — летишь СКВОЗЬ облако вперёд/назад
     pub fn handle_scroll(&mut self, delta: MouseScrollDelta) {
         let y = match delta {

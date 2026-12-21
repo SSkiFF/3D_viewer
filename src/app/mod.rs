@@ -815,7 +815,7 @@ impl App {
 
     pub fn export_active(&mut self) {
         let Some(c) = self.clouds.get(self.active) else { self.say("Нет облака для экспорта"); return; };
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::platform_io::FileDialog::new()
             .set_file_name(format!("{}_view", c.name))
             .add_filter("LAS", &["las"]).add_filter("LAZ", &["laz"]).add_filter("XYZ", &["xyz", "txt"])
             .save_file() else { return; };
@@ -888,7 +888,7 @@ impl App {
         if pts.is_empty() { self.say("План пуст"); return; }
         let (mn, mx) = { let c = &self.clouds[self.active]; (c.bounds_min, c.bounds_max) };
         let desktop = std::env::var("USERPROFILE").map(|h| PathBuf::from(h).join("Desktop")).unwrap_or_else(|_| PathBuf::from("."));
-        let mut dlg = rfd::FileDialog::new().add_filter("GeoTIFF", &["tif", "tiff"]).set_file_name("plan.tif");
+        let mut dlg = crate::platform_io::FileDialog::new().add_filter("GeoTIFF", &["tif", "tiff"]).set_file_name("plan.tif");
         if desktop.exists() { dlg = dlg.set_directory(&desktop); }
         let Some(path) = dlg.save_file() else { return; };
         match dtm::write_geotiff(&pts, mn, mx, 0.1, &path) {
@@ -904,7 +904,7 @@ impl App {
         let mut nc = PointCloud::new(format!("{}_план", name));
         nc.points = pts; nc.origin = origin; nc.recalc_bounds();
         let desktop = std::env::var("USERPROFILE").map(|h| PathBuf::from(h).join("Desktop")).unwrap_or_else(|_| PathBuf::from("."));
-        let mut dlg = rfd::FileDialog::new().add_filter("LAS", &["las"]).set_file_name("plan.las");
+        let mut dlg = crate::platform_io::FileDialog::new().add_filter("LAS", &["las"]).set_file_name("plan.las");
         if desktop.exists() { dlg = dlg.set_directory(&desktop); }
         let Some(path) = dlg.save_file() else { return; };
         match dtm::write_las(&nc, &path) {
@@ -917,7 +917,7 @@ impl App {
         let pts = self.plan_points();
         if pts.is_empty() { self.say("План пуст"); return; }
         let desktop = std::env::var("USERPROFILE").map(|h| PathBuf::from(h).join("Desktop")).unwrap_or_else(|_| PathBuf::from("."));
-        let mut dlg = rfd::FileDialog::new().add_filter("DXF", &["dxf"]).set_file_name("plan.dxf");
+        let mut dlg = crate::platform_io::FileDialog::new().add_filter("DXF", &["dxf"]).set_file_name("plan.dxf");
         if desktop.exists() { dlg = dlg.set_directory(&desktop); }
         let Some(path) = dlg.save_file() else { return; };
         match dtm::export_plan_dxf(&pts, &path) {
@@ -933,7 +933,7 @@ impl App {
         let desktop = std::env::var("USERPROFILE")
             .map(|h| PathBuf::from(h).join("Desktop"))
             .unwrap_or_else(|_| PathBuf::from("."));
-        let mut dlg = rfd::FileDialog::new()
+        let mut dlg = crate::platform_io::FileDialog::new()
             .add_filter("DXF", &["dxf"]).set_file_name("section.dxf");
         if desktop.exists() { dlg = dlg.set_directory(&desktop); }
         let Some(path) = dlg.save_file() else { return; };
@@ -991,7 +991,7 @@ impl App {
         let desktop = std::env::var("USERPROFILE")
             .map(|h| PathBuf::from(h).join("Desktop"))
             .unwrap_or_else(|_| PathBuf::from("."));
-        let mut dlg = rfd::FileDialog::new()
+        let mut dlg = crate::platform_io::FileDialog::new()
             .set_file_name(format!("{}_выбор.las", name))
             .add_filter("LAS", &["las"]);
         if desktop.exists() { dlg = dlg.set_directory(&desktop); }
@@ -1025,7 +1025,7 @@ impl App {
         let desktop = std::env::var("USERPROFILE")
             .map(|h| PathBuf::from(h).join("Desktop"))
             .unwrap_or_else(|_| PathBuf::from("."));
-        let mut dlg = rfd::FileDialog::new()
+        let mut dlg = crate::platform_io::FileDialog::new()
             .set_file_name(format!("{}_классы.las", name))
             .add_filter("LAS", &["las"]);
         if desktop.exists() { dlg = dlg.set_directory(&desktop); }

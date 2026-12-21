@@ -3,11 +3,18 @@ name = "viewer_3d"
 version = "0.2.1"
 edition = "2021"
 
+[lib]
+name = "viewer_3d"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "viewer_3d"
+path = "src/main.rs"
+
 [dependencies]
 # Графика и окно
 fastrand = "2.1"
 pollster = "0.3"
-rfd = "0.15"
 wgpu = "22.1"
 winit = "0.30"
 egui = "0.29"
@@ -33,6 +40,14 @@ acadrust = { version = "0.6.9", default-features = false }
 # Логирование
 log = "0.4"
 
+# На Android нативный rfd не поддерживается (нет бэкенда) — не тащим его туда.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd = "0.15"
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", features = ["android-native-activity"] }
+egui-winit = { version = "0.29", features = ["android-native-activity"] }
+
 [profile.release]
 opt-level = 3
 lto = true              # Link Time Optimization для максимальной скорости
@@ -41,3 +56,35 @@ strip = true            # Уменьшение размера бинарника
 panic = "abort" # Уменьшает размер бинарника и ускоряет работу за счет отсутствия unwind-таблиц
 
 
+
+# Настройки Android APK (cargo-apk).
+[package.metadata.android]
+package = "com.viewer3d.app"
+build_targets = ["aarch64-linux-android"]
+apk_name = "3D_viewer-android"
+resources = "resources"
+
+[package.metadata.android.sdk]
+min_sdk_version = 24
+target_sdk_version = 34
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.WRITE_EXTERNAL_STORAGE"
+max_sdk_version = 28
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.READ_EXTERNAL_STORAGE"
+max_sdk_version = 32
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.READ_MEDIA_IMAGES"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.READ_MEDIA_VIDEO"
+
+[package.metadata.android.application]
+label = "3D Point Cloud Viewer"
+icon = "@mipmap/ic_launcher"
+
+[package.metadata.android.application.activity]
+orientation = "FullSensor"

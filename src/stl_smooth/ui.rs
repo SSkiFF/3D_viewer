@@ -89,7 +89,7 @@ impl App {
         if self.clouds.is_empty() { self.say("Сначала загрузите облако!"); return; }
         let pts = self.smooth_visible_points();
         if pts.len() < 50 { self.say("Слишком мало видимых точек для построения модели"); return; }
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::platform_io::FileDialog::new()
             .set_file_name("smooth_model.stl")
             .add_filter("STL (binary)", &["stl"])
             .save_file() else { return; };
