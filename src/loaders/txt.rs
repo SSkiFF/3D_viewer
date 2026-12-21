@@ -17,6 +17,10 @@ fn parse_line(parts: &[&str], layout: &format_detect::TxtLayout) -> Option<([f64
 }
 
 pub fn load_txt(path: &Path) -> Result<PointCloud> {
+    load_txt_ctx(path, None)
+}
+
+pub fn load_txt_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().unwrap().to_string_lossy().to_string());
     let layout = format_detect::detect_txt_layout(path)?;
 
@@ -24,11 +28,20 @@ pub fn load_txt(path: &Path) -> Result<PointCloud> {
     let mut mn = [f64::MAX; 3];
     let mut mx = [f64::MIN; 3];
     let mut any = false;
+    let est_lines = std::fs::metadata(path).map(|m| m.len() / 32).unwrap_or(1).max(1) as usize;
     {
         let reader = BufReader::new(File::open(path)?);
         let mut skip_header = layout.has_header;
+        let mut n = 0usize;
         for line in reader.lines() {
             let line = line?;
+            n += 1;
+            if n % 4096 == 0 {
+                if let Some(c) = &ctx {
+                    let p = (n.min(est_lines) as f64 / est_lines as f64 * 50.0) as u8;
+                    if c.tick(p) { anyhow::bail!("__CANCELLED__"); }
+                }
+            }
             if skip_header { skip_header = false; continue; }
             let parts: Vec<&str> = line.split(layout.separator).filter(|s| !s.is_empty()).collect();
             if let Some((p, _)) = parse_line(&parts, &layout) {
@@ -49,8 +62,16 @@ pub fn load_txt(path: &Path) -> Result<PointCloud> {
     let reader = BufReader::new(File::open(path)?);
     let mut points = Vec::new();
     let mut skip_header = layout.has_header;
+    let mut n = 0usize;
     for line in reader.lines() {
         let line = line?;
+        n += 1;
+        if n % 4096 == 0 {
+            if let Some(c) = &ctx {
+                let p = 50 + (n.min(est_lines) as f64 / est_lines as f64 * 50.0) as u8;
+                if c.tick(p.min(99)) { anyhow::bail!("__CANCELLED__"); }
+            }
+        }
         if skip_header { skip_header = false; continue; }
         let parts: Vec<&str> = line.split(layout.separator).filter(|s| !s.is_empty()).collect();
         if let Some((p, color)) = parse_line(&parts, &layout) {

@@ -18,20 +18,25 @@ impl App {
     }
 
     pub fn export_walls_stl(&mut self) {
-        let Some(seg) = self.seg_result.as_ref() else { self.say("Сначала выполните сегментацию стен"); return; };
+        let Some(seg) = self.seg_result.clone() else { self.say("Сначала выполните сегментацию стен"); return; };
         if seg.walls.is_empty() { self.say("Стены не найдены — нечего экспортировать"); return; }
-        let mesh = build_wall_mesh(seg, &self.stl_params());
-        if mesh.tris.is_empty() { self.say("Нет треугольников для экспорта"); return; }
+        if self.stl_rx.is_some() { self.say("Построение STL уже выполняется..."); return; }
         let Some(path) = crate::platform_io::FileDialog::new()
             .set_file_name("walls_model.stl")
             .add_filter("STL (binary)", &["stl"])
             .save_file() else { return; };
-        match super::writer::write_binary_stl(&path, &mesh.tris) {
-            Ok(_) => self.say(format!(
+        let params = self.stl_params();
+        self.stl_rx = Some(self.spawn_stl_task("Генерация STL стен...", path.clone(), move |ctx| {
+            let _ = ctx.tick(10);
+            let mesh = build_wall_mesh(&seg, &params);
+            if ctx.tick(70) { return Err("__CANCELLED__".into()); }
+            if mesh.tris.is_empty() { return Err("Нет треугольников для экспорта".to_string()); }
+            super::writer::write_binary_stl(&path, &mesh.tris).map_err(|e| format!("Ошибка записи STL: {}", e))?;
+            let _ = ctx.tick(100);
+            Ok(format!(
                 "STL сохранён: {} треугольников, {:.1} × {:.1} × {:.1} мм — {}",
-                mesh.tris.len(), mesh.size_mm[0], mesh.size_mm[1], mesh.size_mm[2], path.display())),
-            Err(e) => self.say(format!("Ошибка записи STL: {}", e)),
-        }
+                mesh.tris.len(), mesh.size_mm[0], mesh.size_mm[1], mesh.size_mm[2], path.display()))
+        }));
     }
 
     pub fn stl_export_section(&mut self, ui: &mut egui::Ui) {

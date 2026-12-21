@@ -24,8 +24,10 @@ impl App {
         let params = self.segmentation_params();
         let (tx, rx) = std::sync::mpsc::channel();
         self.seg_rx = Some(rx);
+        let ctx = self.task.begin("Поиск стен (сегментация)...");
+        let task_ctx = ctx.clone();
         std::thread::spawn(move || {
-            let res = segmentation::run(&cloud, &params);
+            let res = segmentation::run_ctx(&cloud, &params, Some(task_ctx));
             let _ = tx.send(res);
         });
     }
@@ -180,14 +182,39 @@ impl App {
 
     pub fn seg_poll(&mut self, ctx: &egui::Context) {
         if self.seg_processing {
+            if self.task.active && self.task.is_cancelled() {
+                self.seg_processing = false;
+                self.seg_rx = None;
+                self.task.finish();
+                self.say("Операция отменена пользователем");
+                return;
+            }
             if let Some(rx) = self.seg_rx.take() {
                 match rx.try_recv() {
-                    Ok(res) => self.apply_segmentation(res),
+                    Ok(res) => {
+                        let empty = res.planes.is_empty() && res.walls.is_empty();
+                        if self.task.is_cancelled() {
+                            self.seg_processing = false;
+                            self.task.finish();
+                            self.say("Операция отменена пользователем");
+                        } else if empty {
+                            self.seg_processing = false;
+                            self.task.finish();
+                            self.say("Сегментация прервана");
+                        } else {
+                            self.task.finish();
+                            self.apply_segmentation(res);
+                        }
+                    }
                     Err(std::sync::mpsc::TryRecvError::Empty) => { self.seg_rx = Some(rx); }
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => { self.seg_processing = false; }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.seg_processing = false;
+                        self.task.finish();
+                    }
                 }
             } else {
                 self.seg_processing = false;
+                self.task.finish();
             }
             ctx.request_repaint();
         }

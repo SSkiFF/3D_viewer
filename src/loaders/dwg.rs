@@ -212,22 +212,36 @@ fn emit(
 }
 
 pub fn load_dwg(path: &Path) -> Result<PointCloud> {
+    load_dwg_ctx(path, None)
+}
+
+pub fn load_dwg_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "DWG".into()));
+    if let Some(c) = &ctx { c.set(10); }
     let mut reader = DwgReader::from_file(path).map_err(|e| anyhow::anyhow!("DWG open: {e:?}"))?;
     let doc = reader.read().map_err(|e| anyhow::anyhow!("DWG read: {e:?}"))?;
+    if let Some(c) = &ctx { if c.tick(25) { anyhow::bail!("__CANCELLED__"); } }
     let (mut layers, mut layer_index) = build_layers(&doc);
     let mut lines = Vec::new();
     let mut texts: Vec<RawText> = Vec::new();
     let mut skipped = 0usize;
     let mut total = 0usize;
-    for e in doc.model_space_entities() {
+    let ent_total = doc.model_space_entities().count().max(1);
+    for (ent_i, e) in doc.model_space_entities().enumerate() {
         total += 1;
+        if ent_i % 128 == 0 {
+            if let Some(c) = &ctx {
+                let p = 25 + (ent_i as f64 / ent_total as f64 * 65.0) as u8;
+                if c.tick(p.min(90)) { anyhow::bail!("__CANCELLED__"); }
+            }
+        }
         let before = lines.len();
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             emit(&mut lines, &mut texts, &mut layers, &mut layer_index, e, &doc, 0, None);
         }));
         if res.is_err() || lines.len() == before { skipped += 1; }
     }
+    if let Some(c) = &ctx { if c.tick(95) { anyhow::bail!("__CANCELLED__"); } }
     lines.retain(|l| l.start.iter().chain(l.end.iter()).all(|c| c.is_finite()));
     let median = |v: &mut Vec<f64>| -> f64 {
         if v.is_empty() { return 0.0; }

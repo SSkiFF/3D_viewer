@@ -5,12 +5,19 @@ use rayon::prelude::*;
 
 /// Ищет стены в облаке точек и возвращает набор осевых полилиний
 pub fn find_walls(points: &[Point], voxel_size: f32) -> Vec<WallPolyline> {
+    find_walls_ctx(points, voxel_size, None)
+}
+
+/// Вариант с прогрессом и отменой (для фоновой задачи из UI).
+pub fn find_walls_ctx(points: &[Point], voxel_size: f32, ctx: Option<crate::task_guard::TaskCtx>) -> Vec<WallPolyline> {
     if points.is_empty() {
         return Vec::new();
     }
 
     // 1. Воксельное даунсэмплирование для резкого ускорения работы на слабых CPU
+    if let Some(c) = &ctx { c.set(5); }
     let downsampled = downsample_voxel(points, voxel_size);
+    if let Some(c) = &ctx { c.set(20); }
     
     let mut walls = Vec::new();
     let remaining_points = downsampled;
@@ -26,7 +33,13 @@ pub fn find_walls(points: &[Point], voxel_size: f32) -> Vec<WallPolyline> {
         let max_dist = voxel_size * 0.8; // Допуск на толщину стены
 
         // 2. RANSAC: 300 итераций для поиска лучшей вертикальной плоскости
-        for _ in 0..300 {
+        for iter in 0..300 {
+            if iter % 5 == 0 {
+                if let Some(c) = &ctx {
+                    let p = 20 + (iter as u32 * 70 / 300) as u8;
+                    if c.tick(p) { return walls; }
+                }
+            }
             if remaining_points.len() < 3 { break; }
             
             let i1 = fastrand::usize(..remaining_points.len());
@@ -80,6 +93,7 @@ pub fn find_walls(points: &[Point], voxel_size: f32) -> Vec<WallPolyline> {
         }
     }
 
+    if let Some(c) = &ctx { c.set(100); }
     walls
 }
 

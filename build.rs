@@ -100,14 +100,25 @@ fn main() {
         let icon_for_rc = icon_path.to_string_lossy().replace('\\', "/");
         let version = env!("CARGO_PKG_VERSION");
         let rc = format!(
-            "1 ICON \"{}\"\n\n1 VERSIONINFO\nFILEVERSION 0,2,1,0\nPRODUCTVERSION 0,2,1,0\nFILEOS 0x40004\nFILETYPE 0x1\nBEGIN\n  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904b0\"\n    BEGIN\n      VALUE \"FileVersion\", \"{}\"\n      VALUE \"ProductVersion\", \"{}\"\n      VALUE \"ProductName\", \"3D Point Cloud Viewer by АртЁм!\"\n      VALUE \"FileDescription\", \"3D Point Cloud Viewer by АртЁм!\"\n      VALUE \"LegalCopyright\", \"Copyright (C) 2026\"\n    END\n  END\nEND\n",
-            icon_for_rc, version, version
+            "32512 ICON \"{}\"\n1 ICON \"{}\"\n\n1 VERSIONINFO\nFILEVERSION 0,2,1,0\nPRODUCTVERSION 0,2,1,0\nFILEOS 0x40004\nFILETYPE 0x1\nBEGIN\n  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904b0\"\n    BEGIN\n      VALUE \"FileVersion\", \"{}\"\n      VALUE \"ProductVersion\", \"{}\"\n      VALUE \"ProductName\", \"3D Point Cloud Viewer by АртЁм!\"\n      VALUE \"FileDescription\", \"3D Point Cloud Viewer by АртЁм!\"\n      VALUE \"LegalCopyright\", \"Copyright (C) 2026\"\n    END\n  END\nEND\n",
+            icon_for_rc, icon_for_rc, version, version
         );
         std::fs::write(&rc_path, rc).expect("failed to write app.rc");
 
         let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
         if env == "gnu" {
             let windres = std::env::var("WINDRES").unwrap_or_else(|_| "x86_64-w64-mingw32-windres".to_string());
+            let windres = if std::path::Path::new(&windres).exists()
+                || Command::new(&windres).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+            {
+                windres
+            } else {
+                ["x86_64-w64-mingw32-windres", "windres"]
+                    .iter()
+                    .find(|c| Command::new(c).arg("--version").output().map(|o| o.status.success()).unwrap_or(false))
+                    .map(|c| c.to_string())
+                    .unwrap_or(windres)
+            };
             let obj_path = out_dir.join("app_icon.o");
             let status = std::process::Command::new(&windres)
                 .arg("--input")
@@ -119,7 +130,7 @@ fn main() {
                 .status()
                 .unwrap_or_else(|e| panic!("windres failed to start ({}): {e}. Установите mingw-w64.", windres));
             assert!(status.success(), "windres failed to compile app.rc (status {:?})", status);
-            println!("cargo:rustc-link-arg={}", obj_path.display());
+            println!("cargo:rustc-link-arg-bins={}", obj_path.display());
         } else if env == "msvc" {
             let rc_exe = find_rc_exe().expect("rc.exe not found (install Windows SDK / VS Build Tools)");
             let res_path = out_dir.join("app_icon.res");
@@ -131,7 +142,7 @@ fn main() {
                 .status()
                 .unwrap_or_else(|e| panic!("attempted to execute rc.exe at {rc_exe:?}: {e}"));
             assert!(status.success(), "rc.exe failed to compile app.rc (status {:?})", status);
-            println!("cargo:rustc-link-arg={}", res_path.display());
+            println!("cargo:rustc-link-arg-bins={}", res_path.display());
         } else {
             panic!("Unsupported Windows target env '{}' for icon resource", env);
         }

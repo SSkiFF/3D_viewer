@@ -31,6 +31,10 @@ fn solve2(n1: Vec2, d1: f32, n2: Vec2, d2: f32) -> Option<(f32, f32)> {
 
 /// Склейка копланарных вертикальных фрагментов и продление стен до углов/пола/потолка.
 pub fn merge_walls(cloud: &PointCloud, res: &mut SegResult, params: &SegmentParams) {
+    merge_walls_ctx(cloud, res, params, None)
+}
+
+pub fn merge_walls_ctx(cloud: &PointCloud, res: &mut SegResult, params: &SegmentParams, ctx: Option<crate::task_guard::TaskCtx>) {
     let pts = &cloud.points;
     let wall_idx: Vec<usize> = res.planes.iter().enumerate()
         .filter(|(_, p)| p.kind == CLS_WALL)
@@ -68,6 +72,7 @@ pub fn merge_walls(cloud: &PointCloud, res: &mut SegResult, params: &SegmentPara
     while changed {
         changed = false;
         for a in 0..m {
+            if let Some(c) = &ctx { if c.tick(98) { return; } }
             for b in (a + 1)..m {
                 if group[a] == group[b] { continue; }
                 if angle_deg(normals[a], normals[b]) > 4.0 { continue; }
@@ -200,4 +205,5 @@ pub fn merge_walls(cloud: &PointCloud, res: &mut SegResult, params: &SegmentPara
     }
     res.walls = walls;
     res.frame_lines = frame;
+    if let Some(c) = &ctx { c.set(100); }
 }

@@ -7,8 +7,14 @@ pub use ransac::{SegmentParams, SegResult, CLS_OTHER, CLS_WALL, CLS_FLOOR, CLS_C
 use crate::data::point_cloud::PointCloud;
 
 pub fn run(cloud: &PointCloud, params: &SegmentParams) -> SegResult {
-    let mut res = ransac::segment_cloud(cloud, params);
-    merge::merge_walls(cloud, &mut res, params);
+    run_ctx(cloud, params, None)
+}
+
+/// Сегментация с прогрессом (0..=100) и отменой.
+pub fn run_ctx(cloud: &PointCloud, params: &SegmentParams, ctx: Option<crate::task_guard::TaskCtx>) -> SegResult {
+    let mut res = ransac::segment_cloud_ctx(cloud, params, ctx.clone());
+    if let Some(c) = &ctx { if c.is_cancelled() { return res; } }
+    merge::merge_walls_ctx(cloud, &mut res, params, ctx);
     res
 }
 

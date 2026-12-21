@@ -41,6 +41,11 @@ pub struct SmoothResult {
 
 /// Строит гладкую замкнутую модель по видимым точкам облака.
 pub fn build_smooth_model(points: &[[f32; 3]], params: &SmoothParams) -> SmoothResult {
+    build_smooth_model_ctx(points, params, None)
+}
+
+/// Вариант с прогрессом (0..=100) и отменой.
+pub fn build_smooth_model_ctx(points: &[[f32; 3]], params: &SmoothParams, ctx: Option<crate::task_guard::TaskCtx>) -> SmoothResult {
     // Раздутие переводим в воксели: грубая оценка — воксель ~ размер/256.
     let mut mn = [f32::MAX; 3];
     let mut mx = [f32::MIN; 3];
@@ -54,10 +59,18 @@ pub fn build_smooth_model(points: &[[f32; 3]], params: &SmoothParams) -> SmoothR
     let inflate_m = params.inflate_mm / params.mm_per_meter.max(1e-3);
     let inflate_vox = if params.inflate_mm > 0.0 { (inflate_m / est_voxel_m.max(1e-6)).clamp(0.0, 4.0) } else { 0.0 };
 
+    let tick = |p: u8| -> bool {
+        ctx.as_ref().map(|c| c.tick(p)).unwrap_or(false)
+    };
+    if tick(5) { return SmoothResult { tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
     let field = voxel_sdf::build_field(points, params.resolution, params.smooth, inflate_vox);
+    if tick(55) { return SmoothResult { tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
     let mut tris = marching_cubes::extract(&field, 0.5);
+    if tick(80) { return SmoothResult { tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
     tris = smoothing::taubin_smooth(&tris, params.smooth);
+    if tick(95) { return SmoothResult { tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
     smoothing::ensure_outward_normals(&mut tris);
+    if let Some(c) = &ctx { c.set(100); }
 
     // Перевод в мм выбранным масштабом.
     let mut s = params.mm_per_meter.max(1e-6);

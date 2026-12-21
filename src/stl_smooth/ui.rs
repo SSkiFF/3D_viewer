@@ -1,6 +1,6 @@
 use std::time::Instant;
 use crate::app::App;
-use super::{build_smooth_model, scale_mm_per_meter, SmoothParams};
+use super::{build_smooth_model_ctx, scale_mm_per_meter, SmoothParams};
 
 impl App {
     pub fn smooth_params(&self) -> SmoothParams {
@@ -87,6 +87,7 @@ impl App {
 
     pub fn export_smooth_stl(&mut self) {
         if self.clouds.is_empty() { self.say("Сначала загрузите облако!"); return; }
+        if self.stl_rx.is_some() { self.say("Построение STL уже выполняется..."); return; }
         let pts = self.smooth_visible_points();
         if pts.len() < 50 { self.say("Слишком мало видимых точек для построения модели"); return; }
         let Some(path) = crate::platform_io::FileDialog::new()
@@ -94,15 +95,17 @@ impl App {
             .add_filter("STL (binary)", &["stl"])
             .save_file() else { return; };
         let params = self.smooth_params();
-        let t0 = Instant::now();
-        let res = build_smooth_model(&pts, &params);
-        if res.tris.is_empty() { self.say("Не удалось построить изоповерхность (попробуйте изменить сглаживание)"); return; }
-        let dt = t0.elapsed().as_secs_f32();
-        match super::save_smooth_stl(&path, &res.tris) {
-            Ok(_) => self.say(format!(
+        self.stl_rx = Some(self.spawn_stl_task("Построение сетки STL...", path.clone(), move |ctx| {
+            let t0 = Instant::now();
+            let res = build_smooth_model_ctx(&pts, &params, Some(ctx));
+            if res.tris.is_empty() {
+                return Err("Не удалось построить изоповерхность (попробуйте изменить сглаживание)".to_string());
+            }
+            let dt = t0.elapsed().as_secs_f32();
+            super::save_smooth_stl(&path, &res.tris).map_err(|e| format!("Ошибка записи STL: {}", e))?;
+            Ok(format!(
                 "Гладкий STL сохранён: {} треугольников, {:.1} × {:.1} × {:.1} мм, {:.1} с — {}",
-                res.tris.len(), res.size_mm[0], res.size_mm[1], res.size_mm[2], dt, path.display())),
-            Err(e) => self.say(format!("Ошибка записи STL: {}", e)),
-        }
+                res.tris.len(), res.size_mm[0], res.size_mm[1], res.size_mm[2], dt, path.display()))
+        }));
     }
 }

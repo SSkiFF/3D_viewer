@@ -1,0 +1,325 @@
+//! Адаптивный мобильный интерфейс (Android и узкие экраны < 750 dp).
+//!
+//! Вместо длинной ленты кнопок и постоянно открытых боковых панелей
+//! рисуется одна узкая верхняя полоска с выпадающими меню «Файл ▾»,
+//! «Вид ▾», «Инструменты ▾», «Проект / Слои ▾», «Свойства ▾».
+//! Панели по умолчанию скрыты, 3D-сцена занимает почти весь экран.
+
+use crate::app::*;
+
+/// Порог ширины экрана (в логических пикселях), ниже которого включается мобильная раскладка.
+pub const MOBILE_WIDTH: f32 = 750.0;
+
+/// Определяет мобильный режим: Android всегда или узкий экран.
+pub fn is_mobile(ctx: &egui::Context) -> bool {
+    if cfg!(target_os = "android") { return true; }
+    ctx.screen_rect().width() < MOBILE_WIDTH
+}
+
+/// Компактный масштаб/отступы для касания и ограниченного экрана.
+pub fn apply_mobile_scale(ctx: &egui::Context) {
+    let screen = ctx.screen_rect();
+    let short = screen.width().min(screen.height()).max(120.0);
+    // На Android подгоняем масштаб по короткой стороне (примерно 400 dp),
+    // на десктопе с узким окном — компактный масштаб 0.82, чтобы кнопки
+    // не наползали друг на друга и не вылезали за края экрана.
+    let zoom = if cfg!(target_os = "android") {
+        (short / 400.0).clamp(0.62, 1.15)
+    } else {
+        0.82
+    };
+    ctx.set_zoom_factor(zoom);
+    ctx.style_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(4.0, 3.0);
+        style.spacing.button_padding = egui::vec2(5.0, 2.0);
+        style.spacing.interact_size = egui::vec2(34.0, 22.0);
+        style.spacing.window_margin = egui::Margin::same(4.0);
+        style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(12.0));
+        style.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(12.0));
+        style.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(15.0));
+        style.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(10.0));
+    });
+}
+
+/// Компактная верхняя полоса с меню-«катами».
+pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
+    egui::TopBottomPanel::top("mobile_top").show(ctx, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("Файл ▾", |ui| {
+                ui.set_min_width(190.0);
+                if ui.button("📂 Открыть...").clicked() {
+                    ui.close_menu();
+                    if let Some(p) = crate::platform_io::FileDialog::new()
+                        .add_filter("Cloud/CAD", &["las", "laz", "e57", "txt", "dxf", "dwg"])
+                        .pick_file()
+                    {
+                        app.request_load(p);
+                    }
+                }
+                if ui.button("💾 Сохранить (LAS/TXT)").clicked() {
+                    ui.close_menu();
+                    app.export_active();
+                }
+                if ui.button("💾 Экспорт стен в DXF").clicked() {
+                    ui.close_menu();
+                    if app.walls.is_empty() {
+                        app.say("Нет стен!");
+                    } else if let Some(sp) = crate::platform_io::FileDialog::new()
+                        .set_file_name("walls.dxf")
+                        .add_filter("DXF", &["dxf"])
+                        .save_file()
+                    {
+                        match crate::tools::exporter::export_walls_to_dxf(&app.walls, &sp) {
+                            Ok(_) => app.say("DXF сохранён"),
+                            Err(e) => app.say(format!("Ошибка: {}", e)),
+                        }
+                    }
+                }
+                if ui.button("🗿 Экспорт STL (гладкий)").clicked() {
+                    ui.close_menu();
+                    app.show_smooth_panel = true;
+                }
+                ui.separator();
+                if ui.button("🗑 Очистить выбранные точки").clicked() {
+                    ui.close_menu();
+                    app.delete_selected();
+                }
+                if ui.button("🧹 Очистка облака (фильтр)").clicked() {
+                    ui.close_menu();
+                    app.auto_plan.open = true;
+                }
+            });
+
+            ui.menu_button("Вид ▾", |ui| {
+                ui.set_min_width(170.0);
+                if ui.button("Вписать").clicked() { app.view_cmd = Some(ViewCmd::Fit); ui.close_menu(); }
+                if ui.button("Сверху").clicked() { app.view_cmd = Some(ViewCmd::Top); ui.close_menu(); }
+                if ui.button("Спереди").clicked() { app.view_cmd = Some(ViewCmd::Front); ui.close_menu(); }
+                if ui.button("Изо").clicked() { app.view_cmd = Some(ViewCmd::Iso); ui.close_menu(); }
+                ui.separator();
+                if ui.button(if app.ortho { "Орто" } else { "Перспектива" }).clicked() {
+                    app.ortho = !app.ortho;
+                    ui.close_menu();
+                }
+                if ui.button(if app.show_legend { "Скрыть легенду" } else { "Показать легенду" }).clicked() {
+                    app.show_legend = !app.show_legend;
+                    ui.close_menu();
+                }
+                if ui.button("🎨 Раскраска").clicked() { app.show_color_menu = !app.show_color_menu; ui.close_menu(); }
+            });
+
+            ui.menu_button("Инструменты ▾", |ui| {
+                ui.set_min_width(200.0);
+                if ui.button("🧱 Стены (сегментация)").clicked() {
+                    ui.close_menu();
+                    app.show_segment_panel = true;
+                    app.start_segmentation();
+                }
+                if ui.button("🗺 Авто-план").clicked() { app.auto_plan.open = !app.auto_plan.open; ui.close_menu(); }
+                if ui.button("🗿 Гладкий STL").clicked() { app.show_smooth_panel = !app.show_smooth_panel; ui.close_menu(); }
+                if ui.button("🧹 Очистка облака").clicked() { app.auto_plan.open = true; ui.close_menu(); }
+                if ui.button("🏞 План (DTM)").clicked() { app.show_plan_window = !app.show_plan_window; ui.close_menu(); }
+                ui.separator();
+                ui.label(egui::RichText::new("Инструмент:").weak().small());
+                ui.selectable_value(&mut app.tool, Tool::Navigate, "🖱 Навигация");
+                ui.selectable_value(&mut app.tool, Tool::Measure, "📏 Измерить");
+                ui.selectable_value(&mut app.tool, Tool::Select, "⬚ Выделить");
+                ui.selectable_value(&mut app.tool, Tool::Section, "📐 Сечение");
+                ui.checkbox(&mut app.snap_enabled, "🧲 Привязка");
+                ui.separator();
+                if ui.button("🤖 Авто-поворот / вид").clicked() { ui.close_menu(); }
+            });
+
+            ui.menu_button("Проект / Слои ▾", |ui| {
+                app.mobile_layers_open = true;
+                ui.close_menu();
+            });
+
+            ui.menu_button("Свойства ▾", |ui| {
+                app.mobile_props_open = true;
+                ui.close_menu();
+            });
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("❔").on_hover_text("Справка").clicked() {
+                    app.show_help = !app.show_help;
+                }
+                if ui.small_button(if app.show_log { "📜▲" } else { "📜▼" }).clicked() {
+                    app.show_log = !app.show_log;
+                }
+            });
+        });
+    });
+}
+
+impl App {
+    /// Всплывающее содержимое меню «Проект / Слои ▾».
+    pub fn mobile_layers_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(240.0);
+        ui.label(egui::RichText::new("Облака и чертежи:").strong());
+        if self.clouds.is_empty() {
+            ui.label("(пусто — откройте файл)");
+        }
+        let count = self.clouds.len();
+        let mut remove_idx: Option<usize> = None;
+        for i in 0..count {
+            if i >= self.visible.len() { continue; }
+            let is_cad = self.clouds[i].is_cad;
+            let n = if is_cad { self.clouds[i].lines.len() } else { self.clouds[i].points.len() };
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.visible[i], "");
+                let title = if is_cad {
+                    format!("{} ({} лин.)", self.clouds[i].name, n)
+                } else {
+                    format!("{} ({} pts)", self.clouds[i].name, n)
+                };
+                if ui.selectable_label(self.active == i, title).clicked() && self.active != i {
+                    self.active = i;
+                    self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
+                    self.seg_result = None; self.seg_lines.clear(); self.seg_walls_dirty = true;
+                    self.reset_select();
+                    self.reset_section();
+                    self.rebuild_display();
+                }
+                if ui.small_button("✕").on_hover_text("Убрать из проекта").clicked() {
+                    remove_idx = Some(i);
+                }
+            });
+            if remove_idx.is_some() { break; }
+        }
+        if let Some(i) = remove_idx {
+            self.remove_cloud(i);
+        }
+        let active = self.active;
+        let layers_meta: Vec<(String, bool)> = self.clouds.get(active)
+            .map(|c| c.cad_layers.iter().map(|l| (l.name.clone(), l.on)).collect())
+            .unwrap_or_default();
+        if !layers_meta.is_empty() {
+            ui.separator();
+            ui.label(egui::RichText::new("Слои активного чертежа:").strong());
+            for (k, (name, on)) in layers_meta.iter().enumerate() {
+                let mut v = self.cad_layer_visible.get(active)
+                    .and_then(|arr| arr.get(k).copied())
+                    .unwrap_or(*on);
+                if ui.checkbox(&mut v, name).changed() {
+                    if let Some(arr) = self.cad_layer_visible.get_mut(active) {
+                        if k >= arr.len() { arr.resize(k + 1, true); }
+                        arr[k] = v;
+                    }
+                    self.cad_lines_dirty = true;
+                    if active < self.visible.len() { self.visible[active] = true; }
+                }
+            }
+        }
+        ui.separator();
+        ui.checkbox(&mut self.walls_visible, "Стены (линии)");
+        ui.label(format!("Выделено: {}", self.selection.len()));
+        if !self.measurements.is_empty() {
+            ui.label(format!("Измерений: {}", self.measurements.len()));
+            if ui.small_button("очистить измерения").clicked() { self.clear_measures(); }
+        }
+    }
+
+    /// Всплывающее содержимое меню «Свойства ▾» (скрыто по умолчанию).
+    pub fn mobile_props_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(220.0);
+        ui.label(egui::RichText::new("Вид и раскраска").strong());
+        let mut shape_changed = false;
+        ui.horizontal(|ui| {
+            shape_changed |= ui.radio_value(&mut self.point_shape, PointShape::Points, "Точки").changed();
+            shape_changed |= ui.radio_value(&mut self.point_shape, PointShape::Squares, "Квадр.").changed();
+            shape_changed |= ui.radio_value(&mut self.point_shape, PointShape::Spheres, "Сферы").changed();
+        });
+        if shape_changed { self.rebuild_display(); }
+        ui.horizontal(|ui| {
+            ui.label("Размер точек");
+            ui.add(egui::Slider::new(&mut self.point_size, 1.0..=10.0).show_value(false));
+        });
+        let prev = self.color_mode;
+        egui::ComboBox::from_id_salt("mobile_colors")
+            .selected_text(match self.color_mode {
+                ColorMode::Rgb => "RGB",
+                ColorMode::Bright => "Яркий",
+                ColorMode::Height => "Высота",
+                ColorMode::Intensity => "Интенсивность",
+                ColorMode::Mono => "Монохром",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.color_mode, ColorMode::Rgb, "RGB");
+                ui.selectable_value(&mut self.color_mode, ColorMode::Bright, "Яркий");
+                ui.selectable_value(&mut self.color_mode, ColorMode::Height, "Высота");
+                ui.selectable_value(&mut self.color_mode, ColorMode::Intensity, "Интенсивность");
+                ui.selectable_value(&mut self.color_mode, ColorMode::Mono, "Монохром");
+            });
+        if self.color_mode != prev { self.recolor_all(); }
+        ui.checkbox(&mut self.show_bounds, "Габариты");
+        if let Some(c) = self.clouds.get(self.active) {
+            ui.separator();
+            ui.label(format!("Активное: {}", c.name));
+            ui.label(format!("Точек: {}", c.points.len()));
+            ui.label(format!("Линий: {}", c.lines.len()));
+        }
+        ui.separator();
+        if ui.button("📋 Полные свойства").clicked() {
+            self.show_props = !self.show_props;
+        }
+    }
+
+    /// Мобильная нижняя панель состояния: компактная, с прогрессом слева.
+    pub fn mobile_status_panel(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("statusbar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if self.show_progress_ui(ui) { return; }
+                ui.label(egui::RichText::new(&self.status_message).small());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(format!("{}", self.shown_points)).small());
+                });
+            });
+        });
+    }
+}
+
+/// Компактный размер видового куба на мобильном.
+pub const MOBILE_VIEWCUBE_SIZE: egui::Vec2 = egui::vec2(56.0, 56.0);
+
+
+impl App {
+    /// Всплывающие панели «Проект / Слои» и «Свойства» поверх 3D-сцены.
+    /// По умолчанию скрыты, открываются по нажатию кнопок верхней полоски.
+    pub fn mobile_panels(&mut self, ctx: &egui::Context) {
+        if self.mobile_layers_open {
+            let mut open = true;
+            egui::Window::new("Проект / Слои")
+                .open(&mut open)
+                .collapsible(true)
+                .resizable(true)
+                .anchor(egui::Align2::LEFT_TOP, egui::vec2(6.0, 42.0))
+                .default_size(egui::vec2(280.0, 420.0))
+                .show(ctx, |ui| {
+                    self.mobile_layers_menu(ui);
+                });
+            if !open { self.mobile_layers_open = false; }
+        }
+        if self.mobile_props_open {
+            let mut open = true;
+            egui::Window::new("Свойства")
+                .open(&mut open)
+                .collapsible(true)
+                .resizable(true)
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-6.0, 42.0))
+                .default_size(egui::vec2(260.0, 380.0))
+                .show(ctx, |ui| {
+                    self.mobile_props_menu(ui);
+                });
+            if !open { self.mobile_props_open = false; }
+        }
+    }
+
+    /// Единая отрисовка мобильной раскладки: верхняя полоса меню + панели + статус.
+    pub fn mobile_ui(&mut self, ctx: &egui::Context) {
+        crate::mobile_ui::apply_mobile_scale(ctx);
+        crate::mobile_ui::top_menu_bar(self, ctx);
+        self.mobile_status_panel(ctx);
+        self.mobile_panels(ctx);
+    }
+}

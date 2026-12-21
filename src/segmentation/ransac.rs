@@ -142,13 +142,19 @@ fn footprint_area(pts: &[Vec3], n: Vec3) -> f32 {
 }
 
 pub fn segment_cloud(cloud: &PointCloud, params: &SegmentParams) -> SegResult {
+    segment_cloud_ctx(cloud, params, None)
+}
+
+pub fn segment_cloud_ctx(cloud: &PointCloud, params: &SegmentParams, ctx: Option<crate::task_guard::TaskCtx>) -> SegResult {
     let pts = &cloud.points;
     let n = pts.len();
     if n == 0 { return SegResult::default(); }
 
     let tol = params.tolerance.max(0.005);
+    if let Some(c) = &ctx { c.set(5); }
     let sample_idx = voxel_downsample(pts, params.voxel.max(0.01));
     let sample: Vec<Vec3> = sample_idx.iter().map(|&i| Vec3::from(pts[i].position)).collect();
+    if let Some(c) = &ctx { if c.tick(12) { return SegResult::default(); } }
     let mut rng = fastrand::Rng::with_seed(0x5EED_1234);
 
     let mut remaining: Vec<usize> = (0..sample.len()).collect();
@@ -156,11 +162,20 @@ pub fn segment_cloud(cloud: &PointCloud, params: &SegmentParams) -> SegResult {
     let max_planes = params.max_planes.clamp(1, 128);
     let min_inliers = 40usize;
 
-    for _ in 0..max_planes {
+    for plane_i in 0..max_planes {
+        if let Some(c) = &ctx {
+            let p = 12 + (plane_i as u32 * 70 / max_planes as u32) as u8;
+            if c.tick(p) { return SegResult::default(); }
+        }
         if remaining.len() < min_inliers { break; }
         let mut best: Option<(usize, Vec3, f32)> = None;
         let iters = 220usize;
-        for _ in 0..iters {
+        for it in 0..iters {
+            if it % 20 == 0 {
+                if let Some(c) = &ctx {
+                    if c.is_cancelled() { return SegResult::default(); }
+                }
+            }
             let a = remaining[rng.usize(..remaining.len())];
             let b = remaining[rng.usize(..remaining.len())];
             let c = remaining[rng.usize(..remaining.len())];
@@ -213,10 +228,15 @@ pub fn segment_cloud(cloud: &PointCloud, params: &SegmentParams) -> SegResult {
     let floor_z = floor_pl.iter().map(|p| p.min_z).fold(z_lo, f32::min);
     let ceiling_z = ceil_pl.iter().map(|p| p.max_z).fold(z_hi, f32::max);
 
+    if let Some(c) = &ctx { if c.tick(85) { return SegResult::default(); } }
     let mut classes = vec![CLS_OTHER; n];
     let mut best_dist = vec![f32::MAX; n];
     let mut point_wall = vec![0u16; n];
     for (pi, pl) in planes.iter().enumerate() {
+        if let Some(c) = &ctx {
+            let p = 85 + (pi as u32 * 13 / planes.len().max(1) as u32) as u8;
+            if c.tick(p) { return SegResult::default(); }
+        }
         for (i, p) in pts.iter().enumerate() {
             let v = Vec3::from(p.position);
             let dist = (pl.normal.dot(v) - pl.d).abs();

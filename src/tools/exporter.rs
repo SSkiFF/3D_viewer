@@ -22,6 +22,19 @@ pub fn export_walls_to_dxf(walls: &[WallPolyline], path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Экспорт набора CAD-линий (с учётом локальных координат) в DXF.
+pub fn export_lines_to_dxf(lines: &[crate::data::point_cloud::CadLine], path: &Path) -> Result<()> {
+    let mut drawing = Drawing::new();
+    for l in lines {
+        let mut line = Line::default();
+        line.p1 = dxf::Point::new(l.start[0] as f64, l.start[1] as f64, l.start[2] as f64);
+        line.p2 = dxf::Point::new(l.end[0] as f64, l.end[1] as f64, l.end[2] as f64);
+        drawing.add_entity(Entity::new(EntityType::Line(line)));
+    }
+    drawing.save_file(path)?;
+    Ok(())
+}
+
 /// Экспорт профиля сечения в DXF (R2000).
 /// Точки среза — настоящие POINT (dxf::entities::ModelPoint), PDMODE=32 (кружок).
 /// Измерения — LINE между отмеченными точками.

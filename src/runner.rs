@@ -117,23 +117,35 @@ impl State {
         #[cfg(windows)]
         let attrs = attrs.with_drag_and_drop(true);
 
-        #[allow(deprecated)]
-        let window = Arc::new(e.create_window(attrs).expect("create window"));
-
+        // Иконка окна (ViewportBuilder::with_icon) — сразу при создании окна.
         let icon_ico: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/icon.ico"));
+        let mut win_icon: Option<winit::window::Icon> = None;
         if let Ok(icon_dir) = ico::IconDir::read(std::io::Cursor::new(icon_ico)) {
-            if let Some(entry) = icon_dir.entries().iter().max_by_key(|entry| entry.width()) {
+            // Берём самый крупный слой (256×256) для панели задач и заголовка.
+            if let Some(entry) = icon_dir.entries().iter().max_by_key(|entry| (entry.width(), entry.height())) {
                 if let Ok(img) = entry.decode() {
-                    if let Ok(winit_icon) = winit::window::Icon::from_rgba(
+                    if let Ok(wi) = winit::window::Icon::from_rgba(
                         img.rgba_data().to_vec(),
                         img.width() as u32,
                         img.height() as u32,
                     ) {
-                        window.set_window_icon(Some(winit_icon));
+                        win_icon = Some(wi);
                     }
                 }
             }
         }
+
+        let attrs = if let Some(icon) = win_icon {
+            attrs.with_window_icon(Some(icon))
+        } else {
+            attrs
+        };
+
+        #[allow(deprecated)]
+        let window = Arc::new(e.create_window(attrs).expect("create window"));
+
+        #[cfg(target_os = "windows")]
+        apply_windows_icon(&window);
 
         #[cfg(target_os = "android")]
         {
@@ -402,7 +414,26 @@ impl ApplicationHandler for State {
         }
 
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                if self.app.exit_prompt.choice.is_some() {
+                    event_loop.exit();
+                    return;
+                }
+                let has_scene = !self.app.clouds.is_empty()
+                    || self.app.has_unsaved_changes
+                    || !self.app.walls.is_empty();
+                if has_scene {
+                    if !self.app.exit_prompt.open {
+                        self.app.exit_prompt.open = true;
+                        self.app.exit_prompt.choice = None;
+                        self.app.say("Подтвердите выход из программы");
+                    }
+                    // Отменяем немедленное закрытие — покажем модальный диалог.
+                    self.egui_context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                } else {
+                    event_loop.exit();
+                }
+            }
             WindowEvent::HoveredFile(p) => {
                 self.app.say(format!("Отпустите: {}", p.file_name().unwrap_or_default().to_string_lossy()));
             }
@@ -415,8 +446,15 @@ impl ApplicationHandler for State {
                         if event.state == ElementState::Pressed {
                             let ctrl = self.keys.contains(&KeyCode::ControlLeft) || self.keys.contains(&KeyCode::ControlRight);
                             if ctrl && code == KeyCode::KeyZ { self.app.undo(); }
-                            else if code == KeyCode::Delete && self.app.auto_plan.edit_mode {
-                                crate::auto_plan::edit::on_delete(&mut self.app);
+                            else if code == KeyCode::Delete {
+                                let wants_kb = self.egui_context.wants_keyboard_input();
+                                if !wants_kb || self.app.auto_plan.edit_mode {
+                                    if self.app.auto_plan.edit_mode {
+                                        crate::auto_plan::edit::on_delete(&mut self.app);
+                                    } else {
+                                        self.app.handle_delete_key();
+                                    }
+                                }
                             }
                             else if code == KeyCode::F2 {
                                 self.app.show_props = !self.app.show_props;
@@ -796,9 +834,22 @@ impl ApplicationHandler for State {
                 let win = self.win().clone();
                 let raw = self.egui_state.as_mut().unwrap().take_egui_input(&win);
                 let out = self.egui_context.run(raw, |ctx| {
+                    if ctx.input(|i| i.viewport().close_requested()) {
+                        let has_scene = !self.app.clouds.is_empty()
+                            || self.app.has_unsaved_changes
+                            || !self.app.walls.is_empty();
+                        if has_scene && self.app.exit_prompt.choice.is_none() {
+                            self.app.exit_prompt.open = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                        } else if self.app.exit_prompt.choice.is_none() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
                     self.app.ui(ctx);
-                    self.app.properties_panel(ctx);
-					self.app.hcut_panel(ctx);
+                    if !self.app.is_mobile {
+                        self.app.properties_panel(ctx);
+                        self.app.hcut_panel(ctx);
+                    }
                     let avail = ctx.available_rect();
                     self.app.viewcube(ctx, avail);
                 });
@@ -807,6 +858,17 @@ impl ApplicationHandler for State {
                 let shapes = out.shapes;
                 let td = out.textures_delta;
                 let ppp = out.pixels_per_point;
+                // Обрабатываем команды вьюпорта (включая Close / CancelClose).
+                let mut close_now = false;
+                for (_id, vo) in out.viewport_output.iter() {
+                    for cmd in &vo.commands {
+                        match cmd {
+                            egui::ViewportCommand::Close => close_now = true,
+                            egui::ViewportCommand::CancelClose => { close_now = false; }
+                            _ => {}
+                        }
+                    }
+                }
                 self.egui_state.as_mut().unwrap().handle_platform_output(&win, po);
                 let jobs = self.egui_context.tessellate(shapes, ppp);
                 let ws = self.win().inner_size();
@@ -821,6 +883,28 @@ impl ApplicationHandler for State {
                     self.app.shown_points = rs.last_shown;
                 }
                 
+                if let Some(choice) = self.app.exit_prompt.choice.take() {
+                    self.app.exit_prompt.open = false;
+                    match choice {
+                        crate::task_guard::ExitChoice::Save => {
+                            let ok = self.app.save_visible_scene();
+                            if ok {
+                                event_loop.exit();
+                            } else {
+                                self.app.say("Сохранение отменено — выход остановлен");
+                            }
+                        }
+                        crate::task_guard::ExitChoice::DontSave => {
+                            event_loop.exit();
+                        }
+                        crate::task_guard::ExitChoice::Cancel => {
+                            self.app.say("Выход отменён");
+                        }
+                    }
+                }
+                if close_now && self.app.exit_prompt.choice.is_none() {
+                    event_loop.exit();
+                }
                 let want_ui = self.egui_context.wants_pointer_input();
                 let hide_cursor = self.app.tool != Tool::Navigate && !want_ui;
                 self.win().set_cursor_visible(!hide_cursor);
@@ -833,6 +917,63 @@ impl ApplicationHandler for State {
     fn about_to_wait(&mut self, _e: &ActiveEventLoop) {
         if self.window.is_none() { return; }
         if self.last_frame.elapsed() >= Duration::from_millis(16) { self.win().request_redraw(); }
+    }
+}
+
+
+#[cfg(target_os = "windows")]
+fn apply_windows_icon(window: &winit::window::Window) {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    type Hwnd = *mut c_void;
+    type Hicon = *mut c_void;
+    type Hinstance = *mut c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn LoadImageW(hinst: Hinstance, name: *const u16, typ: u32, cx: i32, cy: i32, flags: u32) -> Hicon;
+        fn SendMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ExtractIconW(hinst: Hinstance, exe: *const u16, index: u32) -> Hicon;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> Hinstance;
+    }
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const IMAGE_ICON: u32 = 1;
+    const LR_LOADFROMFILE: u32 = 0x0010;
+    const LR_DEFAULTSIZE: u32 = 0x0040;
+    let Ok(handle) = window.window_handle() else { return; };
+    let raw = handle.as_raw();
+    if let winit::raw_window_handle::RawWindowHandle::Win32(h) = raw {
+        let hwnd = h.hwnd.get() as Hwnd;
+        if hwnd.is_null() { return; }
+        unsafe {
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let mut big = ExtractIconW(hinst, std::ptr::null(), 0);
+            if big.is_null() {
+                if let Ok(exe) = std::env::current_exe() {
+                    let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+                    let ico = dir.join("icon.ico");
+                    if ico.exists() {
+                        let mut w: Vec<u16> = ico.as_os_str().encode_wide().collect();
+                        w.push(0);
+                        big = LoadImageW(hinst, w.as_ptr(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE);
+                        if big.is_null() {
+                            big = LoadImageW(hinst, w.as_ptr(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
+                        }
+                    }
+                }
+            }
+            if !big.is_null() {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG, big as isize);
+                SendMessageW(hwnd, WM_SETICON, ICON_SMALL, big as isize);
+            }
+        }
     }
 }
 

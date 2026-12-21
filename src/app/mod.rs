@@ -148,7 +148,7 @@ pub struct App {
     pub show_polyline_menu: bool,
     pub polyline_menu_pos: Option<(f32, f32)>,
     pub(crate) classify_rx: Option<Receiver<Vec<u8>>>,
-    pub(crate) load_rx: Option<Receiver<Result<PointCloud, String>>>,
+    pub(crate) load_rx: Option<Receiver<(u64, Result<PointCloud, String>)>>,
     pub seg_processing: bool,
     pub seg_result: Option<crate::segmentation::SegResult>,
     pub seg_rx: Option<Receiver<crate::segmentation::SegResult>>,
@@ -201,19 +201,46 @@ pub struct App {
     pub hcut_on: bool,
     pub hcut_z: f32,
     pub hcut_below: bool,
-
+    /// Прогресс-бар и кнопка «Отмена» текущей длительной операции.
+    pub task: crate::task_guard::TaskGuard,
+    /// Модальное окно «Сохранить видимые объекты перед выходом?».
+    pub exit_prompt: crate::task_guard::ExitPrompt,
+    /// Были ли изменения сцены (удаления/построения), требующие подтверждения выхода.
+    pub has_unsaved_changes: bool,
+    /// Выбранные примитивы CAD активного чертежа (индексы в `lines`).
+    pub selected_cad_lines: Vec<usize>,
+    /// Выбранные подписи CAD активного чертежа (индексы в `texts`).
+    pub selected_cad_texts: Vec<usize>,
+    /// Уникальный идентификатор текущей фоновой операции (для отмены устаревших результатов).
+    pub task_seq: u64,
+    /// Текущая раскладка: мобильный экран или десктоп.
+    pub is_mobile: bool,
+    /// Открыта ли панель «Проект / Слои» на мобильном (по умолчанию скрыта).
+    pub mobile_layers_open: bool,
+    /// Открыта ли панель «Свойства» на мобильном (по умолчанию скрыта).
+    pub mobile_props_open: bool,
+    /// Результат фоновой очистки облака: (индекс облака, скрытые точки, шум, объекты).
+    pub cleanup_rx: Option<(usize, mpsc::Receiver<Result<(std::collections::HashSet<usize>, usize, usize), String>>)>,
+    /// Результат фонового экспорта STL (сообщение об успехе / ошибка).
+    pub stl_rx: Option<mpsc::Receiver<Result<String, String>>>,
+    /// Результат фонового поиска стен (полилинии), устаревшая совместимость.
+    pub walls_rx: Option<mpsc::Receiver<Vec<WallPolyline>>>,
 }
 
-fn load_cloud(path: &Path) -> Result<PointCloud, String> {
+fn load_cloud(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Result<PointCloud, String> {
     let format = format_detect::detect_format(path).map_err(|e| e.to_string())?;
+    if let Some(c) = &ctx { c.set(2); }
     match format {
-        PointCloudFormat::Las | PointCloudFormat::Laz => las_laz::load_las_laz(path),
-        PointCloudFormat::Txt => txt::load_txt(path),
+        PointCloudFormat::Las | PointCloudFormat::Laz => las_laz::load_las_laz_ctx(path, ctx.clone()),
+        PointCloudFormat::Txt => txt::load_txt_ctx(path, ctx.clone()),
         PointCloudFormat::E57 => e57::load_e57(path),
-        PointCloudFormat::Dxf => dxf::load_dxf(path),
-        PointCloudFormat::Dwg => dwg::load_dwg(path),
+        PointCloudFormat::Dxf => dxf::load_dxf_ctx(path, ctx.clone()),
+        PointCloudFormat::Dwg => dwg::load_dwg_ctx(path, ctx.clone()),
         PointCloudFormat::Unknown => Err(anyhow::anyhow!("Неизвестный формат")),
-    }.map_err(|e| format!("Ошибка загрузки: {}", e))
+    }.map_err(|e| {
+        if e.to_string().contains("__CANCELLED__") { "__CANCELLED__".to_string() }
+        else { format!("Ошибка загрузки: {}", e) }
+    })
 }
 
 impl App {
@@ -289,6 +316,18 @@ impl App {
             show_help: false,
             show_full_help: false,
 			show_hcut: false, hcut_on: false, hcut_z: 0.0, hcut_below: true,
+            task: crate::task_guard::TaskGuard::default(),
+            exit_prompt: crate::task_guard::ExitPrompt::default(),
+            has_unsaved_changes: false,
+            selected_cad_lines: Vec::new(),
+            selected_cad_texts: Vec::new(),
+            task_seq: 0,
+            is_mobile: cfg!(target_os = "android"),
+            mobile_layers_open: false,
+            mobile_props_open: false,
+            cleanup_rx: None,
+            stl_rx: None,
+            walls_rx: None,
 
         }
     }
@@ -416,23 +455,53 @@ impl App {
         if self.is_loading { self.say("Дождитесь загрузки..."); return; }
         self.is_loading = true;
         self.set_base_from(&path);
-        self.say(format!("Загрузка: {}...", path.file_name().unwrap_or_default().to_string_lossy()));
+        let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        self.say(format!("Загрузка: {}...", fname));
+        let ctx = self.task.begin(format!("Загрузка {}...", fname));
+        self.task_seq = self.task_seq.wrapping_add(1);
+        let seq = self.task_seq;
         let (tx, rx) = mpsc::channel();
         self.load_rx = Some(rx);
-        std::thread::spawn(move || { let _ = tx.send(load_cloud(&path)); });
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let res = load_cloud(&path, Some(ctx2));
+            let _ = tx.send((seq, res));
+        });
     }
 
     pub fn poll_load(&mut self) -> Option<Result<PointCloud, String>> {
-        if let Some(rx) = &self.load_rx {
+        let recv = {
+            let Some(rx) = &self.load_rx else { return None; };
             match rx.try_recv() {
-                Ok(r) => { self.load_rx = None; self.is_loading = false; Some(r) }
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.load_rx = None; self.is_loading = false;
-                    Some(Err("Поток загрузки завершился".to_string()))
+                Ok(v) => { self.load_rx = None; Some(Ok(v)) }
+                Err(mpsc::TryRecvError::Empty) => {
+                    // Проверяем отмену: если пользователь нажал «Отмена», прерываем загрузку
+                    if self.task.active && self.task.is_cancelled() {
+                        self.load_rx = None;
+                        self.is_loading = false;
+                        self.task.finish();
+                        self.say("Операция отменена пользователем");
+                        return Some(Err("__CANCELLED__".to_string()));
+                    }
+                    return None;
                 }
+                Err(mpsc::TryRecvError::Disconnected) => { self.load_rx = None; Some(Err("Поток загрузки завершился".to_string())) }
             }
-        } else { None }
+        };
+        self.is_loading = false;
+        match recv {
+            Some(Ok((seq, res))) => {
+                if seq != self.task_seq || self.task.is_cancelled() {
+                    self.task.finish();
+                    self.say("Операция отменена пользователем");
+                    return Some(Err("__CANCELLED__".to_string()));
+                }
+                self.task.finish();
+                Some(res.map_err(|e| if e == "__CANCELLED__" { "Операция отменена пользователем".to_string() } else { e }))
+            }
+            Some(Err(e)) => { self.task.finish(); Some(Err(e)) }
+            None => None,
+        }
     }
 
     fn cloud_abs_center(cloud: &PointCloud) -> DVec3 {
@@ -768,17 +837,26 @@ impl App {
         self.is_processing = true;
         self.say("Поиск стен...");
         let points = self.clouds[self.active].points.clone();
+        let ctx = self.task.begin("Поиск стен...");
+        self.task_seq = self.task_seq.wrapping_add(1);
+        let seq = self.task_seq;
         let wr = Arc::new(Mutex::new(Vec::new()));
         let sr = Arc::new(Mutex::new(String::new()));
         let wc = Arc::clone(&wr); let sc = Arc::clone(&sr);
+        let ctx2 = ctx.clone();
         std::thread::spawn(move || {
-            let f = wall_finder::find_walls(&points, 0.1);
+            let f = wall_finder::find_walls_ctx(&points, 0.1, Some(ctx2.clone()));
             let n = f.len();
             *wc.lock().unwrap() = f;
-            *sc.lock().unwrap() = format!("Найдено стен: {}. Готово.", n);
+            if ctx2.is_cancelled() {
+                *sc.lock().unwrap() = "__CANCELLED__".to_string();
+            } else {
+                *sc.lock().unwrap() = format!("Найдено стен: {}. Готово.", n);
+            }
         });
         self.temp_walls_ref = Some(wr);
         self.temp_status_ref = Some(sr);
+        let _ = seq;
     }
 
     pub fn start_classification(&mut self) {
@@ -1038,6 +1116,329 @@ impl App {
 
     pub fn camera_distance_for_scale(&self) -> f32 {
         self.view_proj[3][3].abs().max(0.001)
+    }
+
+    /// Запускает фоновую STL-задачу с общим прогрессом/отменой.
+    pub fn spawn_stl_task<F>(&mut self, label: &str, _path: PathBuf, f: F) -> Receiver<Result<String, String>>
+    where
+        F: FnOnce(crate::task_guard::TaskCtx) -> Result<String, String> + Send + 'static,
+    {
+        let ctx = self.task.begin(label);
+        self.task_seq = self.task_seq.wrapping_add(1);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let res = f(ctx);
+            let _ = tx.send(res);
+        });
+        rx
+    }
+
+    /// Опрашивает фоновые задачи (STL, очистка) и завершает прогресс при готовности.
+    pub fn poll_tasks(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = self.stl_rx.take() {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.task.finish();
+                    match res {
+                        Ok(msg) => { self.has_unsaved_changes = true; self.say(msg); }
+                        Err(e) => {
+                            if e.contains("__CANCELLED__") { self.say("Операция отменена пользователем"); }
+                            else { self.say(e); }
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    if self.task.active && self.task.is_cancelled() {
+                        self.task.finish();
+                        self.say("Операция отменена пользователем");
+                    } else {
+                        self.stl_rx = Some(rx);
+                        ctx.request_repaint();
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.task.finish();
+                    self.say("Операция завершена");
+                }
+            }
+        }
+        if let Some((idx, rx)) = self.cleanup_rx.take() {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.task.finish();
+                    match res {
+                        Ok((hidden, noise_points, objects)) if idx < self.full.len() && idx < self.clouds.len() => {
+                            self.auto_plan.cleanup_hidden = hidden.clone();
+                            self.auto_plan.cleanup_cloud = Some(idx);
+                            self.cleanup_hidden = hidden.clone();
+                            let visible_pts: Vec<_> = self.full[idx].points.iter().enumerate()
+                                .filter(|(i, _)| !hidden.contains(i))
+                                .map(|(_, p)| *p)
+                                .collect();
+                            self.clouds[idx].points = visible_pts;
+                            self.clouds[idx].recalc_bounds();
+                            self.cloud_dirty = true;
+                            self.has_unsaved_changes = true;
+                            let msg = format!("Очищено: скрыто {} точек (шум {}, объектов {})", hidden.len(), noise_points, objects);
+                            self.auto_plan.report(msg.clone());
+                            self.auto_plan.stage_status = crate::auto_plan::StageStatus::Idle;
+                            self.say(msg);
+                        }
+                        Ok(_) => {
+                            self.auto_plan.stage_status = crate::auto_plan::StageStatus::Idle;
+                            self.say("Облако изменилось — очистка отменена");
+                        }
+                        Err(e) => {
+                            if e.contains("__CANCELLED__") {
+                                self.auto_plan.stage_status = crate::auto_plan::StageStatus::Idle;
+                                self.say("Операция отменена пользователем");
+                            } else { self.say(e); }
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    if self.task.active && self.task.is_cancelled() {
+                        self.task.finish();
+                        self.auto_plan.stage_status = crate::auto_plan::StageStatus::Idle;
+                        self.say("Операция отменена пользователем");
+                    } else {
+                        self.cleanup_rx = Some((idx, rx));
+                        ctx.request_repaint();
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => { self.task.finish(); }
+            }
+        }
+    }
+
+    /// Компактный прогресс-бар в левом нижнем углу + красная кнопка «Отмена».
+    /// Возвращает `true`, если прогресс показан вместо обычного текста статуса.
+    pub fn show_progress_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        if !self.task.active { return false; }
+        let mut cancel = false;
+        ui.horizontal(|ui| {
+            let p = self.task.percent();
+            let text = crate::task_guard::progress_text(p, &self.task.label);
+            let bar = egui::ProgressBar::new(p as f32 / 100.0)
+                .desired_width(220.0)
+                .text(egui::RichText::new(text).small());
+            ui.add(bar);
+            let btn = egui::Button::new(egui::RichText::new("Отмена").color(egui::Color32::WHITE))
+                .fill(egui::Color32::from_rgb(200, 40, 40));
+            if ui.add(btn).on_hover_text("Прервать текущую операцию").clicked() {
+                cancel = true;
+            }
+        });
+        if cancel {
+            self.task.cancel();
+            self.say("Операция отменена пользователем");
+        }
+        true
+    }
+
+    /// Глобальный перехват клавиши Delete (Del).
+    pub fn handle_delete_key(&mut self) {
+        if self.auto_plan.edit_mode {
+            crate::auto_plan::edit::on_delete(self);
+            self.has_unsaved_changes = true;
+            return;
+        }
+        if !self.selected_cad_lines.is_empty() || !self.selected_cad_texts.is_empty() {
+            self.delete_selected_cad();
+            return;
+        }
+        if !self.selection.is_empty() || !self.select_points.is_empty() {
+            self.delete_selected();
+            return;
+        }
+        // Активный объект в дереве — убрать его из проекта? Нет: убираем выделенные
+        // точки активного облака, если они есть; иначе сообщаем что нечего удалять.
+        self.say("Нечего удалять — выделите объект или точки");
+    }
+
+    /// Удаляет выделенные точки облака (по индексам `selection`/`select_points`).
+    pub fn delete_selected(&mut self) {
+        let idx = self.active;
+        if idx >= self.full.len() || idx >= self.clouds.len() { return; }
+        let mut rm: std::collections::HashSet<usize> = self.selection.iter().copied().collect();
+        rm.extend(self.select_points.iter().copied());
+        rm.retain(|&i| i < self.full[idx].points.len());
+        if rm.is_empty() { self.say("Нечего удалять — нет выделенных точек"); return; }
+        self.undo_push();
+        let total = self.full[idx].points.len();
+        let mut k = 0usize;
+        let old = self.full[idx].points.clone();
+        self.full[idx].points = old.into_iter().filter(|_| { let keep = !rm.contains(&k); k += 1; keep }).collect();
+        self.full[idx].recalc_bounds();
+        self.selection.clear();
+        self.select_points.clear();
+        self.selection_dirty = true;
+        self.classified = false; self.classes.clear();
+        // Дополнительно помечаем удалённые точки скрытыми в слое очистки,
+        // чтобы они не вернулись при пересборке отображения.
+        for &i in &rm {
+            self.auto_plan.cleanup_hidden.insert(i);
+            self.cleanup_hidden.insert(i);
+        }
+        self.auto_plan.cleanup_cloud = Some(idx);
+        self.plan_lines_dirty = true;
+        self.cloud_dirty = true;
+        let removed = total.saturating_sub(self.full[idx].points.len());
+        self.rebuild_display();
+        self.has_unsaved_changes = true;
+        self.say(format!("Удалено точек: {}", removed));
+    }
+
+    /// Удаляет выделенные примитивы активного CAD-объекта.
+    pub fn delete_selected_cad(&mut self) {
+        let idx = self.active;
+        if idx >= self.clouds.len() || idx >= self.full.len() { return; }
+        if self.selected_cad_lines.is_empty() && self.selected_cad_texts.is_empty() { self.say("Нет выделенных объектов чертежа"); return; }
+        let mut lines: std::collections::HashSet<usize> = self.selected_cad_lines.iter().copied().collect();
+        let mut texts: std::collections::HashSet<usize> = self.selected_cad_texts.iter().copied().collect();
+        lines.retain(|&i| i < self.full[idx].lines.len());
+        texts.retain(|&i| i < self.full[idx].texts.len());
+        let n_lines = lines.len();
+        let n_texts = texts.len();
+        for c in [&mut self.full[idx], &mut self.clouds[idx]] {
+            let mut k = 0usize;
+            c.lines.retain(|_| { let keep = !lines.contains(&k); k += 1; keep });
+            let mut kt = 0usize;
+            c.texts.retain(|_| { let keep = !texts.contains(&kt); kt += 1; keep });
+            c.recalc_bounds();
+        }
+        // Пересчёт номеров слоёв (упрощённо: сбрасываем привязку, оставляем слои)
+        for c in [&mut self.full[idx], &mut self.clouds[idx]] {
+            if c.line_layers.len() > c.lines.len() { c.line_layers.truncate(c.lines.len()); }
+            if c.text_layers.len() > c.texts.len() { c.text_layers.truncate(c.texts.len()); }
+        }
+        self.selected_cad_lines.clear();
+        self.selected_cad_texts.clear();
+        self.cad_lines_dirty = true;
+        self.has_unsaved_changes = true;
+        self.say(format!("Удалено из чертежа: {} линий, {} подписей", n_lines, n_texts));
+    }
+
+    /// Сохраняет видимые объекты сцены (перед выходом): видимые облака и/или CAD.
+    pub fn save_visible_scene(&mut self) -> bool {
+        let has_clouds = !self.clouds.is_empty();
+        if !has_clouds { return true; }
+        let safe_name = {
+            let name = self.clouds.get(self.active).map(|c| c.name.clone()).unwrap_or_else(|| "scene".into());
+            name.chars().map(|c| if "/:*?\"<>|".contains(c) { '_' } else { c }).collect::<String>()
+        };
+        let Some(path) = crate::platform_io::FileDialog::new()
+            .set_file_name(format!("{}_visible.las", safe_name))
+            .add_filter("LAS", &["las"])
+            .add_filter("TXT (x y z r g b)", &["txt"])
+            .add_filter("DXF", &["dxf"])
+            .save_file() else { return false; };
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("las").to_lowercase();
+        let off = self.real_offset();
+        let mut ok = true;
+        if ext == "dxf" {
+            let lines: Vec<crate::data::point_cloud::CadLine> = self.clouds.iter().enumerate()
+                .filter(|(i, _)| self.visible.get(*i).copied().unwrap_or(true))
+                .flat_map(|(i, _)| self.visible_cad_lines(i))
+                .collect();
+            match crate::tools::exporter::export_lines_to_dxf(&lines, &path) {
+                Ok(_) => self.say(format!("Сохранено {} линий в DXF: {}", lines.len(), path.display())),
+                Err(e) => { self.say(format!("Ошибка DXF: {}", e)); ok = false; }
+            }
+        } else if ext == "txt" {
+            match (|| -> Result<usize, String> {
+                let mut w = BufWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
+                let mut n = 0usize;
+                for (i, c) in self.clouds.iter().enumerate() {
+                    if !self.visible.get(i).copied().unwrap_or(true) { continue; }
+                    for p in &c.points {
+                        writeln!(w, "{:.3} {:.3} {:.3} {} {} {}",
+                            p.position[0] as f64 + off[0], p.position[1] as f64 + off[1], p.position[2] as f64 + off[2],
+                            (p.color[0] * 255.0).clamp(0.0, 255.0) as u8,
+                            (p.color[1] * 255.0).clamp(0.0, 255.0) as u8,
+                            (p.color[2] * 255.0).clamp(0.0, 255.0) as u8).map_err(|e| e.to_string())?;
+                        n += 1;
+                    }
+                }
+                w.flush().map_err(|e| e.to_string())?;
+                Ok(n)
+            })() {
+                Ok(n) => self.say(format!("Сохранено {} видимых точек в TXT: {}", n, path.display())),
+                Err(e) => { self.say(format!("Ошибка TXT: {}", e)); ok = false; }
+            }
+        } else {
+            // LAS: собираем видимые точки всех видимых облаков
+            match (|| -> Result<usize, String> {
+                let mut builder = las::Builder::from(las::Header::default());
+                builder.version = las::Version::new(1, 2);
+                builder.point_format = las::point::Format::new(3).map_err(|e| e.to_string())?;
+                builder.transforms.x.offset = off[0];
+                builder.transforms.y.offset = off[1];
+                builder.transforms.z.offset = off[2];
+                builder.transforms.x.scale = 0.001;
+                builder.transforms.y.scale = 0.001;
+                builder.transforms.z.scale = 0.001;
+                let header = builder.into_header().map_err(|e| e.to_string())?;
+                let mut w = las::Writer::from_path(&path, header).map_err(|e| e.to_string())?;
+                let mut n = 0usize;
+                for (i, c) in self.clouds.iter().enumerate() {
+                    if !self.visible.get(i).copied().unwrap_or(true) { continue; }
+                    for p in &c.points {
+                        let pt = las::Point {
+                            x: p.position[0] as f64 + off[0],
+                            y: p.position[1] as f64 + off[1],
+                            z: p.position[2] as f64 + off[2],
+                            color: Some(las::Color {
+                                red: (p.color[0] * 65535.0).clamp(0.0, 65535.0) as u16,
+                                green: (p.color[1] * 65535.0).clamp(0.0, 65535.0) as u16,
+                                blue: (p.color[2] * 65535.0).clamp(0.0, 65535.0) as u16,
+                            }),
+                            ..Default::default()
+                        };
+                        w.write(pt).map_err(|e| e.to_string())?;
+                        n += 1;
+                    }
+                }
+                w.close().map_err(|e| e.to_string())?;
+                Ok(n)
+            })() {
+                Ok(n) => self.say(format!("Сохранено {} видимых точек в LAS: {}", n, path.display())),
+                Err(e) => { self.say(format!("Ошибка LAS: {}", e)); ok = false; }
+            }
+        }
+        ok
+    }
+
+    /// Модальное окно «Сохранить видимые объекты на экране перед выходом?».
+    pub fn exit_prompt_modal(&mut self, ctx: &egui::Context) {
+        if !self.exit_prompt.open { return; }
+        egui::Window::new("Выход из программы")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new("Сохранить видимые объекты на экране перед выходом?")
+                        .strong()
+                        .size(16.0),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    let save = egui::Button::new("Сохранить и выйти")
+                        .fill(egui::Color32::from_rgb(40, 120, 70));
+                    if ui.add(save).clicked() {
+                        self.exit_prompt.choice = Some(crate::task_guard::ExitChoice::Save);
+                    }
+                    if ui.button("Не сохранять (Выйти)").clicked() {
+                        self.exit_prompt.choice = Some(crate::task_guard::ExitChoice::DontSave);
+                    }
+                    if ui.button("Отмена").clicked() {
+                        self.exit_prompt.choice = Some(crate::task_guard::ExitChoice::Cancel);
+                    }
+                });
+                ui.add_space(6.0);
+            });
     }
 
 }

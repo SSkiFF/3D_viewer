@@ -4,12 +4,14 @@ pub mod app;
 pub mod auto_plan;
 pub mod data;
 pub mod loaders;
+pub mod mobile_ui;
 pub mod platform_io;
 pub mod renderer;
 pub mod runner;
 pub mod segmentation;
 pub mod stl_smooth;
 pub mod stl_walls;
+pub mod task_guard;
 pub mod tools;
 pub mod ui;
 

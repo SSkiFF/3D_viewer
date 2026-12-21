@@ -10,6 +10,15 @@ fn vkey(p: [f32; 3], step: f32) -> VKey {
 /// Этап 1, шаг А: воксельный фильтр точечного/воздушного шума.
 /// Считает точки в вокселе и 26 соседних вокселях; меньше min_points — шум.
 fn filter_noise(points: &[[f32; 3]], radius: f32, min_points: u32) -> HashSet<usize> {
+    filter_noise_ctx(points, radius, min_points, None)
+}
+
+fn filter_noise_ctx(
+    points: &[[f32; 3]],
+    radius: f32,
+    min_points: u32,
+    ctx: Option<&crate::task_guard::TaskCtx>,
+) -> HashSet<usize> {
     let step = radius.max(0.01);
     let r2 = step * step;
     let mut grid: HashMap<VKey, Vec<usize>> = HashMap::new();
@@ -18,6 +27,9 @@ fn filter_noise(points: &[[f32; 3]], radius: f32, min_points: u32) -> HashSet<us
     }
     let mut hidden = HashSet::new();
     for (i, p) in points.iter().enumerate() {
+        if let Some(c) = ctx {
+            if i % 8192 == 0 && c.is_cancelled() { return hidden; }
+        }
         let (ix, iy, iz) = vkey(*p, step);
         let mut cnt = 0u32;
         'outer: for dx in -1..=1 {
@@ -200,7 +212,7 @@ pub fn reset_cleanup_on_active(app: &mut crate::app::App) {
 pub fn apply_requests(app: &mut crate::app::App) {
     if app.auto_plan.request_run_cleanup {
         app.auto_plan.request_run_cleanup = false;
-        run_cleanup_on_active(app);
+        start_cleanup_task(app);
     }
     if app.auto_plan.request_reset_cleanup {
         app.auto_plan.request_reset_cleanup = false;
@@ -229,4 +241,52 @@ pub fn reset_cleanup(state: &mut AutoPlanState) -> String {
     let msg = "Фильтр очистки сброшен: исходные точки возвращены".to_string();
     state.report(msg.clone());
     msg
+}
+
+
+/// Запускает очистку активного облака в фоне с прогрессом и отменой.
+pub fn start_cleanup_task(app: &mut crate::app::App) {
+    let idx = app.active;
+    if idx >= app.full.len() || idx >= app.clouds.len() {
+        let msg = "Нет активного облака для очистки".to_string();
+        app.auto_plan.report(msg.clone());
+        app.say(msg);
+        return;
+    }
+    if app.cleanup_rx.is_some() || app.task.active {
+        app.say("Дождитесь завершения текущей операции...");
+        return;
+    }
+    let pts: Vec<[f32; 3]> = app.full[idx].points.iter().map(|p| p.position).collect();
+    let radius = app.auto_plan.cleanup.neighbor_radius_m;
+    let min_points = app.auto_plan.cleanup.min_points;
+    let rm_noise = app.auto_plan.cleanup.remove_air_noise;
+    let rm_objects = app.auto_plan.cleanup.remove_vehicles_people;
+    let ctx = app.task.begin("Очистка облака...");
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.cleanup_rx = Some((idx, rx));
+    std::thread::spawn(move || {
+        let res: Result<(HashSet<usize>, usize, usize), String> = (|| {
+            let mut hidden: HashSet<usize> = HashSet::new();
+            let mut noise_points = 0usize;
+            let mut objects = 0usize;
+            if rm_noise {
+                if ctx.tick(10) { return Err("__CANCELLED__".into()); }
+                let noise = filter_noise_ctx(&pts, radius, min_points, Some(&ctx));
+                if ctx.is_cancelled() { return Err("__CANCELLED__".into()); }
+                noise_points = noise.len();
+                hidden.extend(noise);
+            }
+            if rm_objects {
+                if ctx.tick(55) { return Err("__CANCELLED__".into()); }
+                let (obj, count) = filter_objects(&pts, &hidden);
+                if ctx.is_cancelled() { return Err("__CANCELLED__".into()); }
+                hidden.extend(obj);
+                objects = count;
+            }
+            if ctx.tick(100) { return Err("__CANCELLED__".into()); }
+            Ok((hidden, noise_points, objects))
+        })();
+        let _ = tx.send(res);
+    });
 }

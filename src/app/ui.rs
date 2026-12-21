@@ -30,13 +30,25 @@ self.show_splash = false;
 }
 if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { self.esc_action(); }
 self.sync_log();
+self.poll_tasks(ctx);
 if self.is_processing {
+if self.task.active && self.task.is_cancelled() {
+self.is_processing = false;
+self.temp_walls_ref = None;
+self.temp_status_ref = None;
+self.task.finish();
+self.say("Операция отменена пользователем");
+} else
 if let (Some(w), Some(s)) = (&self.temp_walls_ref, &self.temp_status_ref) {
 if let Ok(st) = s.try_lock() {
-if st.contains("Готово") {
+if st.contains("Готово") || st.contains("__CANCELLED__") {
+let cancelled = st.contains("__CANCELLED__");
+if !cancelled {
 if let Ok(wl) = w.try_lock() { self.walls = wl.clone(); self.walls_dirty = true; }
-self.status_message = st.clone();
+}
+self.status_message = if cancelled { "Операция отменена пользователем".to_string() } else { st.clone() };
 self.is_processing = false;
+self.task.finish();
 }
 }
 }
@@ -61,6 +73,25 @@ self.reset_section();
 self.snap_marker = None;
 self.show_polyline_menu = false;
 self.prev_tool = self.tool;
+}
+let mobile = crate::mobile_ui::is_mobile(ctx);
+self.is_mobile = mobile;
+if mobile {
+crate::mobile_ui::apply_mobile_scale(ctx);
+crate::mobile_ui::top_menu_bar(self, ctx);
+self.mobile_panels(ctx);
+self.mobile_status_panel(ctx);
+self.seg_panel(ctx);
+self.smooth_panel(ctx);
+crate::app::ui_overlays::draw_overlays(self, ctx);
+crate::auto_plan::edit::draw_overlay(self, ctx);
+self.auto_plan.show(ctx);
+crate::auto_plan::cleanup::apply_requests(self);
+crate::auto_plan::apply_requests(self);
+crate::app::help::show(self, ctx);
+crate::app::help::show_full(self, ctx);
+self.exit_prompt_modal(ctx);
+return;
 }
 egui::TopBottomPanel::top("top").show(ctx, |ui| {
 ui.horizontal_wrapped(|ui| {
@@ -126,6 +157,9 @@ if ui.button("📗 Полная справка").clicked() { self.show_full_help
 });
 egui::TopBottomPanel::bottom("statusbar").show(ctx, |ui| {
 ui.horizontal(|ui| {
+if self.task.active {
+if self.show_progress_ui(ui) { return; }
+}
 if ui.small_button(if self.show_log { "📜 Лог ▲" } else { "📜 Лог ▼" }).clicked() {
 self.show_log = !self.show_log;
 }
@@ -753,5 +787,6 @@ crate::auto_plan::cleanup::apply_requests(self);
         crate::auto_plan::apply_requests(self);
 crate::app::help::show(self, ctx);
 crate::app::help::show_full(self, ctx);
+self.exit_prompt_modal(ctx);
 }
 }

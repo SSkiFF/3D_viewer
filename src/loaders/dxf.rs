@@ -26,8 +26,14 @@ fn push_line(lines: &mut Vec<RawLine>, a: [f64; 3], b: [f64; 3], color: [f32; 3]
 }
 
 pub fn load_dxf(path: &Path) -> Result<PointCloud> {
+    load_dxf_ctx(path, None)
+}
+
+pub fn load_dxf_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "DXF".into()));
+    if let Some(c) = &ctx { c.set(10); }
     let drawing = dxf::Drawing::load_file(path).map_err(|e| anyhow::anyhow!("DXF open: {e}"))?;
+    if let Some(c) = &ctx { if c.tick(25) { anyhow::bail!("__CANCELLED__"); } }
 
     let mut layers: Vec<CadLayer> = Vec::new();
     let mut layer_index: std::collections::HashMap<String, u16> = Default::default();
@@ -191,11 +197,19 @@ pub fn load_dxf(path: &Path) -> Result<PointCloud> {
             _ => {}
         }
     }
-    for entity in drawing.entities() {
+    let ent_total = drawing.entities().count().max(1);
+    for (ent_i, entity) in drawing.entities().enumerate() {
+        if ent_i % 256 == 0 {
+            if let Some(c) = &ctx {
+                let p = 25 + (ent_i as f64 / ent_total as f64 * 65.0) as u8;
+                if c.tick(p.min(90)) { anyhow::bail!("__CANCELLED__"); }
+            }
+        }
         if !entity.common.is_visible || entity.common.is_in_paper_space { continue; }
         emit_entity(entity, &drawing, &mut layers, &mut layer_index, &mut raw, &mut texts,
             0, None, [0.0, 0.0], 0.0, [1.0, 1.0], &color_of, &layer_for);
     }
+    if let Some(c) = &ctx { if c.tick(95) { anyhow::bail!("__CANCELLED__"); } }
 
     let median = |v: &mut Vec<f64>| -> f64 {
         if v.is_empty() { return 0.0; }

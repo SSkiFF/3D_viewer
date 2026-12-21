@@ -20,15 +20,32 @@ struct Sample {
     intensity: f32,
 }
 
-fn read_range(path: &Path, a: usize, b: usize, stride: usize) -> Result<(Vec<Sample>, [f64; 3], [f64; 3])> {
+fn read_range(
+    path: &Path,
+    a: usize,
+    b: usize,
+    stride: usize,
+    ctx: Option<(crate::task_guard::TaskCtx, usize)>,
+) -> Result<(Vec<Sample>, [f64; 3], [f64; 3])> {
     let mut reader = las::Reader::from_path(path)?;
     reader.seek(a as u64)?;
     let mut out = Vec::new();
     let mut mn = [f64::MAX; 3];
     let mut mx = [f64::MIN; 3];
     let mut i = a;
+    let mut last_pct = 0u8;
     for pr in reader.points() {
         if i >= b { break; }
+        if let Some((ctx, total)) = &ctx {
+            // Обновляем общий прогресс 0..=60% (остальное — сборка/конвертация).
+            let p = (crate::task_guard::pct(i, *total) as u32 * 60 / 100) as u8;
+            if p >= last_pct + 1 {
+                last_pct = p;
+                if ctx.tick(p) { anyhow::bail!("__CANCELLED__"); }
+            } else if ctx.is_cancelled() {
+                anyhow::bail!("__CANCELLED__");
+            }
+        }
         if i % stride == 0 {
             let p = pr?;
             let pos = [p.x, p.y, p.z];
@@ -51,6 +68,10 @@ fn read_range(path: &Path, a: usize, b: usize, stride: usize) -> Result<(Vec<Sam
 }
 
 pub fn load_las_laz(path: &Path) -> Result<PointCloud> {
+    load_las_laz_ctx(path, None)
+}
+
+pub fn load_las_laz_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().unwrap().to_string_lossy().to_string());
     let total = {
         let r = las::Reader::from_path(path)?;
@@ -71,7 +92,8 @@ pub fn load_las_laz(path: &Path) -> Result<PointCloud> {
         while t * per < total {
             let a = t * per;
             let b = (a + per).min(total);
-            handles.push(s.spawn(move || read_range(path, a, b, stride)));
+            let ctx = ctx.clone();
+            handles.push(s.spawn(move || read_range(path, a, b, stride, ctx.map(|c| (c, total)))));
             t += 1;
         }
         for h in handles {
@@ -83,6 +105,10 @@ pub fn load_las_laz(path: &Path) -> Result<PointCloud> {
         }
         Ok::<_, anyhow::Error>(())
     })?;
+
+    if let Some(c) = &ctx {
+        if c.tick(65) { anyhow::bail!("__CANCELLED__"); }
+    }
 
     let mut mn = [f64::MAX; 3];
     let mut mx = [f64::MIN; 3];
@@ -102,8 +128,15 @@ pub fn load_las_laz(path: &Path) -> Result<PointCloud> {
     ];
     cloud.origin = origin;
 
+    let n = samples.len().max(1);
     let mut points = Vec::with_capacity(samples.len());
-    for s in samples {
+    for (idx, s) in samples.into_iter().enumerate() {
+        if idx % 20_000 == 0 {
+            if let Some(c) = &ctx {
+                let p = 65 + (crate::task_guard::pct(idx, n) as u32 * 35 / 100) as u8;
+                if c.tick(p) { anyhow::bail!("__CANCELLED__"); }
+            }
+        }
         points.push(Point {
             position: [
                 (s.pos[0] - origin[0]) as f32,

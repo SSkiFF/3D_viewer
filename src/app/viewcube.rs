@@ -20,8 +20,15 @@ fn point_in_poly(p: egui::Pos2, poly: &[egui::Pos2]) -> bool {
 impl App {
     pub fn viewcube(&mut self, ctx: &egui::Context, avail: egui::Rect) {
         if self.show_splash { return; }
-        let size = egui::vec2(112.0, 136.0);
-        let pos = egui::pos2(avail.right() - size.x - 10.0, avail.top() + 8.0);
+        // На мобильном экране видовой куб уменьшается в ~2.5–3 раза
+        // (компактный размер ~56×56 логических пикселей в правом верхнем углу).
+        let mobile = self.is_mobile || crate::mobile_ui::is_mobile(ctx);
+        let k = if mobile { 0.52 } else { 1.0 };
+        let size = egui::vec2(112.0 * k, 136.0 * k);
+        let pos = egui::pos2(
+            avail.right() - size.x - if mobile { 6.0 } else { 10.0 },
+            avail.top() + if mobile { 34.0 } else { 8.0 },
+        );
 
         egui::Area::new(egui::Id::new("viewcube"))
             .fixed_pos(pos)
@@ -30,10 +37,10 @@ impl App {
                 let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
                 let painter = ui.painter_at(rect);
 
-                let home = egui::Rect::from_min_size(rect.left_top(), egui::vec2(24.0, 22.0));
+                let home = egui::Rect::from_min_size(rect.left_top(), egui::vec2(24.0 * k, 22.0 * k));
                 painter.rect_filled(home, 4.0, egui::Color32::from_black_alpha(150));
                 painter.text(home.center(), egui::Align2::CENTER_CENTER, "⌂",
-                    egui::FontId::proportional(15.0), egui::Color32::from_rgb(220, 220, 230));
+                    egui::FontId::proportional((15.0 * k).max(8.0)), egui::Color32::from_rgb(220, 220, 230));
                 if resp.clicked() {
                     if let Some(p) = resp.interact_pointer_pos() {
                         if home.contains(p) {
@@ -44,8 +51,8 @@ impl App {
                     }
                 }
 
-                let center = egui::pos2(rect.center().x, rect.top() + 80.0);
-                let s = 33.0_f32;
+                let center = egui::pos2(rect.center().x, rect.top() + 80.0 * k);
+                let s = 33.0_f32 * k;
 
                 let (sy, cy) = self.view_yaw.sin_cos();
                 let (sp, cp) = self.view_pitch.sin_cos();
@@ -99,8 +106,10 @@ impl App {
                     let mut cx = 0.0; let mut cy2 = 0.0;
                     for p in &poly { cx += p.x; cy2 += p.y; }
                     let c = egui::pos2(cx / 4.0, cy2 / 4.0);
-                    painter.text(c, egui::Align2::CENTER_CENTER, f.label,
-                        egui::FontId::proportional(9.0), egui::Color32::from_rgb(25, 25, 35));
+                    if !mobile || s > 14.0 {
+                        painter.text(c, egui::Align2::CENTER_CENTER, f.label,
+                            egui::FontId::proportional((9.0 * k).max(5.0)), egui::Color32::from_rgb(25, 25, 35));
+                    }
                 }
 
                 if let Some(cmd) = hit {
