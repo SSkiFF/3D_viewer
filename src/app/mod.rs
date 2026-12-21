@@ -162,6 +162,9 @@ pub struct App {
     pub auto_plan: crate::auto_plan::AutoPlanState,
     /// Скрытые очисткой точки по индексу облака; привязаны к full[cloud]
     pub cleanup_hidden: std::collections::HashSet<usize>,
+    /// Видимость слоёв CAD по индексу облака: vec[cloud][layer].
+    pub cad_layer_visible: Vec<Vec<bool>>,
+    pub cad_lines_dirty: bool,
     pub plan_lines_dirty: bool,
     pub ortho: bool,
     pub plan_height: f32,
@@ -242,6 +245,8 @@ impl App {
             show_plan_window: false,
             auto_plan: crate::auto_plan::AutoPlanState::default(),
             cleanup_hidden: std::collections::HashSet::new(),
+            cad_layer_visible: Vec::new(),
+            cad_lines_dirty: false,
             plan_lines_dirty: false,
             ortho: false,
             plan_height: 0.5,
@@ -426,9 +431,35 @@ impl App {
                 l.end[1] = (l.end[1] as f64 + d.y) as f32;
                 l.end[2] = (l.end[2] as f64 + d.z) as f32;
             }
+            for t in &mut cloud.texts {
+                t.position[0] = (t.position[0] as f64 + d.x) as f32;
+                t.position[1] = (t.position[1] as f64 + d.y) as f32;
+                t.position[2] = (t.position[2] as f64 + d.z) as f32;
+            }
         }
         cloud.origin = offset.to_array();
         cloud.recalc_bounds();
+    }
+
+    pub fn visible_cad_lines(&self, i: usize) -> Vec<crate::data::point_cloud::CadLine> {
+        let Some(c) = self.clouds.get(i) else { return Vec::new(); };
+        if c.lines.is_empty() { return Vec::new(); }
+        let vis = self.cad_layer_visible.get(i);
+        let all_on = vis.map(|v| v.iter().all(|&b| b)).unwrap_or(true);
+        if all_on { return c.lines.clone(); }
+        c.lines.iter().enumerate().filter(|(k, _)| {
+            let layer = c.line_layers.get(*k).copied().unwrap_or(0) as usize;
+            vis.map(|v| v.get(layer).copied().unwrap_or(true)).unwrap_or(true)
+        }).map(|(_, l)| *l).collect()
+    }
+
+    pub fn visible_cad_texts(&self, i: usize) -> Vec<&crate::data::point_cloud::CadText> {
+        let Some(c) = self.clouds.get(i) else { return Vec::new(); };
+        let vis = self.cad_layer_visible.get(i);
+        c.texts.iter().enumerate().filter(|(k, _)| {
+            let layer = c.text_layers.get(*k).copied().unwrap_or(0) as usize;
+            vis.map(|v| v.get(layer).copied().unwrap_or(true)).unwrap_or(true)
+        }).map(|(_, t)| t).collect()
     }
 
     pub fn real_offset(&self) -> [f64; 3] {
@@ -454,6 +485,7 @@ impl App {
                 l.start[2] += df;
                 l.end[2] += df;
             }
+            for t in &mut c.texts { t.position[2] += df; }
             c.bounds_min.z += df;
             c.bounds_max.z += df;
         }
@@ -506,6 +538,8 @@ impl App {
         }
         self.mono_colors.push(color::MONO_PALETTE[self.clouds.len() % color::MONO_PALETTE.len()]);
         self.full.push(cloud.clone());
+        let layer_vis: Vec<bool> = cloud.cad_layers.iter().map(|l| l.on).collect();
+        self.cad_layer_visible.push(layer_vis);
         self.clouds.push(cloud);
         self.visible.push(true);
         self.active = self.clouds.len() - 1;
@@ -554,6 +588,7 @@ impl App {
         if i < self.full.len() { self.full.remove(i); }
         if i < self.visible.len() { self.visible.remove(i); }
         if i < self.mono_colors.len() { self.mono_colors.remove(i); }
+        if i < self.cad_layer_visible.len() { self.cad_layer_visible.remove(i); }
         self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
         if self.clouds.is_empty() {
             self.active = 0;

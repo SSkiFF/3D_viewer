@@ -16,6 +16,33 @@ pub struct CadLine {
     pub color: [f32; 3],
 }
 
+#[derive(Debug, Clone)]
+pub struct CadText {
+    /// Локальная точка вставки (относительно origin облака).
+    pub position: [f32; 3],
+    /// Цвет подписи в формате линейного RGB.
+    pub color: [f32; 3],
+    pub value: String,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct CadLayer {
+    pub name: String,
+    pub color: [f32; 3],
+    /// Количество линий и подписей в слое.
+    pub count: usize,
+    /// Включён ли слой (ACAD «On» / DXF 62 >= 0).
+    pub on: bool,
+}
+
+/// Произвольный 2D/3D полигон для слоя (например, HATCH/контур).
+#[derive(Debug, Clone)]
+pub struct CadPolygon {
+    pub points: Vec<[f32; 3]>,
+    pub color: [f32; 3],
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PointCloud {
     pub name: String,
@@ -26,6 +53,14 @@ pub struct PointCloud {
     pub origin: [f64; 3],
     pub octree: Option<PointCloudOctree>,
     pub lines: Vec<CadLine>,
+    /// Подписи (TEXT/MTEXT/ATTRIB), отображаются поверх сцены.
+    pub texts: Vec<CadText>,
+    /// Слои DWG/DXF для раскрывающегося дерева и фильтра видимости.
+    pub cad_layers: Vec<CadLayer>,
+    /// Номер слоя у каждой линии (индекс в cad_layers).
+    pub line_layers: Vec<u16>,
+    /// Номер слоя у каждой подписи.
+    pub text_layers: Vec<u16>,
     /// Чертёж был полностью плоским (Z=0) и ещё ждёт подтяжки к облаку точек
     pub cad_auto_z: bool,
     /// Объект загружен из DWG/DXF (векторный чертёж)
@@ -42,6 +77,10 @@ impl PointCloud {
             origin: [0.0; 3],
             octree: None,
             lines: Vec::new(),
+            texts: Vec::new(),
+            cad_layers: Vec::new(),
+            line_layers: Vec::new(),
+            text_layers: Vec::new(),
             cad_auto_z: false,
             is_cad: false,
         }
@@ -60,6 +99,11 @@ impl PointCloud {
             let b = Vec3::from(l.end);
             min = min.min(a).min(b);
             max = max.max(a).max(b);
+        }
+        for t in &self.texts {
+            let p = Vec3::from(t.position);
+            min = min.min(p);
+            max = max.max(p);
         }
         self.bounds_min = min;
         self.bounds_max = max;

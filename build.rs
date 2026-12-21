@@ -40,6 +40,7 @@ fn build_date() -> String {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=icon.ico");
     println!("cargo:rerun-if-env-changed=GITHUB_RUN_NUMBER");
     println!("cargo:rustc-env=BUILD_NUMBER={}", build_number());
     println!("cargo:rustc-env=BUILD_DATE={}", build_date());
@@ -51,11 +52,26 @@ fn main() {
             let ar = std::env::var("AR").unwrap_or_else(|_| "x86_64-w64-mingw32-ar".to_string());
             res.set_windres_path(&windres);
             res.set_ar_path(&ar);
+            // При кросс-сборке без MinGW cargo не сможет собрать ресурсы —
+            // сообщаем понятную причину вместо «No such file or directory».
+            if std::process::Command::new(&windres).arg("--version").output().is_err() {
+                panic!("Для Windows GNU сборки нужен {}, установите mingw-w64 (например, gcc-mingw-w64-x86-64).", windres);
+            }
         }
         let icon_path = format!("{}/icon.ico", env!("CARGO_MANIFEST_DIR"));
         let icon_bytes = std::fs::read(&icon_path).expect("icon.ico missing");
         assert!(icon_bytes.len() > 6 && icon_bytes[0] == 0 && icon_bytes[1] == 0
             && icon_bytes[2] == 1 && icon_bytes[3] == 0, "icon.ico is not a valid ICO file");
+        let icon_count = u16::from_le_bytes([icon_bytes[4], icon_bytes[5]]);
+        let mut have = [false; 6];
+        let want = [16u8, 24, 32, 48, 64, 0]; // 0 = 256px в ICO-заголовке
+        for i in 0..icon_count as usize {
+            let off = 6 + i * 16;
+            if off + 16 > icon_bytes.len() { continue; }
+            let w = icon_bytes[off];
+            if let Some(pos) = want.iter().position(|&x| x == w) { have[pos] = true; }
+        }
+        assert!(have.iter().all(|&v| v), "icon.ico must contain 16/24/32/48/64/256 px sizes");
         res.set_icon(&icon_path);
         res.set("FileVersion", env!("CARGO_PKG_VERSION"));
         res.set("ProductVersion", env!("CARGO_PKG_VERSION"));

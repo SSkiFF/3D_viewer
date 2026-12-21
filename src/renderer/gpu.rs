@@ -473,8 +473,11 @@ impl RenderState {
 
     pub fn set_cloud_lines(&mut self, i: usize, lines: &[crate::data::point_cloud::CadLine]) {
         let brighten = |c: [f32; 3]| -> [f32; 3] {
-            let lum = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
-            if lum < 0.35 { [1.0, 1.0, 1.0] } else { c }
+            let max_c = c[0].max(c[1]).max(c[2]);
+            if max_c < 1e-4 { return [1.0, 1.0, 1.0]; }
+            // Поднимаем тёмные цвета, сохраняя оттенок (иначе синий/красный
+            // превращались в белый и «раскладка по цветам» терялась).
+            if max_c < 0.55 { let k = 0.55 / max_c; [c[0] * k, c[1] * k, c[2] * k] } else { c }
         };
         let v: Vec<LineVertex> = lines.iter()
             .map(|l| seg(Vec3::from(l.start), Vec3::from(l.end), brighten(l.color)))

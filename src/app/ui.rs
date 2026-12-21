@@ -168,9 +168,15 @@ ui.label("Облака точек:");
 if self.clouds.is_empty() { ui.label("(пусто)"); }
 for i in 0..self.clouds.len() {
 if i >= self.visible.len() { continue; }
-ui.horizontal(|ui| {
+let is_cad = self.clouds[i].is_cad;
+let layers_n = self.clouds[i].cad_layers.len();
+let _shown = ui.horizontal(|ui| {
 ui.checkbox(&mut self.visible[i], "");
-let n = format!("{} ({} pts)", self.clouds[i].name, self.clouds[i].points.len());
+let n = if is_cad {
+format!("{} ({} лин., {} сл.)", self.clouds[i].name, self.clouds[i].lines.len(), layers_n)
+} else {
+format!("{} ({} pts)", self.clouds[i].name, self.clouds[i].points.len())
+};
 let resp = ui.selectable_label(self.active == i, n);
 if resp.clicked() && self.active != i {
 self.active = i;
@@ -184,7 +190,40 @@ if ui.button("🗑 Удалить").clicked() { self.remove_cloud(i); ui.close_m
 if ui.button("🔍 Приблизить").clicked() { self.view_cmd = Some(ViewCmd::FitCloud(i)); ui.close_menu(); }
 if ui.button("💾 Экспорт текущего отображения").clicked() { self.active = i; self.export_active(); ui.close_menu(); }
 });
+}).response;
+if is_cad && layers_n > 0 {
+let layers_snapshot: Vec<(String, [f32; 3], bool, usize)> = self.clouds[i].cad_layers.iter().enumerate().map(|(k, l)| {
+let vis = self.cad_layer_visible.get(i).and_then(|v| v.get(k).copied()).unwrap_or(l.on);
+(l.name.clone(), l.color, vis, l.count)
+}).collect();
+egui::CollapsingHeader::new(format!("Слои ({}): {}", layers_n, self.clouds[i].name))
+.id_source(egui::Id::new(("cad_layers", i)))
+.default_open(i == self.active)
+.show(ui, |ui| {
+let mut any_changed = false;
+for (k, (name, color, mut vis, count)) in layers_snapshot.into_iter().enumerate() {
+ui.horizontal(|ui| {
+let resp = ui.checkbox(&mut vis, "").on_hover_text("Показать/скрыть слой");
+if resp.changed() {
+if let Some(arr) = self.cad_layer_visible.get_mut(i) {
+if k >= arr.len() { arr.resize(layers_n, true); }
+arr[k] = vis;
+}
+any_changed = true;
+}
+Self::swatch(ui, egui::Color32::from_rgb(
+(color[0] * 255.0).clamp(0.0, 255.0) as u8,
+(color[1] * 255.0).clamp(0.0, 255.0) as u8,
+(color[2] * 255.0).clamp(0.0, 255.0) as u8));
+ui.label(format!("{} ({})", name, count));
 });
+}
+if any_changed {
+self.cad_lines_dirty = true;
+self.visible[i] = true;
+}
+});
+}
 }
 ui.separator();
 ui.checkbox(&mut self.walls_visible, "Стены (линии)");

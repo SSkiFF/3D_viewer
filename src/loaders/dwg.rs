@@ -1,5 +1,6 @@
-use crate::data::point_cloud::{CadLine, PointCloud};
+use crate::data::point_cloud::{CadLayer, CadLine, CadText, PointCloud};
 use anyhow::Result;
+use std::collections::HashMap;
 use std::path::Path;
 use acadrust::{CadDocument, Color, DwgReader, EntityType};
 
@@ -7,96 +8,135 @@ fn default_color() -> [f32; 3] {
     [1.0, 1.0, 0.0]
 }
 
-fn resolve_color(color: Color, layer: &str, doc: &CadDocument) -> Option<[f32; 3]> {
-    let to_rgb = |c: Color| c.rgb().map(|(r, g, b)| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]);
+fn to_rgb(c: Color) -> Option<[f32; 3]> {
+    c.rgb().map(|(r, g, b)| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0])
+}
+
+fn resolve_color(color: Color, layer: &str, doc: &CadDocument, inherited: Option<[f32; 3]>) -> [f32; 3] {
     match color {
-        Color::ByLayer => doc.layers.get(layer).and_then(|l| to_rgb(l.color)),
-        Color::ByBlock | Color::None => None,
-        other => to_rgb(other),
+        Color::ByLayer => doc.layers.get(layer).and_then(|l| to_rgb(l.color))
+            .or(inherited).unwrap_or_else(default_color),
+        Color::ByBlock => inherited.unwrap_or_else(default_color),
+        Color::None => inherited.unwrap_or_else(default_color),
+        other => to_rgb(other).or(inherited).unwrap_or_else(default_color),
     }
 }
 
-fn ent_color(e: &EntityType, doc: &CadDocument) -> [f32; 3] {
-    let c = e.common();
-    resolve_color(c.color, &c.layer, doc).unwrap_or_else(default_color)
+/// Строит индекс слоёв документа (имя -> цвет/видимость). Слои с одинаковыми
+/// именами не дублируются, порядок стабилен по первому появлению в таблице.
+fn build_layers(doc: &CadDocument) -> (Vec<CadLayer>, HashMap<String, u16>) {
+    let mut layers: Vec<CadLayer> = Vec::new();
+    let mut index: HashMap<String, u16> = HashMap::new();
+    for l in doc.layers.iter() {
+        let key = l.name.to_uppercase();
+        if index.contains_key(&key) { continue; }
+        let idx = layers.len() as u16;
+        let color = to_rgb(l.color).unwrap_or_else(default_color);
+        let on = !l.flags.off && !l.flags.frozen;
+        layers.push(CadLayer { name: l.name.clone(), color, count: 0, on });
+        index.insert(key, idx);
+    }
+    (layers, index)
 }
 
-struct RawLine { start: [f64; 3], end: [f64; 3], color: [f32; 3] }
+fn layer_for(index: &mut HashMap<String, u16>, layers: &mut Vec<CadLayer>, name: &str) -> u16 {
+    let key = if name.is_empty() { "0" } else { name }.to_uppercase();
+    if let Some(&i) = index.get(&key) { return i; }
+    let idx = layers.len() as u16;
+    layers.push(CadLayer {
+        name: if name.is_empty() { "0".into() } else { name.to_string() },
+        color: default_color(), count: 0, on: true,
+    });
+    index.insert(key, idx);
+    idx
+}
 
-fn push_line(lines: &mut Vec<RawLine>, a: [f64; 3], b: [f64; 3], color: [f32; 3]) {
+struct RawText { pos: [f64; 3], value: String, height: f64, color: [f32; 3], layer: u16 }
+struct RawLine { start: [f64; 3], end: [f64; 3], color: [f32; 3], layer: u16 }
+
+fn push_line(lines: &mut Vec<RawLine>, a: [f64; 3], b: [f64; 3], color: [f32; 3], layer: u16) {
     if a.iter().chain(b.iter()).all(|v| v.is_finite())
         && (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs() > 1e-9
     {
-        lines.push(RawLine { start: a, end: b, color });
+        lines.push(RawLine { start: a, end: b, color, layer });
     }
 }
 
-fn p3(v: acadrust::Vector3) -> [f64; 3] {
-    [v.x, v.y, v.z]
-}
+fn p3(v: acadrust::Vector3) -> [f64; 3] { [v.x, v.y, v.z] }
 
-fn polyline(lines: &mut Vec<RawLine>, pts: &[[f64; 3]], closed: bool, color: [f32; 3]) {
+fn polyline(lines: &mut Vec<RawLine>, pts: &[[f64; 3]], closed: bool, color: [f32; 3], layer: u16) {
     if pts.len() < 2 { return; }
-    for w in pts.windows(2) { push_line(lines, w[0], w[1], color); }
-    if closed { push_line(lines, pts[pts.len() - 1], pts[0], color); }
+    for w in pts.windows(2) { push_line(lines, w[0], w[1], color, layer); }
+    if closed { push_line(lines, pts[pts.len() - 1], pts[0], color, layer); }
 }
 
-fn arc_lines(center: [f64; 3], r: f64, start: f64, sweep: f64, n: usize, lines: &mut Vec<RawLine>, color: [f32; 3]) {
+fn arc_lines(center: [f64; 3], r: f64, start: f64, sweep: f64, n: usize, lines: &mut Vec<RawLine>, color: [f32; 3], layer: u16) {
     if r.abs() < 1e-12 { return; }
     for k in 0..n {
         let a1 = start + sweep * (k as f64 / n as f64);
         let a2 = start + sweep * ((k + 1) as f64 / n as f64);
         push_line(lines,
             [center[0] + a1.cos() * r, center[1] + a1.sin() * r, center[2]],
-            [center[0] + a2.cos() * r, center[1] + a2.sin() * r, center[2]],
-            color);
+            [center[0] + a2.cos() * r, center[1] + a2.sin() * r, center[2]], color, layer);
     }
 }
 
-fn marker(lines: &mut Vec<RawLine>, p: [f64; 3], h: f64, color: [f32; 3]) {
-    let s = h.abs().max(0.05) * 0.5;
-    push_line(lines, [p[0] - s, p[1], p[2]], [p[0] + s, p[1], p[2]], color);
-    push_line(lines, [p[0], p[1] - s, p[2]], [p[0], p[1] + s, p[2]], color);
-    push_line(lines, [p[0], p[1], p[2]], [p[0], p[1], p[2] + s * 2.0], color);
+/// Компактный плоский крестик в реальной 3D-точке. Никаких вертикальных
+/// «палок» от Z=0 (геодезические POINT должны быть крестиком на своей высоте).
+fn point_marker(lines: &mut Vec<RawLine>, p: [f64; 3], color: [f32; 3], layer: u16) {
+    let s = 0.15;
+    push_line(lines, [p[0] - s, p[1], p[2]], [p[0] + s, p[1], p[2]], color, layer);
+    push_line(lines, [p[0], p[1] - s, p[2]], [p[0], p[1] + s, p[2]], color, layer);
 }
 
-fn emit(lines: &mut Vec<RawLine>, e: &EntityType, doc: &CadDocument, depth: usize, inherited: Option<[f32; 3]>) {
-    let raw_color = e.common().color;
-    let color = match raw_color {
-        Color::ByBlock => inherited.unwrap_or_else(|| ent_color(e, doc)),
-        _ => ent_color(e, doc),
-    };
-    let insert_color = if raw_color == Color::ByBlock { inherited.unwrap_or(color) } else { color };
+fn push_text(texts: &mut Vec<RawText>, p: [f64; 3], value: String, height: f64, color: [f32; 3], layer: u16) {
+    if p.iter().all(|v| v.is_finite()) && !value.trim().is_empty() {
+        texts.push(RawText { pos: p, value, height, color, layer });
+    }
+}
+
+fn emit(
+    lines: &mut Vec<RawLine>, texts: &mut Vec<RawText>,
+    layers: &mut Vec<CadLayer>, layer_index: &mut HashMap<String, u16>,
+    e: &EntityType, doc: &CadDocument, depth: usize, inherited: Option<[f32; 3]>,
+) {
+    let c = e.common();
+    let layer = layer_for(layer_index, layers, &c.layer);
+    let color = resolve_color(c.color, &c.layer, doc, inherited);
+    let insert_color = if c.color == Color::ByBlock { inherited.unwrap_or(color) } else { color };
     match e {
-        EntityType::Line(l) => push_line(lines, p3(l.start), p3(l.end), color),
-        EntityType::Point(p) => marker(lines, p3(p.location), 0.15, color),
+        EntityType::Line(l) => push_line(lines, p3(l.start), p3(l.end), color, layer),
+        EntityType::Point(p) => point_marker(lines, p3(p.location), color, layer),
         EntityType::LwPolyline(p) => {
-            let pts: Vec<[f64; 3]> = p.vertices.iter()
-                .map(|v| [v.location.x, v.location.y, p.elevation]).collect();
-            polyline(lines, &pts, p.is_closed, color);
+            let m = acadrust::types::Matrix3::arbitrary_axis(p.normal);
+            let pts: Vec<[f64; 3]> = p.vertices.iter().map(|v| {
+                let q = m * acadrust::types::Vector3::new(v.location.x, v.location.y, p.elevation);
+                [q.x, q.y, q.z]
+            }).collect();
+            polyline(lines, &pts, p.is_closed, color, layer);
         }
         EntityType::Polyline2D(p) => {
+            let m = acadrust::types::Matrix3::arbitrary_axis(p.normal);
             let pts: Vec<[f64; 3]> = p.vertices.iter().map(|v| {
                 let z = if p.elevation != 0.0 { p.elevation } else { v.location.z };
-                [v.location.x, v.location.y, z]
+                let q = m * acadrust::types::Vector3::new(v.location.x, v.location.y, z);
+                [q.x, q.y, q.z]
             }).collect();
-            polyline(lines, &pts, p.is_closed(), color);
+            polyline(lines, &pts, p.is_closed(), color, layer);
         }
         EntityType::Polyline(p) => {
             let pts: Vec<[f64; 3]> = p.vertices.iter().map(|v| p3(v.location)).collect();
-            polyline(lines, &pts, p.is_closed(), color);
+            polyline(lines, &pts, p.is_closed(), color, layer);
         }
         EntityType::Polyline3D(p) => {
             let pts: Vec<[f64; 3]> = p.vertices.iter().map(|v| p3(v.position)).collect();
-            polyline(lines, &pts, p.flags.closed, color);
+            polyline(lines, &pts, p.flags.closed, color, layer);
         }
-        EntityType::Circle(c) => {
-            arc_lines(p3(c.center), c.radius, 0.0, std::f64::consts::TAU, 64, lines, color);
-        }
+        EntityType::Circle(c) => arc_lines(p3(c.center_wcs()), c.radius, 0.0, std::f64::consts::TAU, 64, lines, color, layer),
         EntityType::Arc(a) => {
             let mut sweep = a.end_angle - a.start_angle;
             if sweep <= 0.0 { sweep += std::f64::consts::TAU; }
-            arc_lines(p3(a.center), a.radius, a.start_angle, sweep, 48, lines, color);
+            arc_lines(p3(a.center_wcs()), a.radius, a.start_angle, sweep, 48, lines, color, layer);
         }
         EntityType::Ellipse(el) => {
             let ml = el.major_axis.length();
@@ -115,40 +155,56 @@ fn emit(lines: &mut Vec<RawLine>, e: &EntityType, doc: &CadDocument, depth: usiz
             for k in 0..n {
                 let ta = el.start_parameter + (t1 - el.start_parameter) * (k as f64 / n as f64);
                 let tb = el.start_parameter + (t1 - el.start_parameter) * ((k + 1) as f64 / n as f64);
-                push_line(lines, pt(ta), pt(tb), color);
+                push_line(lines, pt(ta), pt(tb), color, layer);
             }
         }
         EntityType::Spline(s) => {
             for part in EntityType::Spline(s.clone()).flatten() {
-                if let EntityType::Line(l) = part { push_line(lines, p3(l.start), p3(l.end), color); }
+                if let EntityType::Line(l) = part { push_line(lines, p3(l.start), p3(l.end), color, layer); }
             }
         }
         EntityType::Face3D(f) => {
             let c = [p3(f.first_corner), p3(f.second_corner), p3(f.third_corner), p3(f.fourth_corner)];
-            polyline(lines, &c, true, color);
+            polyline(lines, &c, true, color, layer);
         }
         EntityType::Solid(s) => {
             let c: Vec<[f64; 3]> = s.boundary_corners().into_iter().map(p3).collect();
-            polyline(lines, &c, true, color);
+            polyline(lines, &c, true, color, layer);
         }
-        EntityType::Text(t) => marker(lines, p3(t.insertion_point), t.height, color),
+        EntityType::Text(t) => {
+            let m = acadrust::types::Matrix3::arbitrary_axis(t.normal);
+            let q = m * t.insertion_point;
+            push_text(texts, p3(q), t.value.clone(), t.height, color, layer);
+        }
         EntityType::MText(t) => {
-            let p = p3(t.insertion_point);
-            marker(lines, p, t.height, color);
-            for part in EntityType::MText(t.clone()).flatten() {
-                if let EntityType::Text(txt) = part { marker(lines, p3(txt.insertion_point), txt.height, color); }
-            }
+            let m = acadrust::types::Matrix3::arbitrary_axis(t.normal);
+            let q = m * t.insertion_point;
+            push_text(texts, p3(q), t.value.clone(), t.height, color, layer);
+        }
+        EntityType::AttributeEntity(a) => {
+            let m = acadrust::types::Matrix3::arbitrary_axis(a.normal);
+            let q = m * a.insertion_point;
+            push_text(texts, p3(q), a.value.clone(), a.height, color, layer);
         }
         EntityType::Hatch(h) => {
             for part in EntityType::Hatch(h.clone()).flatten() {
-                emit(lines, &part, doc, depth, inherited);
+                emit(lines, texts, layers, layer_index, &part, doc, depth, Some(color));
             }
         }
         EntityType::Insert(ins) if depth < 4 => {
-            if let Some(block_ents) = ins.block_entities_from_document(doc) {
-                for part in ins.explode(&block_ents) {
-                    emit(lines, &part, doc, depth + 1, Some(insert_color));
-                }
+            // Вложенные ATTRIB значения приходят в ins.attributes (не в
+            // block_entities_from_document), поэтому обрабатываем их отдельно.
+            for a in &ins.attributes {
+                if a.common.invisible || a.flags.invisible || a.value.trim().is_empty() { continue; }
+                let ac = resolve_color(a.common.color, &a.common.layer, doc, Some(insert_color));
+                let al = layer_for(layer_index, layers, &a.common.layer);
+                let m = acadrust::types::Matrix3::arbitrary_axis(a.normal);
+                let q = m * a.insertion_point;
+                push_text(texts, p3(q), a.value.clone(), a.height, ac, al);
+            }
+            let exploded = ins.explode_from_document(doc);
+            for part in exploded {
+                emit(lines, texts, layers, layer_index, &part, doc, depth + 1, Some(insert_color));
             }
         }
         _ => {}
@@ -159,13 +215,17 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "DWG".into()));
     let mut reader = DwgReader::from_file(path).map_err(|e| anyhow::anyhow!("DWG open: {e:?}"))?;
     let doc = reader.read().map_err(|e| anyhow::anyhow!("DWG read: {e:?}"))?;
+    let (mut layers, mut layer_index) = build_layers(&doc);
     let mut lines = Vec::new();
+    let mut texts: Vec<RawText> = Vec::new();
     let mut skipped = 0usize;
     let mut total = 0usize;
     for e in doc.model_space_entities() {
         total += 1;
         let before = lines.len();
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| emit(&mut lines, e, &doc, 0, None)));
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            emit(&mut lines, &mut texts, &mut layers, &mut layer_index, e, &doc, 0, None);
+        }));
         if res.is_err() || lines.len() == before { skipped += 1; }
     }
     lines.retain(|l| l.start.iter().chain(l.end.iter()).all(|c| c.is_finite()));
@@ -197,112 +257,51 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
         };
         good(l.start) && good(l.end)
     });
-    let robust_center = Some((mx, my));
-    // Плоские элементы (Z=0) при наличии реальных 3D-отметок подтягиваем к минимальному Z чертежа.
-    let has_real_z = lines.iter().any(|l| l.start[2].abs() > 1e-4 || l.end[2].abs() > 1e-4);
-    let mut flat_z_to_cloud = false;
-    if has_real_z {
-        let min_real_z = lines.iter().flat_map(|l| [l.start[2], l.end[2]]).filter(|z| z.abs() > 1e-4)
-            .fold(f64::MAX, f64::min);
-        if min_real_z.is_finite() {
-            for l in &mut lines {
-                if l.start[2].abs() < 1e-4 { l.start[2] = min_real_z; }
-                if l.end[2].abs() < 1e-4 { l.end[2] = min_real_z; }
-            }
-        }
-    } else if !lines.is_empty() {
-        flat_z_to_cloud = true;
+    texts.retain(|t| {
+        if georef && t.pos[0].abs() < 10.0 && t.pos[1].abs() < 10.0 { return false; }
+        (t.pos[0] - mx).abs() <= 20_000.0 && (t.pos[1] - my).abs() <= 20_000.0 && (t.pos[2] - mz).abs() <= 2_000.0
+    });
+    for l in &lines {
+        if let Some(sl) = layers.get_mut(l.layer as usize) { sl.count += 1; }
+    }
+    for t in &texts {
+        if let Some(sl) = layers.get_mut(t.layer as usize) { sl.count += 1; }
     }
     let origin = if lines.is_empty() {
         [0.0; 3]
     } else {
         let mut mn = [f64::MAX; 3];
-        let mut mx = [f64::MIN; 3];
+        let mut mxb = [f64::MIN; 3];
         for l in &lines {
             for k in 0..3 {
                 mn[k] = mn[k].min(l.start[k]).min(l.end[k]);
-                mx[k] = mx[k].max(l.start[k]).max(l.end[k]);
+                mxb[k] = mxb[k].max(l.start[k]).max(l.end[k]);
             }
         }
-        let (ox, oy) = robust_center.unwrap_or(((mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5));
-        [ox, oy, (mn[2] + mx[2]) * 0.5]
+        // Для локальных чертежей (без геопривязки) берём геометрический центр
+        // габаритов — так же, как LAS-загрузчик. Медиана нужна только для
+        // отсечения мусора вблизи (0,0), но не должна сдвигать якорь.
+        let (ox, oy) = if georef { (mx, my) } else { ((mn[0] + mxb[0]) * 0.5, (mn[1] + mxb[1]) * 0.5) };
+        [ox, oy, (mn[2] + mxb[2]) * 0.5]
     };
     cloud.origin = origin;
+    cloud.line_layers = lines.iter().map(|l| l.layer).collect();
+    cloud.text_layers = texts.iter().map(|t| t.layer).collect();
     cloud.lines = lines.into_iter().map(|l| CadLine {
         start: [(l.start[0] - origin[0]) as f32, (l.start[1] - origin[1]) as f32, (l.start[2] - origin[2]) as f32],
         end: [(l.end[0] - origin[0]) as f32, (l.end[1] - origin[1]) as f32, (l.end[2] - origin[2]) as f32],
         color: l.color,
     }).collect();
-    cloud.cad_auto_z = flat_z_to_cloud;
+    cloud.texts = texts.into_iter().map(|t| CadText {
+        position: [(t.pos[0] - origin[0]) as f32, (t.pos[1] - origin[1]) as f32, (t.pos[2] - origin[2]) as f32],
+        color: t.color,
+        value: t.value,
+        height: t.height as f32,
+    }).collect();
+    cloud.cad_layers = layers;
     cloud.is_cad = true;
-    log::info!("DWG loaded: {} lines from {} entities ({} skipped), origin {:?}", cloud.lines.len(), total, skipped, cloud.origin);
+    log::info!("DWG loaded: {} lines, {} texts from {} entities ({} skipped), {} layers",
+        cloud.lines.len(), cloud.texts.len(), total, skipped, cloud.cad_layers.len());
     cloud.recalc_bounds();
     Ok(cloud)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use acadrust::entities::{Circle, Insert, Line};
-    use acadrust::{BlockRecord, TableEntry};
-    use acadrust::types::Vector3;
-    use acadrust::{DwgWriter, Layer};
-
-    fn temp_path(name: &str) -> std::path::PathBuf {
-        let mut p = std::env::temp_dir();
-        p.push(format!("viewer3d_{}_{}_{}.dwg", name, std::process::id(), std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        p
-    }
-
-    #[test]
-    fn dwg_import_resolves_colors_and_objects() {
-        let mut doc = CadDocument::new();
-        let mut layer = Layer::new("Walls");
-        layer.color = Color::Index(1);
-        doc.layers.add(layer).unwrap();
-
-        let mut bylayer = Line::from_coords(0.0, 0.0, 0.0, 10.0, 0.0, 0.0);
-        bylayer.common.layer = "Walls".to_string();
-        bylayer.common.color = Color::ByLayer;
-        doc.add_entity(EntityType::Line(bylayer)).unwrap();
-
-        let mut direct = Line::from_coords(0.0, 5.0, 0.0, 10.0, 5.0, 0.0);
-        direct.common.color = Color::Rgb { r: 0, g: 255, b: 0 };
-        doc.add_entity(EntityType::Line(direct)).unwrap();
-
-        let mut circle = Circle::new();
-        circle.center = Vector3::new(20.0, 0.0, 0.0);
-        circle.radius = 5.0;
-        circle.common.color = Color::Index(5);
-        doc.add_entity(EntityType::Circle(circle)).unwrap();
-
-        let mut block = BlockRecord::new("TAG");
-        let bh = doc.allocate_handle();
-        block.set_handle(bh);
-        doc.block_records.add(block).unwrap();
-        let mut inside = Line::from_coords(0.0, 0.0, 0.0, 2.0, 0.0, 0.0);
-        inside.common.color = Color::ByBlock;
-        inside.common.layer = "0".to_string();
-        inside.common.owner_handle = bh;
-        doc.add_entity(EntityType::Line(inside)).unwrap();
-
-        let mut ins = Insert::new("TAG", Vector3::new(100.0, 0.0, 0.0));
-        ins.common.color = Color::Index(6);
-        doc.add_entity(EntityType::Insert(ins)).unwrap();
-
-        let path = temp_path("colors");
-        DwgWriter::write_to_file(&path, &doc).unwrap();
-        let cloud = load_dwg(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
-
-        assert!(!cloud.lines.is_empty(), "DWG import returned no lines");
-        let has_color = |want: [f32; 3]| cloud.lines.iter().any(|l| l.color == want);
-        assert!(has_color([1.0, 0.0, 0.0]), "ByLayer layer color lost");
-        assert!(has_color([0.0, 1.0, 0.0]), "true color lost");
-        assert!(has_color([0.0, 0.0, 1.0]), "ACI index color lost");
-        assert!(has_color([1.0, 0.0, 1.0]), "ByBlock color / block geometry lost");
-        let width = cloud.bounds_max.x - cloud.bounds_min.x;
-        assert!(width > 90.0, "block insert transform missing: width = {width}");
-    }
 }

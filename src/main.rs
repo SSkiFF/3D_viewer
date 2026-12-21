@@ -223,7 +223,7 @@ impl ApplicationHandler for State {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if let Some(es) = &mut self.egui_state { es.on_window_event(&self.window, &event); }
+        if let Some(es) = &mut self.egui_state { let _ = es.on_window_event(&self.window, &event); }
         let egui_wants = self.egui_context.wants_pointer_input();
         let (ww, wh) = { let s = self.window.inner_size(); (s.width as f32, s.height as f32) };
         
@@ -472,15 +472,16 @@ impl ApplicationHandler for State {
                 let d = &self.app.clouds[idx];
                 (plan_tiles(&d.points, d.bounds_min, d.bounds_max),
                  if d.lines.is_empty() { None } else { Some(d.lines.clone()) },
-                 if d.lines.is_empty() {
+                 if d.lines.is_empty() && d.texts.is_empty() {
                      format!("Загружено: {} точек", d.points.len())
                  } else {
-                     format!("Загружено: {} точек, {} CAD-линий", d.points.len(), d.lines.len())
+                     format!("Загружено: {} точек, {} CAD-линий, {} подписей, {} слоёв",
+                         d.points.len(), d.lines.len(), d.texts.len(), d.cad_layers.len())
                  })
             };
             if let Some(rs) = &mut self.render_state {
                 rs.add_cloud(plan);
-                if let Some(lines) = &lines_opt { rs.set_cloud_lines(idx, lines); }
+                if lines_opt.is_some() { let v = self.app.visible_cad_lines(idx); rs.set_cloud_lines(idx, &v); }
             }
             self.reset_view_to_scene();
             self.window.request_redraw();
@@ -497,16 +498,23 @@ impl ApplicationHandler for State {
                 
                 if self.app.plan_lines_dirty {
                     let idx = self.app.active;
-                    if let Some(d) = self.app.clouds.get(idx) {
-                        if let Some(rs) = &mut self.render_state { rs.set_cloud_lines(idx, &d.lines); }
-                    }
+                    let v = self.app.visible_cad_lines(idx);
+                    if let Some(rs) = &mut self.render_state { rs.set_cloud_lines(idx, &v); }
                     self.app.plan_lines_dirty = false;
+                }
+                if self.app.cad_lines_dirty {
+                    for i in 0..self.app.clouds.len() {
+                        let v = self.app.visible_cad_lines(i);
+                        if let Some(rs) = &mut self.render_state { rs.set_cloud_lines(i, &v); }
+                    }
+                    self.app.cad_lines_dirty = false;
                 }
                 if self.app.cloud_dirty {
                     let idx = self.app.active;
                     if let Some(d) = self.app.clouds.get(idx) {
                         let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
-                           if let Some(rs) = &mut self.render_state { rs.replace_cloud(idx, plan); rs.set_cloud_lines(idx, &d.lines); }
+                           let v = self.app.visible_cad_lines(idx);
+                           if let Some(rs) = &mut self.render_state { rs.replace_cloud(idx, plan); rs.set_cloud_lines(idx, &v); }
                     }
                     self.app.cloud_dirty = false;
                 }
@@ -515,7 +523,8 @@ impl ApplicationHandler for State {
                     for i in 0..self.app.clouds.len() {
                         if let Some(d) = self.app.clouds.get(i) {
                             let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
-                            if let Some(rs) = &mut self.render_state { rs.replace_cloud(i, plan); rs.set_cloud_lines(i, &d.lines); }
+                            let v = self.app.visible_cad_lines(i);
+                            if let Some(rs) = &mut self.render_state { rs.replace_cloud(i, plan); rs.set_cloud_lines(i, &v); }
                         }
                     }
                     self.app.replan_all = false;

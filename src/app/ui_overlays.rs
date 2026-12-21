@@ -124,6 +124,35 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         }
     }
 
+    // 2b. Подписи CAD (TEXT/MTEXT/ATTRIB) поверх сцены.
+    {
+        let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
+        let (sw, sh) = (app.screen_size[0], app.screen_size[1]);
+        let mut tp = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("cad_texts")));
+        tp.set_clip_rect(clip);
+        for i in 0..app.clouds.len() {
+            if !app.visible.get(i).copied().unwrap_or(true) { continue; }
+            for t in app.visible_cad_texts(i) {
+                let c_clip = vp * glam::Vec4::new(t.position[0], t.position[1], t.position[2], 1.0);
+                if c_clip.w <= 0.0 { continue; }
+                let px = (c_clip.x / c_clip.w * 0.5 + 0.5) * sw;
+                let py = (1.0 - (c_clip.y / c_clip.w * 0.5 + 0.5)) * sh;
+                if px < clip.left() || px > clip.right() || py < clip.top() || py > clip.bottom() { continue; }
+                let dist = c_clip.w.abs();
+                if dist > app.camera_distance.max(1.0) * 200.0 { continue; }
+                let col = egui::Color32::from_rgb(
+                    (t.color[0] * 255.0).clamp(0.0, 255.0) as u8,
+                    (t.color[1] * 255.0).clamp(0.0, 255.0) as u8,
+                    (t.color[2] * 255.0).clamp(0.0, 255.0) as u8);
+                let label: String = t.value.replace("\n", " ").chars().take(80).collect();
+                if !label.trim().is_empty() {
+                    let font = egui::FontId::proportional(12.0);
+                    tp.text(egui::pos2(px, py), egui::Align2::LEFT_BOTTOM, label, font, col);
+                }
+            }
+        }
+    }
+
     // 3. Заливка области выделения
     let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("poly_vertices")));
     painter.set_clip_rect(clip);
