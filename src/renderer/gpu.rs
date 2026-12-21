@@ -472,7 +472,13 @@ impl RenderState {
     }
 
     pub fn set_cloud_lines(&mut self, i: usize, lines: &[crate::data::point_cloud::CadLine]) {
-        let v: Vec<LineVertex> = lines.iter().map(|l| seg(Vec3::from(l.start), Vec3::from(l.end), l.color)).collect();
+        let brighten = |c: [f32; 3]| -> [f32; 3] {
+            let lum = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
+            if lum < 0.35 { [1.0, 1.0, 1.0] } else { c }
+        };
+        let v: Vec<LineVertex> = lines.iter()
+            .map(|l| seg(Vec3::from(l.start), Vec3::from(l.end), brighten(l.color)))
+            .collect();
         if i < self.cloud_lines.len() { self.cloud_lines[i] = self.lines_buf(&v); }
     }
 

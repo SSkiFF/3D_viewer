@@ -52,12 +52,16 @@ fn main() {
             res.set_windres_path(&windres);
             res.set_ar_path(&ar);
         }
-        res.set_icon("icon.ico");
+        let icon_path = format!("{}/icon.ico", env!("CARGO_MANIFEST_DIR"));
+        let icon_bytes = std::fs::read(&icon_path).expect("icon.ico missing");
+        assert!(icon_bytes.len() > 6 && icon_bytes[0] == 0 && icon_bytes[1] == 0
+            && icon_bytes[2] == 1 && icon_bytes[3] == 0, "icon.ico is not a valid ICO file");
+        res.set_icon(&icon_path);
         res.set("FileVersion", env!("CARGO_PKG_VERSION"));
         res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
         res.set("ProductName", "3D Point Cloud Viewer by АртЁм!");
         res.set("FileDescription", "3D Point Cloud Viewer by АртЁм!");
         res.set("LegalCopyright", "Copyright (C) 2026");
-        res.compile().unwrap();
+        res.compile().expect("Failed to compile Windows icon resource");
     }
 }

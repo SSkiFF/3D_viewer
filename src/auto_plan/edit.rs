@@ -312,7 +312,9 @@ pub fn apply_requests(app: &mut crate::app::App) {
         app.auto_plan.request_clear_plan = false;
         clear_plan(app);
     }
-    // Синхронизация при смене видимости/цвета слоёв.
+    // Синхронизация слоёв плана только когда есть распознанные/редактируемые линии плана.
+    // Иначе не трогаем линии загруженных DWG/DXF (они приходят из загрузчика).
+    if app.auto_plan.plan_lines.is_empty() { return; }
     let idx = app.active;
     if idx < app.clouds.len() {
         let want = visible_cad_lines(&app.auto_plan);
