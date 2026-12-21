@@ -87,4 +87,4 @@ label = "3D Point Cloud Viewer"
 icon = "@mipmap/ic_launcher"
 
 [package.metadata.android.application.activity]
-orientation = "FullSensor"
+orientation = "fullSensor"
