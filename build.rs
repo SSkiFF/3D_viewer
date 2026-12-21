@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -46,19 +47,8 @@ fn main() {
     println!("cargo:rustc-env=BUILD_DATE={}", build_date());
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        let mut res = winresource::WindowsResource::new();
-        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
-            let windres = std::env::var("WINDRES").unwrap_or_else(|_| "x86_64-w64-mingw32-windres".to_string());
-            let ar = std::env::var("AR").unwrap_or_else(|_| "x86_64-w64-mingw32-ar".to_string());
-            res.set_windres_path(&windres);
-            res.set_ar_path(&ar);
-            // При кросс-сборке без MinGW cargo не сможет собрать ресурсы —
-            // сообщаем понятную причину вместо «No such file or directory».
-            if std::process::Command::new(&windres).arg("--version").output().is_err() {
-                panic!("Для Windows GNU сборки нужен {}, установите mingw-w64 (например, gcc-mingw-w64-x86-64).", windres);
-            }
-        }
-        let icon_path = format!("{}/icon.ico", env!("CARGO_MANIFEST_DIR"));
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let icon_path = manifest_dir.join("icon.ico");
         let icon_bytes = std::fs::read(&icon_path).expect("icon.ico missing");
         assert!(icon_bytes.len() > 6 && icon_bytes[0] == 0 && icon_bytes[1] == 0
             && icon_bytes[2] == 1 && icon_bytes[3] == 0, "icon.ico is not a valid ICO file");
@@ -72,12 +62,47 @@ fn main() {
             if let Some(pos) = want.iter().position(|&x| x == w) { have[pos] = true; }
         }
         assert!(have.iter().all(|&v| v), "icon.ico must contain 16/24/32/48/64/256 px sizes");
-        res.set_icon(&icon_path);
-        res.set("FileVersion", env!("CARGO_PKG_VERSION"));
-        res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
-        res.set("ProductName", "3D Point Cloud Viewer by АртЁм!");
-        res.set("FileDescription", "3D Point Cloud Viewer by АртЁм!");
-        res.set("LegalCopyright", "Copyright (C) 2026");
-        res.compile().expect("Failed to compile Windows icon resource");
+
+        let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set"));
+        let rc_path = out_dir.join("app.rc");
+        let icon_for_rc = icon_path.to_string_lossy().replace('\\', "/");
+        let version = env!("CARGO_PKG_VERSION");
+        let rc = format!(
+            "1 ICON \"{}\"\n\n1 VERSIONINFO\nFILEVERSION 0,2,1,0\nPRODUCTVERSION 0,2,1,0\nFILEOS 0x40004\nFILETYPE 0x1\nBEGIN\n  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904b0\"\n    BEGIN\n      VALUE \"FileVersion\", \"{}\"\n      VALUE \"ProductVersion\", \"{}\"\n      VALUE \"ProductName\", \"3D Point Cloud Viewer by АртЁм!\"\n      VALUE \"FileDescription\", \"3D Point Cloud Viewer by АртЁм!\"\n      VALUE \"LegalCopyright\", \"Copyright (C) 2026\"\n    END\n  END\nEND\n",
+            icon_for_rc, version, version
+        );
+        std::fs::write(&rc_path, rc).expect("failed to write app.rc");
+
+        let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+        if env == "gnu" {
+            let windres = std::env::var("WINDRES").unwrap_or_else(|_| "x86_64-w64-mingw32-windres".to_string());
+            let obj_path = out_dir.join("app_icon.o");
+            let status = std::process::Command::new(&windres)
+                .arg("--input")
+                .arg(&rc_path)
+                .arg("--output")
+                .arg(&obj_path)
+                .arg("--output-format")
+                .arg("coff")
+                .status()
+                .unwrap_or_else(|e| panic!("windres failed to start ({}): {e}. Установите mingw-w64.", windres));
+            assert!(status.success(), "windres failed to compile app.rc (status {:?})", status);
+            println!("cargo:rustc-link-arg={}", obj_path.display());
+        } else if env == "msvc" {
+            let rc_exe = std::env::var("RC").unwrap_or_else(|_| "rc.exe".to_string());
+            let res_path = out_dir.join("app_icon.res");
+            let status = std::process::Command::new(&rc_exe)
+                .arg("/nologo")
+                .arg("/fo")
+                .arg(&res_path)
+                .arg(&rc_path)
+                .status()
+                .unwrap_or_else(|e| panic!("rc.exe failed to start ({rc_exe}): {e}. Установите Windows SDK."));
+            assert!(status.success(), "rc.exe failed to compile app.rc (status {:?})", status);
+            println!("cargo:rustc-link-arg={}", res_path.display());
+        } else {
+            panic!("Unsupported Windows target env '{}' for icon resource", env);
+        }
+        println!("cargo:rerun-if-changed={}", icon_path.display());
     }
 }

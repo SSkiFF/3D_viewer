@@ -40,6 +40,4 @@ codegen-units = 1
 strip = true            # Уменьшение размера бинарника
 panic = "abort" # Уменьшает размер бинарника и ускоряет работу за счет отсутствия unwind-таблиц
 
-[build-dependencies]
-winresource = "0.1"
 

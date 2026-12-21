@@ -192,37 +192,66 @@ if ui.button("💾 Экспорт текущего отображения").clic
 });
 }).response;
 if is_cad && layers_n > 0 {
-let layers_snapshot: Vec<(String, [f32; 3], bool, usize)> = self.clouds[i].cad_layers.iter().enumerate().map(|(k, l)| {
-let vis = self.cad_layer_visible.get(i).and_then(|v| v.get(k).copied()).unwrap_or(l.on);
-(l.name.clone(), l.color, vis, l.count)
-}).collect();
-egui::CollapsingHeader::new(format!("Слои ({}): {}", layers_n, self.clouds[i].name))
-.id_source(egui::Id::new(("cad_layers", i)))
-.default_open(i == self.active)
-.show(ui, |ui| {
+let cloud_name = self.clouds[i].name.clone();
+let layers_meta: Vec<(String, [f32; 3], bool, usize)> = self.clouds[i].cad_layers.iter()
+.map(|l| (l.name.clone(), l.color, l.on, l.count))
+.collect();
+let layer_vis = |app: &Self, k: usize| -> bool {
+app.cad_layer_visible.get(i).and_then(|v| v.get(k).copied())
+    .unwrap_or(layers_meta[k].2)
+};
+let mut all_visible = (0..layers_n).all(|k| layer_vis(self, k));
 let mut any_changed = false;
-for (k, (name, color, mut vis, count)) in layers_snapshot.into_iter().enumerate() {
-ui.horizontal(|ui| {
-let resp = ui.checkbox(&mut vis, "").on_hover_text("Показать/скрыть слой");
-if resp.changed() {
-if let Some(arr) = self.cad_layer_visible.get_mut(i) {
-if k >= arr.len() { arr.resize(layers_n, true); }
-arr[k] = vis;
-}
-any_changed = true;
-}
-Self::swatch(ui, egui::Color32::from_rgb(
-(color[0] * 255.0).clamp(0.0, 255.0) as u8,
-(color[1] * 255.0).clamp(0.0, 255.0) as u8,
-(color[2] * 255.0).clamp(0.0, 255.0) as u8));
-ui.label(format!("{} ({})", name, count));
+let mut set_all: Option<bool> = None;
+let id = egui::Id::new(("cad_layers", i));
+let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+    ui.ctx(), id, i == self.active);
+let header_resp = state.show_header(ui, |ui| {
+    ui.label(format!("Слои ({}): {}", layers_n, cloud_name));
+    if ui.checkbox(&mut all_visible, "")
+        .on_hover_text("Включить / выключить все слои")
+        .changed()
+    {
+        set_all = Some(all_visible);
+    }
 });
+if let Some(all) = set_all {
+    if let Some(arr) = self.cad_layer_visible.get_mut(i) {
+        if arr.len() < layers_n {
+            let defaults: Vec<bool> = layers_meta.iter().map(|m| m.2).collect();
+            arr.extend_from_slice(&defaults[arr.len()..]);
+        }
+        for k in 0..layers_n { arr[k] = all; }
+    }
+    any_changed = true;
 }
+header_resp.body(|ui| {
+    for (k, (name, color, _on, count)) in layers_meta.iter().enumerate() {
+        ui.horizontal(|ui| {
+            let mut vis = layer_vis(self, k);
+            let resp = ui.checkbox(&mut vis, "").on_hover_text("Показать/скрыть слой");
+            if resp.changed() {
+                if let Some(arr) = self.cad_layer_visible.get_mut(i) {
+                    if k >= arr.len() {
+                        let defaults: Vec<bool> = layers_meta.iter().map(|m| m.2).collect();
+                        arr.extend_from_slice(&defaults[arr.len()..]);
+                    }
+                    arr[k] = vis;
+                }
+                any_changed = true;
+            }
+            Self::swatch(ui, egui::Color32::from_rgb(
+                (color[0] * 255.0).clamp(0.0, 255.0) as u8,
+                (color[1] * 255.0).clamp(0.0, 255.0) as u8,
+                (color[2] * 255.0).clamp(0.0, 255.0) as u8));
+            ui.label(format!("{} ({})", name, count));
+        });
+    }
+});
 if any_changed {
-self.cad_lines_dirty = true;
-self.visible[i] = true;
+    self.cad_lines_dirty = true;
+    self.visible[i] = true;
 }
-});
 }
 }
 ui.separator();
