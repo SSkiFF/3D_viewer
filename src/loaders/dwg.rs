@@ -169,6 +169,28 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
         if res.is_err() || lines.len() == before { skipped += 1; }
     }
     lines.retain(|l| l.start.iter().chain(l.end.iter()).all(|c| c.is_finite()));
+    // Если в файле есть большие геодезические/проектные координаты — убираем мусор около (0,0).
+    let georef = lines.iter().any(|l| {
+        l.start[0].abs() > 1000.0 || l.start[1].abs() > 1000.0 || l.end[0].abs() > 1000.0 || l.end[1].abs() > 1000.0
+    });
+    if georef {
+        lines.retain(|l| !(l.start[0].abs() < 1.0 && l.start[1].abs() < 1.0 && l.end[0].abs() < 1.0 && l.end[1].abs() < 1.0));
+    }
+    // Плоские элементы (Z=0) при наличии реальных 3D-отметок подтягиваем к минимальному Z чертежа.
+    let has_real_z = lines.iter().any(|l| l.start[2].abs() > 1e-4 || l.end[2].abs() > 1e-4);
+    let mut flat_z_to_cloud = false;
+    if has_real_z {
+        let min_real_z = lines.iter().flat_map(|l| [l.start[2], l.end[2]]).filter(|z| z.abs() > 1e-4)
+            .fold(f64::MAX, f64::min);
+        if min_real_z.is_finite() {
+            for l in &mut lines {
+                if l.start[2].abs() < 1e-4 { l.start[2] = min_real_z; }
+                if l.end[2].abs() < 1e-4 { l.end[2] = min_real_z; }
+            }
+        }
+    } else if !lines.is_empty() {
+        flat_z_to_cloud = true;
+    }
     let origin = if lines.is_empty() {
         [0.0; 3]
     } else {
@@ -188,6 +210,8 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
         end: [(l.end[0] - origin[0]) as f32, (l.end[1] - origin[1]) as f32, (l.end[2] - origin[2]) as f32],
         color: l.color,
     }).collect();
+    cloud.cad_auto_z = flat_z_to_cloud;
+    cloud.is_cad = true;
     log::info!("DWG loaded: {} lines from {} entities ({} skipped), origin {:?}", cloud.lines.len(), total, skipped, cloud.origin);
     cloud.recalc_bounds();
     Ok(cloud)

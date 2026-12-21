@@ -26,6 +26,10 @@ pub struct PointCloud {
     pub origin: [f64; 3],
     pub octree: Option<PointCloudOctree>,
     pub lines: Vec<CadLine>,
+    /// Чертёж был полностью плоским (Z=0) и ещё ждёт подтяжки к облаку точек
+    pub cad_auto_z: bool,
+    /// Объект загружен из DWG/DXF (векторный чертёж)
+    pub is_cad: bool,
 }
 
 impl PointCloud {
@@ -38,6 +42,8 @@ impl PointCloud {
             origin: [0.0; 3],
             octree: None,
             lines: Vec::new(),
+            cad_auto_z: false,
+            is_cad: false,
         }
     }
     pub fn recalc_bounds(&mut self) {

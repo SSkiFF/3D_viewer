@@ -515,7 +515,7 @@ impl ApplicationHandler for State {
                     for i in 0..self.app.clouds.len() {
                         if let Some(d) = self.app.clouds.get(i) {
                             let plan = plan_tiles(&d.points, d.bounds_min, d.bounds_max);
-                            if let Some(rs) = &mut self.render_state { rs.replace_cloud(i, plan); }
+                            if let Some(rs) = &mut self.render_state { rs.replace_cloud(i, plan); rs.set_cloud_lines(i, &d.lines); }
                         }
                     }
                     self.app.replan_all = false;
@@ -597,6 +597,7 @@ impl ApplicationHandler for State {
                     if rs.pending() > 0 { self.window.request_redraw(); }
                 }
                 
+                self.camera.ortho = self.app.ortho;
                 self.app.view_yaw = self.camera.yaw;
                 self.app.view_pitch = self.camera.pitch;
                 self.app.view_proj = self.camera.build_view_projection_matrix().to_cols_array_2d();

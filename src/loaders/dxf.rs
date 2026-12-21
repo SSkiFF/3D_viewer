@@ -71,6 +71,26 @@ pub fn load_dxf(path: &Path) -> Result<PointCloud> {
         }
     }
 
+    let georef = raw.iter().any(|l| {
+        l.start[0].abs() > 1000.0 || l.start[1].abs() > 1000.0 || l.end[0].abs() > 1000.0 || l.end[1].abs() > 1000.0
+    });
+    if georef {
+        raw.retain(|l| !(l.start[0].abs() < 1.0 && l.start[1].abs() < 1.0 && l.end[0].abs() < 1.0 && l.end[1].abs() < 1.0));
+    }
+    let has_real_z = raw.iter().any(|l| l.start[2].abs() > 1e-4 || l.end[2].abs() > 1e-4);
+    let mut flat_z_to_cloud = false;
+    if has_real_z {
+        let min_real_z = raw.iter().flat_map(|l| [l.start[2], l.end[2]]).filter(|z| z.abs() > 1e-4)
+            .fold(f64::MAX, f64::min);
+        if min_real_z.is_finite() {
+            for l in &mut raw {
+                if l.start[2].abs() < 1e-4 { l.start[2] = min_real_z; }
+                if l.end[2].abs() < 1e-4 { l.end[2] = min_real_z; }
+            }
+        }
+    } else if !raw.is_empty() {
+        flat_z_to_cloud = true;
+    }
     let mut origin = [0.0; 3];
     if !raw.is_empty() {
         let mut mn = [f64::MAX; 3];
@@ -83,6 +103,8 @@ pub fn load_dxf(path: &Path) -> Result<PointCloud> {
         }
         origin = [(mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5];
     }
+    cloud.cad_auto_z = flat_z_to_cloud;
+    cloud.is_cad = true;
     cloud.origin = origin;
     cloud.lines = raw.into_iter().map(|l| CadLine {
         start: [(l.start[0] - origin[0]) as f32, (l.start[1] - origin[1]) as f32, (l.start[2] - origin[2]) as f32],

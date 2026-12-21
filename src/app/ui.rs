@@ -107,6 +107,7 @@ if ui.button("Вписать").clicked() { self.view_cmd = Some(ViewCmd::Fit); }
 if ui.button("Сверху").clicked() { self.view_cmd = Some(ViewCmd::Top); }
 if ui.button("Спереди").clicked() { self.view_cmd = Some(ViewCmd::Front); }
 if ui.button("Изо").clicked() { self.view_cmd = Some(ViewCmd::Iso); }
+if ui.button(if self.ortho { "Орто" } else { "Перспектива" }).on_hover_text("Переключить тип проекции камеры").clicked() { self.ortho = !self.ortho; }
 ui.separator();
 if ui.button("🎨 Раскраска").clicked() { self.show_color_menu = !self.show_color_menu; }
 if ui.button("📊 Состояние").clicked() { self.show_state = !self.show_state; }

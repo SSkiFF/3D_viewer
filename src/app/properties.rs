@@ -103,6 +103,26 @@ row(ui, "Тип", type_str);
                     row(ui, "Память (ОЗУ)", format!("{:.2} ГБ", (n as f64 * 28.0 * 2.0) / (mb * 1024.0)));
                     row(ui, "Память GPU", format!("{:.1} МБ", (n as f64 * 28.0) / mb));
                     ui.label(egui::RichText::new(format!("Файл: {}", fname)).weak().small());
+                    // Блок «Высота DWG/DXF» для активного чертежа.
+                    if self.clouds[idx].is_cad {
+                        ui.separator();
+                        ui.label(egui::RichText::new("Высота DWG/DXF").strong());
+                        let cur_z = self.cloud_real_min_z(idx).unwrap_or(0.0);
+                        let mut z_val = cur_z;
+                        ui.horizontal(|ui| {
+                            ui.label("Z, м");
+                            if ui.add(egui::DragValue::new(&mut z_val).speed(0.01).max_decimals(3)).changed() {
+                                self.set_cloud_real_min_z(idx, z_val);
+                            }
+                        });
+                        let target_cloud_z = self.clouds.iter().enumerate()
+                            .filter(|(j, c)| *j != idx && !c.is_cad && !c.points.is_empty())
+                            .filter_map(|(j, _)| self.cloud_real_min_z(j))
+                            .fold(f64::MAX, f64::min);
+                        if target_cloud_z.is_finite() && ui.button("К низу облака").clicked() {
+                            self.set_cloud_real_min_z(idx, target_cloud_z);
+                        }
+                    }
                     ui.separator();
 
                     ui.label(egui::RichText::new("Вид").strong());

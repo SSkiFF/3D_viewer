@@ -163,6 +163,7 @@ pub struct App {
     /// Скрытые очисткой точки по индексу облака; привязаны к full[cloud]
     pub cleanup_hidden: std::collections::HashSet<usize>,
     pub plan_lines_dirty: bool,
+    pub ortho: bool,
     pub plan_height: f32,
     pub plan_thin: bool,
     pub plan_spacing: f32,
@@ -242,6 +243,7 @@ impl App {
             auto_plan: crate::auto_plan::AutoPlanState::default(),
             cleanup_hidden: std::collections::HashSet::new(),
             plan_lines_dirty: false,
+            ortho: false,
             plan_height: 0.5,
             plan_thin: false,
             plan_spacing: 0.5,
@@ -432,6 +434,55 @@ impl App {
         self.global_offset.map(|v| v.to_array()).unwrap_or([0.0; 3])
     }
 
+    /// Текущая реальная минимальная высота Z облака/чертежа (в мировых координатах).
+    pub fn cloud_real_min_z(&self, i: usize) -> Option<f64> {
+        let c = self.clouds.get(i)?;
+        if c.points.is_empty() && c.lines.is_empty() { return None; }
+        Some(self.real_offset()[2] + c.bounds_min.z as f64)
+    }
+
+    /// Сдвигает по Z только указанный чертёж/облако так, чтобы его минимум Z стал target.
+    pub fn set_cloud_real_min_z(&mut self, i: usize, target: f64) {
+        let Some(cur) = self.cloud_real_min_z(i) else { return; };
+        let delta = target - cur;
+        if delta.abs() < 1e-9 { return; }
+        let df = delta as f32;
+        for c in [&mut self.clouds[i], &mut self.full[i]] {
+            for p in &mut c.points { p.position[2] += df; }
+            for l in &mut c.lines {
+                l.start[2] += df;
+                l.end[2] += df;
+            }
+            c.bounds_min.z += df;
+            c.bounds_max.z += df;
+        }
+        if self.active == i && self.auto_plan.plan_lines.iter().any(|_| true) {
+            for l in &mut self.auto_plan.plan_lines {
+                l.start[2] += df;
+                l.end[2] += df;
+            }
+            self.plan_lines_dirty = true;
+        }
+        self.cloud_dirty = true;
+        self.replan_all = true;
+    }
+
+    /// Автоподтяжка плоского DWG/DXF к нижней отметке облака точек.
+    pub fn auto_align_cad_z(&mut self) {
+        let target = self.clouds.iter().enumerate()
+            .filter(|(_, c)| !c.is_cad && !c.points.is_empty())
+            .filter_map(|(i, _)| self.cloud_real_min_z(i))
+            .fold(f64::MAX, f64::min);
+        if !target.is_finite() { return; }
+        for i in 0..self.clouds.len() {
+            if self.clouds[i].is_cad && self.clouds[i].cad_auto_z {
+                self.set_cloud_real_min_z(i, target);
+                self.clouds[i].cad_auto_z = false;
+                if i < self.full.len() { self.full[i].cad_auto_z = false; }
+            }
+        }
+    }
+
     pub fn add_cloud(&mut self, mut cloud: PointCloud) -> (Vec3, f32) {
         let offset = match self.global_offset {
             Some(o) => o,
@@ -459,6 +510,7 @@ impl App {
         self.active = self.clouds.len() - 1;
         self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
         self.class_visible = [true; 8];
+        self.auto_align_cad_z();
         (c, s)
     }
 

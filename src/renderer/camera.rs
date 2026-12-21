@@ -15,6 +15,7 @@ pub struct Camera {
     pub znear: f32,
     pub zfar: f32,
     pub fly_step: f32,
+    pub ortho: bool,
     mode: DragMode,
     last: (f64, f64),
 }
@@ -24,7 +25,7 @@ impl Camera {
         let mut c = Self {
             eye: Vec3::new(0.0, 0.0, 10.0), target: Vec3::ZERO, distance: 10.0,
             yaw: 0.7, pitch: 0.5, aspect: 1.0, fovy: 45f32.to_radians(),
-            znear: 0.01, zfar: 1e7, fly_step: 1.0, mode: DragMode::None, last: (0.0, 0.0),
+            znear: 0.01, zfar: 1e7, fly_step: 1.0, ortho: false, mode: DragMode::None, last: (0.0, 0.0),
         };
         c.update_eye();
         c
@@ -41,7 +42,13 @@ impl Camera {
 
     pub fn build_view_projection_matrix(&self) -> Mat4 {
         let view = Mat4::look_at_rh(self.eye, self.target, Vec3::Z);
-        let proj = Mat4::perspective_rh(self.fovy, self.aspect.max(0.01), self.znear, self.zfar);
+        let proj = if self.ortho {
+            let half_h = (self.distance.max(0.01) * (self.fovy * 0.5).tan()).max(0.01);
+            let half_w = half_h * self.aspect.max(0.01);
+            Mat4::orthographic_rh(-half_w, half_w, -half_h, half_h, 0.001, self.zfar.max(1e6))
+        } else {
+            Mat4::perspective_rh(self.fovy, self.aspect.max(0.01), self.znear, self.zfar)
+        };
         proj * view
     }
 
@@ -139,6 +146,11 @@ impl Camera {
         self.znear = (self.distance * 0.001).clamp(0.001, 1000.0);
         self.zfar = (self.distance + size * 200.0).max(self.znear * 1000.0);
         self.update_eye();
+    }
+
+    pub fn set_ortho(&mut self, on: bool) {
+        self.ortho = on;
+        if on { self.znear = 0.001; self.zfar = self.zfar.max(1e7); }
     }
 
     pub fn set_orientation(&mut self, yaw_deg: f32, pitch_deg: f32) {
