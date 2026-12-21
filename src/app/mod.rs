@@ -160,6 +160,8 @@ pub struct App {
     pub show_section_axis_dialog: bool,
     pub show_plan_window: bool,
     pub auto_plan: crate::auto_plan::AutoPlanState,
+    /// Скрытые очисткой точки по индексу облака; привязаны к full[cloud]
+    pub cleanup_hidden: std::collections::HashSet<usize>,
     pub plan_height: f32,
     pub plan_thin: bool,
     pub plan_spacing: f32,
@@ -237,6 +239,7 @@ impl App {
             show_section_axis_dialog: false,
             show_plan_window: false,
             auto_plan: crate::auto_plan::AutoPlanState::default(),
+            cleanup_hidden: std::collections::HashSet::new(),
             plan_height: 0.5,
             plan_thin: false,
             plan_spacing: 0.5,

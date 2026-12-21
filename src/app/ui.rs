@@ -671,6 +671,7 @@ self.show_classify_settings = open;
 }
 crate::app::ui_overlays::draw_overlays(self, ctx);
 self.auto_plan.show(ctx);
+crate::auto_plan::cleanup::apply_requests(self);
 crate::app::help::show(self, ctx);
 crate::app::help::show_full(self, ctx);
 }

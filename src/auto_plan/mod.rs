@@ -135,6 +135,12 @@ pub struct AutoPlanState {
     pub status: String,
     pub stage_status: StageStatus,
     pub stage_started: Option<Instant>,
+    /// Индексы точек активного облака, скрытых фильтром очистки
+    pub cleanup_hidden: std::collections::HashSet<usize>,
+    /// Индекс облака, к которому относится cleanup_hidden
+    pub cleanup_cloud: Option<usize>,
+    pub request_run_cleanup: bool,
+    pub request_reset_cleanup: bool,
 }
 
 impl Default for AutoPlanState {
@@ -150,6 +156,10 @@ impl Default for AutoPlanState {
             status: "Готово. Выберите режим и этап.".to_string(),
             stage_status: StageStatus::Idle,
             stage_started: None,
+            cleanup_hidden: std::collections::HashSet::new(),
+            cleanup_cloud: None,
+            request_run_cleanup: false,
+            request_reset_cleanup: false,
         }
     }
 }

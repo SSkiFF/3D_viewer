@@ -38,11 +38,11 @@ impl AutoPlanState {
                         ui.checkbox(&mut self.cleanup.remove_air_noise, "Убирать воздушный шум");
                         ui.horizontal(|ui| {
                             if ui.button("Запустить очистку").clicked() {
-                                let _ = cleanup::run_cleanup(self);
+                                self.request_run_cleanup = true;
                                 self.stage_status = StageStatus::Running("Этап 1: очистка");
                             }
                             if ui.button("Сбросить фильтр (вернуть исходные точки)").clicked() {
-                                let _ = cleanup::reset_cleanup(self);
+                                self.request_reset_cleanup = true;
                                 self.stage_status = StageStatus::Idle;
                             }
                         });
