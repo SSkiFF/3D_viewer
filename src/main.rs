@@ -3,6 +3,7 @@
 mod app;
 mod auto_plan;
 mod data;
+mod segmentation;
 mod loaders;
 mod renderer;
 mod tools;
@@ -530,6 +531,13 @@ impl ApplicationHandler for State {
                     self.app.replan_all = false;
                 }
                 
+                if self.app.seg_walls_dirty {
+                    let idx = self.app.active;
+                    let v = self.app.visible_cad_lines(idx);
+                    if let Some(rs) = &mut self.render_state { rs.set_cloud_lines(idx, &v); }
+                    self.app.seg_walls_dirty = false;
+                }
+
                 if self.app.walls_dirty {
                     if let Some(rs) = &mut self.render_state { rs.update_walls(&self.app.walls); }
                     self.app.walls_dirty = false;

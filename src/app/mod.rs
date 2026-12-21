@@ -149,6 +149,21 @@ pub struct App {
     pub polyline_menu_pos: Option<(f32, f32)>,
     pub(crate) classify_rx: Option<Receiver<Vec<u8>>>,
     pub(crate) load_rx: Option<Receiver<Result<PointCloud, String>>>,
+    pub seg_processing: bool,
+    pub seg_result: Option<crate::segmentation::SegResult>,
+    pub seg_rx: Option<Receiver<crate::segmentation::SegResult>>,
+    pub seg_tolerance: f32,
+    pub seg_merge_gap: f32,
+    pub seg_corner_gap: f32,
+    pub seg_color_mode: bool,
+    pub seg_show_walls: bool,
+    pub seg_show_floor: bool,
+    pub seg_show_ceiling: bool,
+    pub seg_show_other: bool,
+    pub seg_show_frame: bool,
+    pub seg_walls_dirty: bool,
+    pub seg_lines: Vec<crate::data::point_cloud::CadLine>,
+    pub show_segment_panel: bool,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
     pub temp_status_ref: Option<Arc<Mutex<String>>>,
     pub magnifier: magnifier::MagnifierState,
@@ -234,6 +249,11 @@ impl App {
             view_yaw: 0.7, view_pitch: 0.5, pending_removals: Vec::new(),
             show_splash: true, splash_start: Some(Instant::now()),
             show_polyline_menu: false, polyline_menu_pos: None,
+            seg_processing: false, seg_result: None, seg_rx: None,
+            seg_tolerance: 0.03, seg_merge_gap: 3.0, seg_corner_gap: 1.5,
+            seg_color_mode: true, seg_show_walls: true, seg_show_floor: true,
+            seg_show_ceiling: true, seg_show_other: true, seg_show_frame: true,
+            seg_walls_dirty: false, seg_lines: Vec::new(), show_segment_panel: false,
             classify_rx: None, load_rx: None, temp_walls_ref: None, temp_status_ref: None,
             magnifier: magnifier::MagnifierState::default(),
             cursor_screen: None,
@@ -443,14 +463,22 @@ impl App {
 
     pub fn visible_cad_lines(&self, i: usize) -> Vec<crate::data::point_cloud::CadLine> {
         let Some(c) = self.clouds.get(i) else { return Vec::new(); };
-        if c.lines.is_empty() { return Vec::new(); }
         let vis = self.cad_layer_visible.get(i);
         let all_on = vis.map(|v| v.iter().all(|&b| b)).unwrap_or(true);
-        if all_on { return c.lines.clone(); }
-        c.lines.iter().enumerate().filter(|(k, _)| {
-            let layer = c.line_layers.get(*k).copied().unwrap_or(0) as usize;
-            vis.map(|v| v.get(layer).copied().unwrap_or(true)).unwrap_or(true)
-        }).map(|(_, l)| *l).collect()
+        let mut out: Vec<crate::data::point_cloud::CadLine> = if c.lines.is_empty() {
+            Vec::new()
+        } else if all_on {
+            c.lines.clone()
+        } else {
+            c.lines.iter().enumerate().filter(|(k, _)| {
+                let layer = c.line_layers.get(*k).copied().unwrap_or(0) as usize;
+                vis.map(|v| v.get(layer).copied().unwrap_or(true)).unwrap_or(true)
+            }).map(|(_, l)| *l).collect()
+        };
+        if i == self.active && !self.seg_lines.is_empty() {
+            out.extend(self.seg_lines.iter().copied());
+        }
+        out
     }
 
     pub fn visible_cad_texts(&self, i: usize) -> Vec<&crate::data::point_cloud::CadText> {
@@ -537,6 +565,9 @@ impl App {
             }
         }
         self.mono_colors.push(color::MONO_PALETTE[self.clouds.len() % color::MONO_PALETTE.len()]);
+        self.seg_result = None;
+        self.seg_lines.clear();
+        self.seg_walls_dirty = true;
         self.full.push(cloud.clone());
         let layer_vis: Vec<bool> = cloud.cad_layers.iter().map(|l| l.on).collect();
         self.cad_layer_visible.push(layer_vis);

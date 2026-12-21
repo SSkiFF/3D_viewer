@@ -42,6 +42,7 @@ self.is_processing = false;
 }
 ctx.request_repaint();
 }
+self.seg_poll(ctx);
 if self.is_classifying {
 let rx = self.classify_rx.take();
 if let Some(rx) = rx {
@@ -70,7 +71,10 @@ self.request_load(p);
 }
 }
 ui.add_enabled_ui(!self.is_processing && !self.clouds.is_empty(), |ui| {
-if ui.button("🧱 Стены").on_hover_text("Найти стены").clicked() { self.start_wall_detection(); }
+if ui.button("🧱 Стены").on_hover_text("Классификация стен/пола/потолка по плоскостям и сшивка стен").clicked() {
+    self.show_segment_panel = true;
+    self.start_segmentation();
+}
 });
 ui.add_enabled_ui(!self.is_classifying && !self.clouds.is_empty(), |ui| {
 if ui.button("🏷 Классификация").clicked() { self.start_classification(); }
@@ -181,6 +185,7 @@ let resp = ui.selectable_label(self.active == i, n);
 if resp.clicked() && self.active != i {
 self.active = i;
 self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
+self.seg_result = None; self.seg_lines.clear(); self.seg_walls_dirty = true;
 self.reset_select();
 self.reset_section();
 self.rebuild_display();
@@ -602,6 +607,7 @@ egui::FontId::proportional(15.0), egui::Color32::from_rgb(150, 150, 160));
 });
 self.show_slice_window = open;
 }
+self.seg_panel(ctx);
 if self.show_legend {
 let mut open = true;
 egui::Window::new("Легенда")

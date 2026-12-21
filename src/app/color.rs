@@ -67,6 +67,49 @@ impl App {
             o
         };
 
+        // Раскраска по классам сегментации (стены/пол/потолок/прочее) и фильтр видимости классов.
+        let seg_opt = if idx == self.active { self.seg_result.take() } else { None };
+        if let Some(seg) = seg_opt.as_ref() {
+            let mut out: Vec<Point> = Vec::with_capacity(src.points.len());
+            for (i, p) in src.points.iter().enumerate() {
+                let cls = seg.classes.get(i).copied().unwrap_or(crate::segmentation::CLS_OTHER);
+                let vis_ok = match cls {
+                    crate::segmentation::CLS_WALL => self.seg_show_walls,
+                    crate::segmentation::CLS_FLOOR => self.seg_show_floor,
+                    crate::segmentation::CLS_CEILING => self.seg_show_ceiling,
+                    _ => self.seg_show_other,
+                };
+                if !vis_ok { continue; }
+                let mut c = if self.seg_color_mode {
+                    if cls == crate::segmentation::CLS_WALL {
+                        let wid = seg.point_wall.get(i).map(|&pi| {
+                            seg.planes.get(pi as usize).map(|pl| pl.wall_id).unwrap_or(0)
+                        }).unwrap_or(0);
+                        if wid > 0 { crate::segmentation::wall_rgb(wid) } else { crate::segmentation::class_rgb(cls) }
+                    } else {
+                        crate::segmentation::class_rgb(cls)
+                    }
+                } else {
+                    match mode {
+                        ColorMode::Rgb => p.color,
+                        ColorMode::Bright => brighten(p.color),
+                        ColorMode::Height => ramp_for(ramp_kind, (p.position[2] - zmin) / zspan),
+                        ColorMode::Intensity => ramp_for(ramp_kind, (p.intensity / imax).clamp(0.0, 1.0)),
+                        ColorMode::Mono => mc,
+                    }
+                };
+                c = adjust(c);
+                out.push(Point { position: p.position, color: c, intensity: p.intensity });
+            }
+            let origin = src.origin;
+            let d = &mut self.clouds[idx];
+            d.points = out;
+            d.origin = origin;
+            d.recalc_bounds();
+            self.cloud_dirty = true;
+            return;
+        }
+
         let mut pts: Vec<Point> = Vec::with_capacity(src.points.len());
         for (i, p) in src.points.iter().enumerate() {
             let cl = if classified { self.classes.get(i).copied().unwrap_or(3) as usize } else { 0usize };
