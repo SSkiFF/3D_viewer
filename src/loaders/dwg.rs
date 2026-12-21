@@ -169,12 +169,39 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
         if res.is_err() || lines.len() == before { skipped += 1; }
     }
     lines.retain(|l| l.start.iter().chain(l.end.iter()).all(|c| c.is_finite()));
-    // Если в файле есть большие геодезические/проектные координаты — убираем мусор около (0,0).
     let georef = lines.iter().any(|l| {
         l.start[0].abs() > 1000.0 || l.start[1].abs() > 1000.0 || l.end[0].abs() > 1000.0 || l.end[1].abs() > 1000.0
     });
+    let mut robust_center: Option<(f64, f64)> = None;
     if georef {
-        lines.retain(|l| !(l.start[0].abs() < 1.0 && l.start[1].abs() < 1.0 && l.end[0].abs() < 1.0 && l.end[1].abs() < 1.0));
+        // Робастный центр по медиане координат вершин, не привязанных к (0,0).
+        let mut xs: Vec<f64> = Vec::new();
+        let mut ys: Vec<f64> = Vec::new();
+        for l in &lines {
+            for p in [l.start, l.end] {
+                if !(p[0].abs() < 10.0 && p[1].abs() < 10.0) {
+                    xs.push(p[0]);
+                    ys.push(p[1]);
+                }
+            }
+        }
+        let median = |v: &mut Vec<f64>| -> f64 {
+            if v.is_empty() { return 0.0; }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            v[v.len() / 2]
+        };
+        let cx = median(&mut xs);
+        let cy = median(&mut ys);
+        robust_center = Some((cx, cy));
+        // Отбрасываем отрезки с вершиной около (0,0) или оторванные > 50 км от центра.
+        lines.retain(|l| {
+            let good = |p: [f64; 3]| {
+                !(p[0].abs() < 10.0 && p[1].abs() < 10.0)
+                    && (p[0] - cx).abs() <= 50_000.0
+                    && (p[1] - cy).abs() <= 50_000.0
+            };
+            good(l.start) && good(l.end)
+        });
     }
     // Плоские элементы (Z=0) при наличии реальных 3D-отметок подтягиваем к минимальному Z чертежа.
     let has_real_z = lines.iter().any(|l| l.start[2].abs() > 1e-4 || l.end[2].abs() > 1e-4);
@@ -202,7 +229,8 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
                 mx[k] = mx[k].max(l.start[k]).max(l.end[k]);
             }
         }
-        [(mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5]
+        let (ox, oy) = robust_center.unwrap_or(((mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5));
+        [ox, oy, (mn[2] + mx[2]) * 0.5]
     };
     cloud.origin = origin;
     cloud.lines = lines.into_iter().map(|l| CadLine {

@@ -74,8 +74,34 @@ pub fn load_dxf(path: &Path) -> Result<PointCloud> {
     let georef = raw.iter().any(|l| {
         l.start[0].abs() > 1000.0 || l.start[1].abs() > 1000.0 || l.end[0].abs() > 1000.0 || l.end[1].abs() > 1000.0
     });
+    let mut robust_center: Option<(f64, f64)> = None;
     if georef {
-        raw.retain(|l| !(l.start[0].abs() < 1.0 && l.start[1].abs() < 1.0 && l.end[0].abs() < 1.0 && l.end[1].abs() < 1.0));
+        let mut xs: Vec<f64> = Vec::new();
+        let mut ys: Vec<f64> = Vec::new();
+        for l in &raw {
+            for p in [l.start, l.end] {
+                if !(p[0].abs() < 10.0 && p[1].abs() < 10.0) {
+                    xs.push(p[0]);
+                    ys.push(p[1]);
+                }
+            }
+        }
+        let median = |v: &mut Vec<f64>| -> f64 {
+            if v.is_empty() { return 0.0; }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            v[v.len() / 2]
+        };
+        let cx = median(&mut xs);
+        let cy = median(&mut ys);
+        robust_center = Some((cx, cy));
+        raw.retain(|l| {
+            let good = |p: [f64; 3]| {
+                !(p[0].abs() < 10.0 && p[1].abs() < 10.0)
+                    && (p[0] - cx).abs() <= 50_000.0
+                    && (p[1] - cy).abs() <= 50_000.0
+            };
+            good(l.start) && good(l.end)
+        });
     }
     let has_real_z = raw.iter().any(|l| l.start[2].abs() > 1e-4 || l.end[2].abs() > 1e-4);
     let mut flat_z_to_cloud = false;
@@ -101,7 +127,8 @@ pub fn load_dxf(path: &Path) -> Result<PointCloud> {
                 mx[k] = mx[k].max(l.start[k]).max(l.end[k]);
             }
         }
-        origin = [(mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5];
+        let (ox, oy) = robust_center.unwrap_or(((mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5));
+        origin = [ox, oy, (mn[2] + mx[2]) * 0.5];
     }
     cloud.cad_auto_z = flat_z_to_cloud;
     cloud.is_cad = true;

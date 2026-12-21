@@ -398,6 +398,7 @@ impl App {
 
     fn cloud_abs_center(cloud: &PointCloud) -> DVec3 {
         let o = DVec3::new(cloud.origin[0], cloud.origin[1], cloud.origin[2]);
+        if cloud.is_cad { return o; }
         if cloud.points.is_empty() && cloud.lines.is_empty() { return o; }
         let (mn, mx) = (cloud.bounds_min, cloud.bounds_max);
         o + DVec3::new(

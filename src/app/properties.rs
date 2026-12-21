@@ -107,6 +107,15 @@ row(ui, "Тип", type_str);
                     if self.clouds[idx].is_cad {
                         ui.separator();
                         ui.label(egui::RichText::new("Высота DWG/DXF").strong());
+                        let (nlines, bmin, bmax) = {
+                            let c = &self.clouds[idx];
+                            (c.lines.len(), c.bounds_min, c.bounds_max)
+                        };
+                        let real_min = [bmin.x as f64 + offset[0], bmin.y as f64 + offset[1], bmin.z as f64 + offset[2]];
+                        let real_max = [bmax.x as f64 + offset[0], bmax.y as f64 + offset[1], bmax.z as f64 + offset[2]];
+                        row(ui, "Линий/примитивов", format!("{}", nlines));
+                        row(ui, "Min X/Y/Z", format!("{:.3}  {:.3}  {:.3}", real_min[0], real_min[1], real_min[2]));
+                        row(ui, "Max X/Y/Z", format!("{:.3}  {:.3}  {:.3}", real_max[0], real_max[1], real_max[2]));
                         let cur_z = self.cloud_real_min_z(idx).unwrap_or(0.0);
                         let mut z_val = cur_z;
                         ui.horizontal(|ui| {
