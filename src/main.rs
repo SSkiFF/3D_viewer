@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 #![allow(deprecated)]
 mod app;
+mod auto_plan;
 mod data;
 mod loaders;
 mod renderer;

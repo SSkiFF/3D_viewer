@@ -113,6 +113,7 @@ if ui.button("📊 Состояние").clicked() { self.show_state = !self.show
 if ui.button("🗂 Легенда").clicked() { self.show_legend = !self.show_legend; }
 if ui.button("📋 Свойства").clicked() { self.show_props = !self.show_props; }
 if ui.button("🗺 План").clicked() { self.show_plan_window = !self.show_plan_window; }
+if ui.button("🗺 Авто-план").clicked() { self.auto_plan.open = !self.auto_plan.open; }
 if ui.button("📖 Справка").clicked() { self.show_help = !self.show_help; }
 if ui.button("📗 Полная справка").clicked() { self.show_full_help = !self.show_full_help; }
 });
@@ -669,6 +670,7 @@ self.classify_params = crate::tools::classify::ClassifyParams::default();
 self.show_classify_settings = open;
 }
 crate::app::ui_overlays::draw_overlays(self, ctx);
+self.auto_plan.show(ctx);
 crate::app::help::show(self, ctx);
 crate::app::help::show_full(self, ctx);
 }
