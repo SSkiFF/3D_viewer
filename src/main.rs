@@ -4,6 +4,7 @@ mod app;
 mod auto_plan;
 mod data;
 mod segmentation;
+mod stl_walls;
 mod loaders;
 mod renderer;
 mod tools;

@@ -244,6 +244,7 @@ impl App {
                 if ui.button("💾 Экспортировать только видимые классы (LAS/TXT)").clicked() {
                     self.export_segmentation_visible();
                 }
+                self.stl_export_section(ui);
             });
         self.show_segment_panel = open;
     }
