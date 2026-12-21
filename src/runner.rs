@@ -923,6 +923,7 @@ impl ApplicationHandler for State {
 
 #[cfg(target_os = "windows")]
 fn apply_windows_icon(window: &winit::window::Window) {
+    use wgpu::raw_window_handle::HasWindowHandle;
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     type Hwnd = *mut c_void;
@@ -949,7 +950,7 @@ fn apply_windows_icon(window: &winit::window::Window) {
     const LR_DEFAULTSIZE: u32 = 0x0040;
     let Ok(handle) = window.window_handle() else { return; };
     let raw = handle.as_raw();
-    if let winit::raw_window_handle::RawWindowHandle::Win32(h) = raw {
+    if let wgpu::raw_window_handle::RawWindowHandle::Win32(h) = raw {
         let hwnd = h.hwnd.get() as Hwnd;
         if hwnd.is_null() { return; }
         unsafe {

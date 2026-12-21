@@ -89,19 +89,19 @@ jobs:
         # затем выровнять и подписать тем же debug-ключом.
         if command -v zipalign >/dev/null 2>&1 && command -v apksigner >/dev/null 2>&1; then
           python3 - "$APK" <<'PY'
-import sys, zipfile, os
-apk = sys.argv[1]
-tmp = apk + ".packed"
-with zipfile.ZipFile(apk, "r") as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
-    for item in zin.infolist():
-        data = zin.read(item.filename)
-        # .so и resources.arsc не сжимаем повторно — только обычные сжимаемые
-        if item.filename.endswith(".so") or item.filename == "resources.arsc":
-            zout.writestr(item, data, compress_type=zipfile.ZIP_STORED)
-        else:
-            zout.writestr(item, data, compress_type=zipfile.ZIP_DEFLATED)
-os.replace(tmp, apk)
-PY
+        import sys, zipfile, os
+        apk = sys.argv[1]
+        tmp = apk + ".packed"
+        with zipfile.ZipFile(apk, "r") as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                # .so и resources.arsc не сжимаем повторно — только обычные сжимаемые
+                if item.filename.endswith(".so") or item.filename == "resources.arsc":
+                    zout.writestr(item, data, compress_type=zipfile.ZIP_STORED)
+                else:
+                    zout.writestr(item, data, compress_type=zipfile.ZIP_DEFLATED)
+        os.replace(tmp, apk)
+        PY
           zipalign -f -p 4 "$APK" "${APK}.aligned"
           apksigner sign --ks "$GITHUB_WORKSPACE/debug.keystore" \
             --ks-pass pass:android --key-pass pass:android \
