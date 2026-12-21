@@ -654,7 +654,10 @@ fn main() -> anyhow::Result<()> {
     
     let event_loop = EventLoop::new()?;
     let attrs = Window::default_attributes()
-    .with_title(format!("3D Point Cloud Viewer v{}", env!("CARGO_PKG_VERSION")))
+    .with_title(format!(
+        "3D Point Cloud Viewer v{} ({} от {})",
+        env!("CARGO_PKG_VERSION"), env!("BUILD_NUMBER"), env!("BUILD_DATE")
+    ))
         .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
     
     #[cfg(windows)]
