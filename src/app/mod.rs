@@ -162,6 +162,7 @@ pub struct App {
     pub auto_plan: crate::auto_plan::AutoPlanState,
     /// Скрытые очисткой точки по индексу облака; привязаны к full[cloud]
     pub cleanup_hidden: std::collections::HashSet<usize>,
+    pub plan_lines_dirty: bool,
     pub plan_height: f32,
     pub plan_thin: bool,
     pub plan_spacing: f32,
@@ -240,6 +241,7 @@ impl App {
             show_plan_window: false,
             auto_plan: crate::auto_plan::AutoPlanState::default(),
             cleanup_hidden: std::collections::HashSet::new(),
+            plan_lines_dirty: false,
             plan_height: 0.5,
             plan_thin: false,
             plan_spacing: 0.5,

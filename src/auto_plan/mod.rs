@@ -6,6 +6,12 @@ pub mod ui;
 
 use std::time::Instant;
 
+pub const COL_WALL: [f32; 3] = [1.0, 0.25, 0.25];
+pub const COL_FENCE: [f32; 3] = [1.0, 0.9, 0.15];
+pub const COL_STAIR: [f32; 3] = [1.0, 0.55, 0.1];
+pub const COL_WINDOW: [f32; 3] = [0.25, 0.85, 1.0];
+pub const COL_DOOR: [f32; 3] = [0.2, 0.95, 0.35];
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ScanMode {
     Outdoor,
@@ -109,11 +115,11 @@ pub struct PlanLayers {
 impl Default for PlanLayers {
     fn default() -> Self {
         Self {
-            walls: LayerState { name: "Стены", visible: true, color: [1.0, 0.85, 0.3], count: 0 },
-            fences: LayerState { name: "Заборы", visible: true, color: [0.65, 0.45, 0.25], count: 0 },
-            stairs: LayerState { name: "Лестницы", visible: true, color: [0.55, 0.8, 1.0], count: 0 },
-            windows: LayerState { name: "Окна", visible: true, color: [0.3, 0.9, 1.0], count: 0 },
-            doors: LayerState { name: "Двери", visible: true, color: [1.0, 0.45, 0.35], count: 0 },
+            walls: LayerState { name: "Стены", visible: true, color: [1.0, 0.25, 0.25], count: 0 },
+            fences: LayerState { name: "Заборы", visible: true, color: [1.0, 0.9, 0.15], count: 0 },
+            stairs: LayerState { name: "Лестницы", visible: true, color: [1.0, 0.55, 0.1], count: 0 },
+            windows: LayerState { name: "Окна", visible: true, color: [0.25, 0.85, 1.0], count: 0 },
+            doors: LayerState { name: "Двери", visible: true, color: [0.2, 0.95, 0.35], count: 0 },
         }
     }
 }
@@ -141,6 +147,8 @@ pub struct AutoPlanState {
     pub cleanup_cloud: Option<usize>,
     pub request_run_cleanup: bool,
     pub request_reset_cleanup: bool,
+    pub request_outdoor: bool,
+    pub request_indoor: bool,
 }
 
 impl Default for AutoPlanState {
@@ -160,6 +168,8 @@ impl Default for AutoPlanState {
             cleanup_cloud: None,
             request_run_cleanup: false,
             request_reset_cleanup: false,
+            request_outdoor: false,
+            request_indoor: false,
         }
     }
 }
@@ -170,4 +180,16 @@ impl AutoPlanState {
         self.status = msg;
         self.stage_started = Some(Instant::now());
     }
+}
+
+/// Записывает найденные линии плана в активное облако и сразу отправляет в GPU.
+pub fn set_plan_lines(app: &mut crate::app::App, idx: usize, lines: Vec<crate::data::point_cloud::CadLine>) {
+    if idx >= app.clouds.len() { return; }
+    app.clouds[idx].lines = lines;
+    app.plan_lines_dirty = true;
+}
+
+pub fn apply_requests(app: &mut crate::app::App) {
+    outdoor::apply_request(app);
+    indoor::apply_request(app);
 }

@@ -209,6 +209,7 @@ pub fn apply_requests(app: &mut crate::app::App) {
 }
 
 /// Заглушки совместимости (используются только внутренне).
+#[allow(dead_code)]
 pub fn run_cleanup(state: &mut AutoPlanState) -> String {
     let msg = format!(
         "Очистка: радиус {:.2} м, мин. точек {}, авто/люди {}, воздушный шум {}",
@@ -221,6 +222,7 @@ pub fn run_cleanup(state: &mut AutoPlanState) -> String {
     msg
 }
 
+#[allow(dead_code)]
 pub fn reset_cleanup(state: &mut AutoPlanState) -> String {
     state.cleanup_hidden.clear();
     state.cleanup_cloud = None;

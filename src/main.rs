@@ -483,6 +483,13 @@ impl ApplicationHandler for State {
                     if let Some(rs) = &mut self.render_state { for i in rem { rs.remove_cloud(i); } }
                 }
                 
+                if self.app.plan_lines_dirty {
+                    let idx = self.app.active;
+                    if let Some(d) = self.app.clouds.get(idx) {
+                        if let Some(rs) = &mut self.render_state { rs.set_cloud_lines(idx, &d.lines); }
+                    }
+                    self.app.plan_lines_dirty = false;
+                }
                 if self.app.cloud_dirty {
                     let idx = self.app.active;
                     if let Some(d) = self.app.clouds.get(idx) {

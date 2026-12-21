@@ -62,7 +62,7 @@ impl AutoPlanState {
                                         .speed(0.05).range(0.1..=20.0));
                                 });
                                 if ui.button("Найти объекты топосъёмки").clicked() {
-                                    let _ = outdoor::run_outdoor_detection(self);
+                                    self.request_outdoor = true;
                                     self.stage_status = StageStatus::Running("Этап 2: топосъёмка");
                                 }
                             }
@@ -79,7 +79,7 @@ impl AutoPlanState {
                                 });
                                 ui.checkbox(&mut self.indoor.align_90, "Выравнивать углы (90°)");
                                 if ui.button("Построить контур помещения, окна и двери").clicked() {
-                                    let _ = indoor::run_indoor_detection(self);
+                                    self.request_indoor = true;
                                     self.stage_status = StageStatus::Running("Этап 2: помещение");
                                 }
                             }
