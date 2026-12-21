@@ -39,6 +39,38 @@ fn build_date() -> String {
     format!("{:02}.{:02}.{:04}", d, m, y)
 }
 
+
+/// Ищет rc.exe: переменная RC, PATH, затем Windows Kits (x64).
+fn find_rc_exe() -> Option<std::ffi::OsString> {
+    if let Ok(p) = std::env::var("RC") {
+        if std::path::Path::new(&p).exists() { return Some(p.into()); }
+    }
+    if let Ok(out) = Command::new("where").arg("rc.exe").output() {
+        if out.status.success() {
+            if let Some(line) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                let line = line.trim();
+                if !line.is_empty() && std::path::Path::new(line).exists() { return Some(line.into()); }
+            }
+        }
+    }
+    for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Ok(base) = std::env::var(var) {
+            let kits = std::path::Path::new(&base).join("Windows Kits").join("10").join("bin");
+            if let Ok(rd) = std::fs::read_dir(&kits) {
+                let mut versions: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+                versions.sort();
+                for v in versions.into_iter().rev() {
+                    for arch in ["x64", "x86"] {
+                        let cand = v.join(arch).join("rc.exe");
+                        if cand.exists() { return Some(cand.into_os_string()); }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=icon.ico");
@@ -89,7 +121,7 @@ fn main() {
             assert!(status.success(), "windres failed to compile app.rc (status {:?})", status);
             println!("cargo:rustc-link-arg={}", obj_path.display());
         } else if env == "msvc" {
-            let rc_exe = std::env::var("RC").unwrap_or_else(|_| "rc.exe".to_string());
+            let rc_exe = find_rc_exe().expect("rc.exe not found (install Windows SDK / VS Build Tools)");
             let res_path = out_dir.join("app_icon.res");
             let status = std::process::Command::new(&rc_exe)
                 .arg("/nologo")
@@ -97,7 +129,7 @@ fn main() {
                 .arg(&res_path)
                 .arg(&rc_path)
                 .status()
-                .unwrap_or_else(|e| panic!("rc.exe failed to start ({rc_exe}): {e}. Установите Windows SDK."));
+                .unwrap_or_else(|e| panic!("attempted to execute rc.exe at {rc_exe:?}: {e}"));
             assert!(status.success(), "rc.exe failed to compile app.rc (status {:?})", status);
             println!("cargo:rustc-link-arg={}", res_path.display());
         } else {
