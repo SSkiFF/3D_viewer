@@ -5,6 +5,7 @@ mod auto_plan;
 mod data;
 mod segmentation;
 mod stl_walls;
+mod stl_smooth;
 mod loaders;
 mod renderer;
 mod tools;

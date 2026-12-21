@@ -118,6 +118,7 @@ if ui.button("📊 Состояние").clicked() { self.show_state = !self.show
 if ui.button("🗂 Легенда").clicked() { self.show_legend = !self.show_legend; }
 if ui.button("📋 Свойства").clicked() { self.show_props = !self.show_props; }
 if ui.button("🗺 План").clicked() { self.show_plan_window = !self.show_plan_window; }
+if ui.button("🗿 Гладкий STL").on_hover_text("Гладкий STL для памятников/мостов").clicked() { self.show_smooth_panel = !self.show_smooth_panel; }
 if ui.button("🗺 Авто-план").clicked() { self.auto_plan.open = !self.auto_plan.open; }
 if ui.button("📖 Справка").clicked() { self.show_help = !self.show_help; }
 if ui.button("📗 Полная справка").clicked() { self.show_full_help = !self.show_full_help; }
@@ -608,6 +609,7 @@ egui::FontId::proportional(15.0), egui::Color32::from_rgb(150, 150, 160));
 self.show_slice_window = open;
 }
 self.seg_panel(ctx);
+self.smooth_panel(ctx);
 if self.show_legend {
 let mut open = true;
 egui::Window::new("Легенда")

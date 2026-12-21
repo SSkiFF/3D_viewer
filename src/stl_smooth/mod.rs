@@ -1,0 +1,166 @@
+pub mod voxel_sdf;
+pub mod marching_cubes;
+pub mod smoothing;
+pub mod ui;
+mod mc_tables;
+
+use crate::stl_walls::mesh::{tri_normal, Tri};
+use crate::stl_walls::writer::write_binary_stl;
+
+/// Параметры генерации гладкого STL из облака точек.
+#[derive(Clone, Copy, Debug)]
+pub struct SmoothParams {
+    /// Разрешение сетки по максимальной оси: 128 / 192 / 256.
+    pub resolution: usize,
+    /// Степень сглаживания/усреднения: 1..10.
+    pub smooth: usize,
+    /// Раздутие изоповерхности (толщина оболочки), мм в модели.
+    pub inflate_mm: f32,
+    /// Целевой максимальный размер модели на столе, мм (0 — не задан, используется масштаб).
+    pub target_mm: f32,
+    /// Масштаб: 1 метр реального мира -> столько мм (1:100 -> 10.0; 1:1 -> 1000.0).
+    pub mm_per_meter: f32,
+}
+
+impl Default for SmoothParams {
+    fn default() -> Self {
+        Self { resolution: 192, smooth: 5, inflate_mm: 0.0, target_mm: 0.0, mm_per_meter: 10.0 }
+    }
+}
+
+pub fn scale_mm_per_meter(denom: f32) -> f32 {
+    if denom <= 0.0 || (denom - 1.0).abs() < 1e-6 { 1000.0 } else { 1000.0 / denom }
+}
+
+pub struct SmoothResult {
+    /// Треугольники в миллиметрах, сдвинутые в локальный ноль.
+    pub tris: Vec<Tri>,
+    pub size_mm: [f32; 3],
+    pub points_used: usize,
+}
+
+/// Строит гладкую замкнутую модель по видимым точкам облака.
+pub fn build_smooth_model(points: &[[f32; 3]], params: &SmoothParams) -> SmoothResult {
+    // Раздутие переводим в воксели: грубая оценка — воксель ~ размер/256.
+    let mut mn = [f32::MAX; 3];
+    let mut mx = [f32::MIN; 3];
+    for p in points {
+        for k in 0..3 { mn[k] = mn[k].min(p[k]); mx[k] = mx[k].max(p[k]); }
+    }
+    if points.is_empty() { mn = [0.0; 3]; mx = [0.0; 3]; }
+    let max_ext = (0..3).map(|k| mx[k] - mn[k]).fold(0.0f32, f32::max).max(1e-4);
+    let est_voxel_m = max_ext / (params.resolution.max(32) as f32);
+    // inflate_mm задан в мм модели; переводим в метры реального мира и в воксели.
+    let inflate_m = params.inflate_mm / params.mm_per_meter.max(1e-3);
+    let inflate_vox = if params.inflate_mm > 0.0 { (inflate_m / est_voxel_m.max(1e-6)).clamp(0.0, 4.0) } else { 0.0 };
+
+    let field = voxel_sdf::build_field(points, params.resolution, params.smooth, inflate_vox);
+    let mut tris = marching_cubes::extract(&field, 0.5);
+    tris = smoothing::taubin_smooth(&tris, params.smooth);
+    smoothing::ensure_outward_normals(&mut tris);
+
+    // Перевод в мм выбранным масштабом.
+    let mut s = params.mm_per_meter.max(1e-6);
+    if s != 1.0 {
+        for t in tris.iter_mut() {
+            for p in [&mut t.a, &mut t.b, &mut t.c] {
+                p[0] *= s; p[1] *= s; p[2] *= s;
+            }
+        }
+    }
+    // Если задан целевой максимальный размер — точно подгоняем уже готовую сетку.
+    if params.target_mm > 0.5 {
+        let mut lo = [f32::MAX; 3];
+        let mut hi = [f32::MIN; 3];
+        for t in &tris {
+            for p in [t.a, t.b, t.c] {
+                for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); }
+            }
+        }
+        let cur_max = if tris.is_empty() { 0.0 } else {
+            (0..3).map(|k| hi[k] - lo[k]).fold(0.0f32, f32::max)
+        };
+        if cur_max > 1e-6 {
+            let k = params.target_mm / cur_max;
+            for t in tris.iter_mut() {
+                for p in [&mut t.a, &mut t.b, &mut t.c] {
+                    p[0] *= k; p[1] *= k; p[2] *= k;
+                }
+            }
+        }
+    }
+    // Сдвиг в локальный ноль (min = 0 по всем осям).
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [f32::MIN; 3];
+    for t in &tris {
+        for p in [t.a, t.b, t.c] {
+            for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); }
+        }
+    }
+    if tris.is_empty() { lo = [0.0; 3]; hi = [0.0; 3]; }
+    for t in tris.iter_mut() {
+        for p in [&mut t.a, &mut t.b, &mut t.c] {
+            for k in 0..3 { p[k] -= lo[k]; }
+        }
+    }
+    let size_mm = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    let _ = max_ext;
+    SmoothResult { tris, size_mm, points_used: points.len() }
+}
+
+/// Запись результата через общий бинарный STL-экспортёр (без дублирования кода).
+pub fn save_smooth_stl(path: &std::path::Path, tris: &[Tri]) -> std::io::Result<()> {
+    write_binary_stl(path, tris)
+}
+
+pub fn preview(tris: &[Tri]) -> [f32; 3] {
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [f32::MIN; 3];
+    for t in tris {
+        for p in [t.a, t.b, t.c] {
+            for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); }
+        }
+    }
+    if tris.is_empty() { return [0.0; 3]; }
+    let _ = tri_normal(&tris[0]);
+    [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sphere_produces_watertight_smooth_mesh() {
+        let mut pts = Vec::new();
+        let r = 1.0f32;
+        for i in 0..24 {
+            let th = std::f32::consts::PI * (i as f32 + 0.5) / 24.0;
+            for j in 0..48 {
+                let ph = 2.0 * std::f32::consts::PI * j as f32 / 48.0;
+                pts.push([r * th.sin() * ph.cos(), r * th.sin() * ph.sin(), r * th.cos()]);
+            }
+        }
+        let params = SmoothParams { resolution: 64, smooth: 3, inflate_mm: 0.0, target_mm: 100.0, mm_per_meter: 10.0 };
+        let res = build_smooth_model(&pts, &params);
+        assert!(res.tris.len() > 100, "tris {}", res.tris.len());
+        assert!((res.size_mm[0] - 100.0).abs() < 5.0, "size {:?}", res.size_mm);
+        // Сдвиг в ноль: минимум по осям == 0.
+        let mut lo = [f32::MAX; 3];
+        for t in &res.tris { for p in [t.a, t.b, t.c] { for k in 0..3 { lo[k] = lo[k].min(p[k]); } } }
+        for k in 0..3 { assert!(lo[k].abs() < 1e-4, "min {:?}", lo); }
+        // Замкнутость: каждое ребро встречается ровно дважды (по числу треугольников).
+        use std::collections::HashMap;
+        let mut edges: HashMap<((i64,i64,i64),(i64,i64,i64)), u32> = HashMap::new();
+        let q = |p: [f32;3]| ((p[0]*1e3) as i64, (p[1]*1e3) as i64, (p[2]*1e3) as i64);
+        for t in &res.tris {
+            let (a,b,c) = (q(t.a), q(t.b), q(t.c));
+            for (u,v) in [(a,b),(b,c),(c,a)] {
+                let key = if u <= v { (u,v) } else { (v,u) };
+                *edges.entry(key).or_insert(0) += 1;
+            }
+        }
+        let bad = edges.values().filter(|&&c| c != 2).count();
+        assert_eq!(bad, 0, "non-manifold edges: {} of {}", bad, edges.len());
+    }
+}
