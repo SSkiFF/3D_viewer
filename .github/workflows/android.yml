@@ -25,19 +25,25 @@ jobs:
         distribution: temurin
         java-version: 17
 
-    - name: Setup Android SDK
-      uses: android-actions/setup-android@v3
-
-    - name: Install Android platform, build-tools and NDK
+    - name: Configure Android SDK/NDK
       run: |
-        sdkmanager --install \
-          "platform-tools" \
-          "platforms;android-34" \
-          "build-tools;34.0.0" \
-          "ndk;26.1.10909125"
-        echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/26.1.10909125" >> $GITHUB_ENV
-        echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/26.1.10909125" >> $GITHUB_ENV
-        echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/26.1.10909125" >> $GITHUB_ENV
+        SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+        NDK="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-$SDK/ndk/27.3.13750724}}"
+        if [ ! -d "$SDK/platforms/android-34" ] || [ ! -d "$SDK/build-tools" ] || [ ! -d "$NDK" ]; then
+          SDKMANAGER=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses || true
+            yes | "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "ndk;27.3.13750724" || true
+            if [ ! -d "$NDK" ] && [ -d "$SDK/ndk/27.3.13750724" ]; then NDK="$SDK/ndk/27.3.13750724"; fi
+          fi
+        fi
+        echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
+        echo "ANDROID_SDK_ROOT=$SDK" >> $GITHUB_ENV
+        echo "ANDROID_NDK_ROOT=$NDK" >> $GITHUB_ENV
+        echo "ANDROID_NDK_HOME=$NDK" >> $GITHUB_ENV
+        echo "NDK_HOME=$NDK" >> $GITHUB_ENV
+        echo "SDK=$SDK"; echo "NDK=$NDK"
+        ls "$SDK/platforms" | head; ls "$SDK/build-tools" | head
 
     - name: Install Rust toolchain (Android target)
       uses: dtolnay/rust-toolchain@stable
