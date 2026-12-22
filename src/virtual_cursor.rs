@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 
-pub const PUCK_RADIUS: f32 = 25.0;
+pub const PUCK_RADIUS: f32 = 26.0;
 const DOCK_RADIUS: f32 = 40.0;
 const CORNER_MARGIN: f32 = 14.0;
 const TAP_MAX_MS: u128 = 300;
@@ -96,9 +96,12 @@ fn clamp_to_screen(st: &mut State, p: Pos2) {
     st.pos = Pos2::new(p.x.clamp(min_x, max_x), p.y.clamp(min_y, max_y));
 }
 
-/// Кончик стрелки (верхний левый край шайбы) в логических пикселях.
+/// Смещение острия стрелки относительно центра шайбы (вверх-влево под 45°).
+pub const TIP_OFFSET: Vec2 = Vec2::new(-38.0, -38.0);
+
+/// Остриё стрелки в логических пикселях: шайба под пальцем, стрелка снаружи.
 fn tip_of(pos: Pos2) -> Pos2 {
-    Pos2::new(pos.x - PUCK_RADIUS * 0.78, pos.y - PUCK_RADIUS * 0.78)
+    Pos2::new(pos.x + TIP_OFFSET.x, pos.y + TIP_OFFSET.y)
 }
 
 /// Текущий кончик стрелки в логических координатах.
@@ -284,9 +287,9 @@ pub fn show(ctx: &egui::Context, is_mobile: bool) {
     // Внутренняя точка-центр.
     painter.circle_filled(pos, 4.0, border);
 
-    // Стрелка-указатель: кончик в верхнем левом краю шайбы.
+    // Стрелка-указатель: остриё снаружи, хвост стыкуется с верхним левым краем шайбы.
     let tip = tip_of(pos);
-    let s = 1.15_f32;
+    let s = 1.35_f32;
     let pts: Vec<Pos2> = [
         (0.0, 0.0), (0.0, 16.0), (4.3, 12.0), (7.6, 19.0), (10.4, 17.7), (7.2, 11.0), (12.0, 11.0),
     ].iter().map(|(x, y)| Pos2::new(tip.x + x * s, tip.y + y * s)).collect();
@@ -302,5 +305,5 @@ pub fn show(ctx: &egui::Context, is_mobile: bool) {
 
 /// Смещение кончика стрелки относительно центра шайбы (для расчётов в runner).
 pub fn tip_offset() -> Vec2 {
-    Vec2::new(-PUCK_RADIUS * 0.78, -PUCK_RADIUS * 0.78)
+    TIP_OFFSET
 }

@@ -162,9 +162,11 @@ public class MainActivity extends NativeActivity {
                 requestPermissions(new String[]{
                         android.Manifest.permission.READ_EXTERNAL_STORAGE,
                         android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                        android.Manifest.permission.READ_MEDIA_IMAGES,
-                        android.Manifest.permission.READ_MEDIA_VIDEO,
-                        android.Manifest.permission.READ_MEDIA_AUDIO
+                        "android.permission.READ_MEDIA_IMAGES",
+                        "android.permission.READ_MEDIA_VIDEO",
+                        "android.permission.READ_MEDIA_AUDIO",
+                        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+                        "android.permission.ACCESS_MEDIA_LOCATION"
                 }, REQ_STORAGE);
             } catch (Throwable t) { t.printStackTrace(); }
 
