@@ -185,13 +185,44 @@ impl State {
     fn handle_touch(&mut self, touch: &winit::event::Touch, egui_wants: bool) {
         use winit::event::TouchPhase;
         let pos = (touch.location.x, touch.location.y);
+        let ppp = (self.win().scale_factor() as f32).max(0.1);
+        let logical = egui::pos2(touch.location.x as f32 / ppp, touch.location.y as f32 / ppp);
+        let (ww, wh) = { let s = self.win().inner_size(); (s.width as f32, s.height as f32) };
         match touch.phase {
             TouchPhase::Started => {
+                // Виртуальный курсор: касание шайбы в правом нижнем углу захватывает её.
+                let captured = crate::virtual_cursor::on_touch_start(touch.id, logical);
                 self.touch.points.retain(|(id, _)| *id != touch.id);
-                self.touch.points.push((touch.id, pos));
+                if !captured {
+                    self.touch.points.push((touch.id, pos));
+                }
                 self.touch.pinch = None;
             }
             TouchPhase::Moved => {
+                if crate::virtual_cursor::on_touch_move(touch.id, logical)
+                    || crate::virtual_cursor::is_captured(touch.id)
+                {
+                    if let Some(tip) = crate::virtual_cursor::tip_pos() {
+                        let tx = (tip.x * ppp) as f64;
+                        let ty = (tip.y * ppp) as f64;
+                        self.last_cursor = (tx, ty);
+                        self.app.cursor_screen = Some(tip);
+                        if !crate::virtual_cursor::is_parked() {
+                            let tool_pt = self.pick_tool(tx, ty, ww, wh);
+                            self.app.cursor_local = Some(tool_pt.to_array());
+                            self.app.cursor_world = if self.app.clouds.get(self.app.active).is_some() {
+                                let o = self.app.real_offset();
+                                Some([
+                                    tool_pt.x as f64 + o[0],
+                                    tool_pt.y as f64 + o[1],
+                                    tool_pt.z as f64 + o[2],
+                                ])
+                            } else { None };
+                        }
+                    }
+                    self.win().request_redraw();
+                    return;
+                }
                 if let Some(p) = self.touch.points.iter_mut().find(|(id, _)| *id == touch.id) {
                     let prev = p.1;
                     p.1 = pos;
@@ -220,8 +251,42 @@ impl State {
                 }
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
+                if touch.phase == TouchPhase::Cancelled {
+                    crate::virtual_cursor::cancel_touch(touch.id);
+                } else if let Some(click) = crate::virtual_cursor::on_touch_end(touch.id, logical) {
+                    // Клик кончиком стрелки: одиночный = элементарный клик,
+                    // двойной = центрирование/фокус на объекте под стрелкой.
+                    if let Some(tip) = crate::virtual_cursor::tip_pos() {
+                        let tx = (tip.x * ppp) as f64;
+                        let ty = (tip.y * ppp) as f64;
+                        self.last_cursor = (tx, ty);
+                        self.app.cursor_screen = Some(tip);
+                        let p = self.pick_tool(tx, ty, ww, wh);
+                        match click {
+                            crate::virtual_cursor::ClickKind::Single => {
+                                match self.app.tool {
+                                    Tool::Measure => { self.app.add_pick(p); }
+                                    Tool::Navigate => {
+                                        self.camera.set_pivot(p);
+                                        self.app.say("Ось вращения установлена (курсор)");
+                                    }
+                                    _ => {
+                                        if self.app.snap_enabled {
+                                            self.app.snap_marker = Some(p);
+                                        }
+                                    }
+                                }
+                            }
+                            crate::virtual_cursor::ClickKind::Double => {
+                                self.camera.set_pivot(p);
+                                self.app.say("Фокус на точке под курсором (двойной клик)");
+                            }
+                        }
+                    }
+                }
                 self.touch.points.retain(|(id, _)| *id != touch.id);
                 self.touch.pinch = None;
+                self.win().request_redraw();
             }
         }
     }
@@ -883,6 +948,9 @@ impl ApplicationHandler for State {
                 #[cfg(target_os = "android")]
                 if let Some((fd, name)) = crate::android_native::take_open_file_fd() {
                     self.app.request_load_fd(fd, name);
+                }
+                if !crate::virtual_cursor::is_parked() {
+                    self.egui_context.request_repaint();
                 }
                 let win = self.win().clone();
                 let raw = self.egui_state.as_mut().unwrap().take_egui_input(&win);

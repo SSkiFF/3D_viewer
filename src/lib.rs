@@ -14,6 +14,7 @@ pub mod segmentation;
 pub mod stl_smooth;
 pub mod stl_walls;
 pub mod task_guard;
+pub mod virtual_cursor;
 pub mod tools;
 pub mod ui;
 

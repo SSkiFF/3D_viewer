@@ -97,6 +97,19 @@ pub fn open() {
 pub fn show(ctx: &egui::Context, app: &mut App) {
     let is_open = STATE.with(|st| st.borrow().open);
     if !is_open { return; }
+    #[cfg(target_os = "android")]
+    {
+        if crate::android_native::take_rescan_request()
+            && crate::android_native::is_all_files_access_granted()
+        {
+            STATE.with(|st_rc| {
+                let mut st = st_rc.borrow_mut();
+                st.current_dir = initial_dir();
+                st.selected = None;
+                start_search(&mut st);
+            });
+        }
+    }
     let is_mobile = crate::mobile_ui::is_mobile(ctx);
     let mut open_flag = true;
     let mut picked: Option<PathBuf> = None;
@@ -143,13 +156,27 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             ui.separator();
             #[cfg(target_os = "android")]
             {
-                let btn = egui::Button::new(egui::RichText::new("📁 Открыть через системный проводник Android (SAF)").strong().size(15.0))
-                    .min_size(egui::vec2(ui.available_width(), 36.0));
+                let w = ui.available_width();
+                let btn = egui::Button::new(
+                    egui::RichText::new("📂 Открыть через системный проводник Android").strong().size(15.0))
+                    .min_size(egui::vec2(w, 42.0));
                 if ui.add(btn).clicked() {
                     crate::android_native::open_system_document_picker();
                 }
-                if ui.button("🔓 Выдать доступ к файлам").clicked() {
-                    crate::android_native::request_all_files_access();
+                let granted = crate::android_native::is_all_files_access_granted();
+                let status = if granted {
+                    egui::RichText::new("✔ Доступ: РАЗРЕШЁН").strong()
+                        .color(egui::Color32::from_rgb(60, 200, 90))
+                } else {
+                    egui::RichText::new("✖ Доступ: ЗАБЛОКИРОВАН СИСТЕМОЙ").strong()
+                        .color(egui::Color32::from_rgb(230, 70, 70))
+                };
+                ui.label(status);
+                let pbtn = egui::Button::new(
+                    egui::RichText::new("🔑 Включить доступ ко всем файлам").strong().size(14.0))
+                    .min_size(egui::vec2(w, 34.0));
+                if ui.add(pbtn).clicked() {
+                    crate::android_native::open_all_files_settings();
                 }
                 ui.separator();
             }

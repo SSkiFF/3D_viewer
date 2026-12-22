@@ -433,5 +433,6 @@ impl App {
         crate::mobile_ui::top_menu_bar(self, ctx);
         self.mobile_status_panel(ctx);
         self.mobile_panels(ctx);
+        crate::virtual_cursor::show(ctx, true);
     }
 }

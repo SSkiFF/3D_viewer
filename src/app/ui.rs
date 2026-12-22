@@ -91,6 +91,7 @@ crate::mobile_ui::top_menu_bar(self, ctx);
 self.mobile_panels(ctx);
 self.mobile_status_panel(ctx);
 crate::app::ui_overlays::draw_overlays(self, ctx);
+crate::virtual_cursor::show(ctx, true);
 crate::auto_plan::edit::draw_overlay(self, ctx);
 self.seg_panel(ctx);
 self.smooth_panel(ctx);

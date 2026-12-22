@@ -400,6 +400,86 @@ pub fn request_all_files_access() {
     }
 }
 
+/// Реальный статус разрешения MANAGE_EXTERNAL_STORAGE на Android.
+#[cfg(target_os = "android")]
+pub fn is_all_files_access_granted() -> bool {
+    let mut granted = false;
+    with_env(|env, activity| {
+        if had_exception(env) { return; }
+        if let Ok(v) = env.call_method(activity, "isAllFilesAccessGranted", "()Z", &[]) {
+            granted = v.z().unwrap_or(false);
+        } else {
+            let _ = env.exception_clear();
+        }
+        if !granted {
+            if let Ok(v) = env.call_static_method(
+                "android/os/Environment",
+                "isExternalStorageManager",
+                "()Z",
+                &[],
+            ) {
+                granted = v.z().unwrap_or(false);
+            } else {
+                let _ = env.exception_clear();
+            }
+        }
+    });
+    granted
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn is_all_files_access_granted() -> bool { true }
+
+/// Открывает системные настройки «Доступ ко всем файлам» для текущего пакета.
+#[cfg(target_os = "android")]
+pub fn open_all_files_settings() {
+    with_env(|env, activity| {
+        if had_exception(env) { return; }
+        let _ = env.call_method(activity, "openAllFilesSettings", "()V", &[]);
+        let _ = had_exception(env);
+    });
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn open_all_files_settings() {}
+
+/// Сбрасывает флаг RESCAN_FILES после возврата из системных настроек.
+#[cfg(target_os = "android")]
+pub fn take_rescan_request() -> bool {
+    use jni::objects::JObject;
+    let mut requested = false;
+    with_env(|env, _activity| {
+        let Ok(key_j) = env.new_string("RESCAN_FILES") else { return; };
+        let key_obj = JObject::from(key_j);
+        if let Ok(val) = env.call_static_method(
+            "java/lang/System",
+            "getProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[jni::objects::JValue::Object(&key_obj)],
+        ) {
+            if let Ok(obj) = val.l() {
+                if !obj.is_null() {
+                    if let Ok(s) = env.get_string(&jni::objects::JString::from(obj)) {
+                        let s: String = s.into();
+                        requested = s == "1";
+                    }
+                }
+            }
+        }
+        let _ = env.call_static_method(
+            "java/lang/System",
+            "clearProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[jni::objects::JValue::Object(&key_obj)],
+        );
+        let _ = env.exception_clear();
+    });
+    requested
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn take_rescan_request() -> bool { false }
+
 /// Вызывает MainActivity.openSystemDocumentPicker() (SAF ACTION_OPEN_DOCUMENT).
 #[cfg(target_os = "android")]
 pub fn open_system_document_picker() {

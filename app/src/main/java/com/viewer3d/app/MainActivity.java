@@ -22,12 +22,21 @@ public class MainActivity extends NativeActivity {
     private static final int REQ_STORAGE = 101;
     private static final int REQ_OPEN_DOCUMENT = 202;
 
+    private void enforceKeepScreenOn() {
+        runOnUiThread(() -> {
+            try {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (getWindow().getDecorView() != null) {
+                    getWindow().getDecorView().setKeepScreenOn(true);
+                }
+            } catch (Throwable ignored) { }
+        });
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        try {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        } catch (Throwable ignored) { }
+        enforceKeepScreenOn();
         try {
             requestStorageAccess();
         } catch (Throwable t) { t.printStackTrace(); }
@@ -69,8 +78,9 @@ public class MainActivity extends NativeActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        enforceKeepScreenOn();
         try {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            System.setProperty("RESCAN_FILES", "1");
         } catch (Throwable ignored) { }
         try {
             handleIntent(getIntent());
@@ -81,7 +91,12 @@ public class MainActivity extends NativeActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
-            getWindow().getDecorView().invalidate();
+            enforceKeepScreenOn();
+            try {
+                if (getWindow().getDecorView() != null) {
+                    getWindow().getDecorView().invalidate();
+                }
+            } catch (Throwable ignored) { }
         }
     }
 
@@ -95,6 +110,42 @@ public class MainActivity extends NativeActivity {
     public void requestAllFileAccess() {
         try {
             requestStorageAccess();
+        } catch (Throwable t) {
+            t.printStackTrace();
+        }
+    }
+
+    /** Реальный статус доступа ко всем файлам (Android 11+: MANAGE_EXTERNAL_STORAGE). */
+    public boolean isAllFilesAccessGranted() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                return Environment.isExternalStorageManager();
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Открывает системные настройки «Доступ ко всем файлам» для текущего пакета. */
+    public void openAllFilesSettings() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:" + getPackageName()));
+                    startActivity(i);
+                } catch (Exception e) {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                    } catch (Exception ignored) { }
+                }
+            } else {
+                requestPermissions(new String[]{
+                        android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                }, REQ_STORAGE);
+            }
         } catch (Throwable t) {
             t.printStackTrace();
         }
@@ -117,15 +168,7 @@ public class MainActivity extends NativeActivity {
             // 2. Полный доступ к файлам (Android 11+): открываем системные настройки.
             if (Build.VERSION.SDK_INT >= 30) {
                 if (!Environment.isExternalStorageManager()) {
-                    try {
-                        Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                Uri.parse("package:" + getPackageName()));
-                        startActivity(i);
-                    } catch (Exception e) {
-                        try {
-                            startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-                        } catch (Exception ignored) { }
-                    }
+                    openAllFilesSettings();
                 }
             }
         } catch (Exception ignored) { }
