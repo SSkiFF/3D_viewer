@@ -95,7 +95,7 @@ jobs:
           exit 1
         fi
         javac -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -d build/java/classes @build/java/sources.txt
-        "$BUILD_TOOLS/d8" --min-api 24 --lib "$ANDROID_JAR" --output build/java build/java/classes/com/viewer3d/app/*.class
+        "$BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_JAR" --output build/java build/java/classes/com/viewer3d/app/*.class
         test -f build/java/classes.dex
 
         # Упаковать ресурсы/библиотеки с максимальным сжатием (re-zip deflate 9).

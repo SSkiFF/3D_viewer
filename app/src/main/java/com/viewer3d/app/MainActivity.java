@@ -91,8 +91,29 @@ public class MainActivity extends NativeActivity {
         handleIntent(intent);
     }
 
+    public void requestAllFileAccess() {
+        try {
+            requestStorageAccess();
+        } catch (Throwable t) {
+            t.printStackTrace();
+        }
+    }
+
     private void requestStorageAccess() {
         try {
+            // 1. Runtime-разрешения (все версии Android). На Android 13+ это READ_MEDIA_*,
+            //    на 9-12 — READ/WRITE_EXTERNAL_STORAGE; запрашиваем полный набор.
+            try {
+                requestPermissions(new String[]{
+                        android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                        android.Manifest.permission.READ_MEDIA_IMAGES,
+                        android.Manifest.permission.READ_MEDIA_VIDEO,
+                        android.Manifest.permission.READ_MEDIA_AUDIO
+                }, REQ_STORAGE);
+            } catch (Throwable t) { t.printStackTrace(); }
+
+            // 2. Полный доступ к файлам (Android 11+): открываем системные настройки.
             if (Build.VERSION.SDK_INT >= 30) {
                 if (!Environment.isExternalStorageManager()) {
                     try {
@@ -105,14 +126,6 @@ public class MainActivity extends NativeActivity {
                         } catch (Exception ignored) { }
                     }
                 }
-            } else {
-                requestPermissions(new String[]{
-                        android.Manifest.permission.READ_EXTERNAL_STORAGE,
-                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                        android.Manifest.permission.READ_MEDIA_IMAGES,
-                        android.Manifest.permission.READ_MEDIA_VIDEO,
-                        android.Manifest.permission.READ_MEDIA_AUDIO
-                }, REQ_STORAGE);
             }
         } catch (Exception ignored) { }
     }

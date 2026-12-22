@@ -339,7 +339,18 @@ pub fn ensure_all_files_access() {}
 
 pub fn request_all_files_access() {
     #[cfg(target_os = "android")]
-    ensure_all_files_access();
+    {
+        let handled = with_env(|env, activity| {
+            if had_exception(env) { return; }
+            let ok = env.call_method(activity, "requestAllFileAccess", "()V", &[]).is_ok();
+            let _ = env.exception_clear();
+            if ok {
+                // Метод выполнился — дальше ничего не делаем.
+            }
+            return;
+        });
+        let _ = handled;
+    }
 }
 
 /// Вызывает MainActivity.openSystemDocumentPicker() (SAF ACTION_OPEN_DOCUMENT).

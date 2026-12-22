@@ -74,8 +74,8 @@ apk_name = "3D_viewer-android"
 resources = "resources"
 
 [package.metadata.android.sdk]
-min_sdk_version = 24
-target_sdk_version = 34
+min_sdk_version = 26
+target_sdk_version = 33
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.WRITE_EXTERNAL_STORAGE"
@@ -97,10 +97,18 @@ name = "android.permission.READ_MEDIA_VIDEO"
 [[package.metadata.android.uses_permission]]
 name = "android.permission.READ_MEDIA_AUDIO"
 
+[[package.metadata.android.uses_permission]]
+name = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.ACCESS_MEDIA_LOCATION"
+
 [package.metadata.android.application]
 label = "3D Point Cloud Viewer"
 icon = "@mipmap/ic_launcher"
 has_code = true
+request_legacy_external_storage = true
+preserve_legacy_external_storage = true
 
 [package.metadata.android.application.activity]
 name = "com.viewer3d.app.MainActivity"
