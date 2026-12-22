@@ -126,18 +126,27 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
     }
 
     // 2b. Подписи CAD (TEXT/MTEXT/ATTRIB) ниже плавающих окон; скрываем под модалкой.
+    // Проецируем в логические пиксели egui по всему scene_rect (как рендерится 3D-сцена),
+    // без повторного умножения на pixels_per_point.
     if !modal_open {
         let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
-        let (sw, sh) = (app.screen_size[0], app.screen_size[1]);
+        let scene_rect = ctx.screen_rect();
+        // Масштаб мира в логических пикселях: видимая высота при перспективе 45°.
+        let fovy = 45.0f32.to_radians();
+        let world_height = (2.0 * app.camera_distance.max(0.01) * (fovy * 0.5).tan()).max(0.01);
+        let pixels_per_meter = scene_rect.height() / world_height;
         let mut tp = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("cad_labels")));
         tp.set_clip_rect(clip);
         for i in 0..app.clouds.len() {
             if !app.visible.get(i).copied().unwrap_or(true) { continue; }
             for t in app.visible_cad_texts(i) {
+                if pixels_per_meter < 1.5 { continue; }
                 let c_clip = vp * glam::Vec4::new(t.position[0], t.position[1], t.position[2], 1.0);
                 if c_clip.w <= 0.0 { continue; }
-                let px = (c_clip.x / c_clip.w * 0.5 + 0.5) * sw;
-                let py = (1.0 - (c_clip.y / c_clip.w * 0.5 + 0.5)) * sh;
+                let ndc_x = c_clip.x / c_clip.w;
+                let ndc_y = c_clip.y / c_clip.w;
+                let px = scene_rect.left() + (ndc_x * 0.5 + 0.5) * scene_rect.width();
+                let py = scene_rect.top() + (1.0 - (ndc_y * 0.5 + 0.5)) * scene_rect.height();
                 if px < clip.left() || px > clip.right() || py < clip.top() || py > clip.bottom() { continue; }
                 let dist = c_clip.w.abs();
                 if dist > app.camera_distance.max(1.0) * 200.0 { continue; }
@@ -147,7 +156,9 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
                     (t.color[2] * 255.0).clamp(0.0, 255.0) as u8);
                 let label: String = t.value.replace("\n", " ").chars().take(80).collect();
                 if !label.trim().is_empty() {
-                    let font = egui::FontId::proportional(12.0);
+                    let h_m = if t.height.is_finite() && t.height > 0.0 { t.height } else { 0.2 };
+                    let font_px = (h_m * pixels_per_meter).clamp(9.0, 18.0);
+                    let font = egui::FontId::proportional(font_px);
                     tp.text(egui::pos2(px, py), egui::Align2::LEFT_BOTTOM, label, font, col);
                 }
             }

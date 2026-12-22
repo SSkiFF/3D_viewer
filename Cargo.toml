@@ -34,7 +34,7 @@ bytemuck = { version = "1.19", features = ["derive"] } # Для безопасн
 anyhow = "1.0"          # Удобная обработка ошибок
 
 # Форматы файлов
-las = { version = "0.8", features = ["laz"] } # LAS/LAZ поддержка
+las = { version = "0.8", features = ["laz-parallel"] } # LAS/LAZ поддержка
 dxf = "0.6"
 acadrust = { version = "0.6.9", default-features = false }
 

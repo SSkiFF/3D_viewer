@@ -42,7 +42,7 @@ fn read_range(
         if let Some((ctx, total)) = &ctx {
             // Обновляем прогресс каждые 50 000 точек и при смене процента.
             let p = (crate::task_guard::pct(i, *total) as u32 * 60 / 100) as u8;
-            if p >= last_pct + 1 || i % 50_000 == 0 {
+            if p >= last_pct + 1 || i % 25_000 == 0 {
                 last_pct = p;
                 if ctx.tick(p) { anyhow::bail!("__CANCELLED__"); }
             } else if ctx.is_cancelled() {
@@ -87,13 +87,11 @@ pub fn load_las_laz_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) ->
     let mut max_points = ram_budget_points();
     #[cfg(target_os = "android")]
     {
-        max_points = max_points.min(1_500_000);
+        max_points = max_points.min(1_000_000);
     }
     let stride = if total > max_points { (total + max_points - 1) / max_points } else { 1 };
 
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(1);
-    #[cfg(target_os = "android")]
-    let threads = threads.min(2);
     let per = (total + threads - 1) / threads;
 
     let mut parts: Vec<(Vec<Sample>, [f64; 3], [f64; 3])> = Vec::new();
