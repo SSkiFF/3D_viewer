@@ -73,3 +73,58 @@ pub fn export_section_to_dxf(
     drawing.save_file(path)?;
     Ok(())
 }
+
+/// Экспорт чертежа (линии + подписи + слои) в валидный ASCII DXF (R12).
+/// Координаты записываются с возвратом `global_offset` в f64 и точностью 6 знаков.
+pub fn export_cad_to_dxf(
+    lines: &[crate::data::point_cloud::CadLine],
+    line_layers: &[u16],
+    texts: &[crate::data::point_cloud::CadText],
+    text_layers: &[u16],
+    layers: &[crate::data::point_cloud::CadLayer],
+    offset: [f64; 3],
+    path: &Path,
+) -> Result<()> {
+    use std::io::Write;
+    let mut w = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut layer_names: Vec<String> = layers.iter().map(|l| l.name.clone()).collect();
+    if layer_names.is_empty() { layer_names.push("0".to_string()); }
+    let layer_name = |idx: u16, names: &[String]| -> String {
+        names.get(idx as usize).cloned().unwrap_or_else(|| "0".to_string())
+    };
+    // HEADER
+    writeln!(w, "0\nSECTION\n2\nHEADER")?;
+    writeln!(w, "9\n$ACADVER\n1\nAC1009")?;
+    writeln!(w, "0\nENDSEC")?;
+    // TABLES: LAYER
+    writeln!(w, "0\nSECTION\n2\nTABLES")?;
+    writeln!(w, "0\nTABLE\n2\nLAYER\n70\n{}", layer_names.len() + 1)?;
+    writeln!(w, "0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS")?;
+    for (i, l) in layers.iter().enumerate() {
+        let c = l.color;
+        let aci = 7i32.max(1 + ((c[0] * 5.0 + c[1] * 3.0 + c[2] * 1.5).round() as i32) % 255);
+        writeln!(w, "0\nLAYER\n2\n{}\n70\n0\n62\n{}\n6\nCONTINUOUS",
+            layer_name(i as u16, &layer_names), aci)?;
+    }
+    writeln!(w, "0\nENDTAB\n0\nENDSEC")?;
+    // ENTITIES
+    writeln!(w, "0\nSECTION\n2\nENTITIES")?;
+    for (k, l) in lines.iter().enumerate() {
+        let lay = layer_name(line_layers.get(k).copied().unwrap_or(0), &layer_names);
+        let p1 = [l.start[0] as f64 + offset[0], l.start[1] as f64 + offset[1], l.start[2] as f64 + offset[2]];
+        let p2 = [l.end[0] as f64 + offset[0], l.end[1] as f64 + offset[1], l.end[2] as f64 + offset[2]];
+        writeln!(w, "0\nLINE\n8\n{}\n10\n{:.6}\n20\n{:.6}\n30\n{:.6}\n11\n{:.6}\n21\n{:.6}\n31\n{:.6}",
+            lay, p1[0], p1[1], p1[2], p2[0], p2[1], p2[2])?;
+    }
+    for (k, t) in texts.iter().enumerate() {
+        let lay = layer_name(text_layers.get(k).copied().unwrap_or(0), &layer_names);
+        let p = [t.position[0] as f64 + offset[0], t.position[1] as f64 + offset[1], t.position[2] as f64 + offset[2]];
+        let val = t.value.replace('\r', " ").replace('\n', " ");
+        let h = if t.height.is_finite() && t.height > 0.0 { t.height as f64 } else { 0.2 };
+        writeln!(w, "0\nTEXT\n8\n{}\n10\n{:.6}\n20\n{:.6}\n30\n{:.6}\n40\n{:.6}\n1\n{}",
+            lay, p[0], p[1], p[2], h, val)?;
+    }
+    writeln!(w, "0\nENDSEC\n0\nEOF")?;
+    w.flush()?;
+    Ok(())
+}

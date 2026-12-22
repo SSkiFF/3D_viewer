@@ -106,10 +106,13 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
         let mut st = st_rc.borrow_mut();
         let scr = ctx.screen_rect();
         let ins = crate::mobile_ui::screen_insets(ctx);
-        let pos = egui::pos2(scr.left() + ins.left + 4.0, scr.top() + ins.top + 4.0);
         let size = egui::vec2(
-            (scr.width() - ins.left - ins.right - 8.0).max(200.0),
-            (scr.height() - ins.top - ins.bottom - 8.0).max(160.0),
+            (scr.width() * 0.90).max(200.0),
+            ((scr.height() - ins.top - ins.bottom) * 0.90).max(160.0),
+        );
+        let pos = egui::pos2(
+            scr.left() + (scr.width() - size.x) * 0.5,
+            scr.top() + ins.top + (scr.height() - ins.top - ins.bottom - size.y) * 0.5,
         );
         // Затемнение 3D-сцены под модальным окном.
         let dim = ctx.layer_painter(egui::LayerId::new(
@@ -127,7 +130,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             .default_size(size)
             .max_width((scr.width() - 16.0).max(200.0))
             .max_height((scr.height() - ins.top - ins.bottom - 12.0).max(160.0));
-        if !is_mobile { win = win.default_size(egui::vec2(760.0, 520.0)); }
+        if !is_mobile { win = win.default_size(egui::vec2(722.0, 494.0)); }
         win.show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("📂 Открыть файл").strong());

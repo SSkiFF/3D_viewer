@@ -902,6 +902,35 @@ impl App {
 
     pub fn export_active(&mut self) {
         let Some(c) = self.clouds.get(self.active) else { self.say("Нет облака для экспорта"); return; };
+        let is_cad = c.is_cad || {
+            let low = c.name.to_lowercase();
+            low.ends_with(".dwg") || low.ends_with(".dxf")
+        };
+        if is_cad {
+            let cname = if self.is_modified {
+                Self::modified_file_name(&c.name, "dxf").replace(".dwg", ".dxf")
+            } else {
+                let stem = std::path::Path::new(&c.name).file_stem().and_then(|s| s.to_str()).unwrap_or(&c.name);
+                format!("{}_view.dxf", stem)
+            };
+            let Some(path) = crate::platform_io::FileDialog::new()
+                .set_file_name(cname)
+                .add_filter("DXF", &["dxf"])
+                .save_file() else { return; };
+            let off = self.real_offset();
+            let lines = self.visible_cad_lines(self.active);
+            let layer_restore = self.clouds[self.active].line_layers.clone();
+            let texts: Vec<_> = self.visible_cad_texts(self.active).into_iter().cloned().collect();
+            let layers = self.clouds[self.active].cad_layers.clone();
+            match crate::tools::exporter::export_cad_to_dxf(
+                &lines, &layer_restore, &texts, &self.clouds[self.active].text_layers,
+                &layers, off, &path,
+            ) {
+                Ok(_) => self.say(format!("Сохранено в DXF: {} ({} линий, {} подписей)", path.display(), lines.len(), texts.len())),
+                Err(e) => self.say(format!("Ошибка DXF: {}", e)),
+            }
+            return;
+        }
         let cname = if self.is_modified { Self::modified_file_name(&c.name, "las") } else { format!("{}_view", c.name) };
         let Some(path) = crate::platform_io::FileDialog::new()
             .set_file_name(cname)
@@ -1361,7 +1390,16 @@ impl App {
             let name = self.clouds.get(self.active).map(|c| c.name.clone()).unwrap_or_else(|| "scene".into());
             name.chars().map(|c| if "/:*?\"<>|".contains(c) { '_' } else { c }).collect::<String>()
         };
-        let base = if self.is_modified {
+        let active_is_cad = self.clouds.get(self.active).map(|c| c.is_cad ||
+            c.name.to_lowercase().ends_with(".dwg") || c.name.to_lowercase().ends_with(".dxf")).unwrap_or(false);
+        let base = if active_is_cad {
+            if self.is_modified {
+                Self::modified_file_name(&safe_name, "dxf").replace(".dwg", ".dxf")
+            } else {
+                let stem = std::path::Path::new(&safe_name).file_stem().and_then(|s| s.to_str()).unwrap_or(&safe_name);
+                format!("{}_visible.dxf", stem)
+            }
+        } else if self.is_modified {
             Self::modified_file_name(&safe_name, "las")
         } else {
             format!("{}_visible.las", safe_name)
@@ -1376,13 +1414,52 @@ impl App {
         let off = self.real_offset();
         let mut ok = true;
         if ext == "dxf" {
-            let lines: Vec<crate::data::point_cloud::CadLine> = self.clouds.iter().enumerate()
-                .filter(|(i, _)| self.visible.get(*i).copied().unwrap_or(true))
-                .flat_map(|(i, _)| self.visible_cad_lines(i))
-                .collect();
-            match crate::tools::exporter::export_lines_to_dxf(&lines, &path) {
-                Ok(_) => self.say(format!("Сохранено {} линий в DXF: {}", lines.len(), path.display())),
-                Err(e) => { self.say(format!("Ошибка DXF: {}", e)); ok = false; }
+            let mut err = None;
+            let mut total_lines = 0usize;
+            for (i, c) in self.clouds.iter().enumerate() {
+                if !self.visible.get(i).copied().unwrap_or(true) || c.lines.is_empty() && c.texts.is_empty() { continue; }
+                let lines = self.visible_cad_lines(i);
+                let mut line_layers = Vec::new();
+                if c.line_layers.is_empty() {
+                    line_layers = vec![0u16; lines.len()];
+                } else {
+                    for (k, _) in c.lines.iter().enumerate() {
+                        let vis = self.cad_layer_visible.get(i);
+                        let lay = c.line_layers.get(k).copied().unwrap_or(0);
+                        if vis.map(|v| v.get(lay as usize).copied().unwrap_or(true)).unwrap_or(true) {
+                            line_layers.push(lay);
+                        }
+                    }
+                    if line_layers.len() != lines.len() { line_layers = vec![0u16; lines.len()]; }
+                }
+                let texts: Vec<_> = self.visible_cad_texts(i).into_iter().cloned().collect();
+                total_lines += lines.len();
+                let p = if self.clouds.len() == 1 { path.clone() } else {
+                    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("scene");
+                    let ext2 = format!("_{}.dxf", i + 1);
+                    path.with_file_name(format!("{}{}", stem, ext2))
+                };
+                if let Err(e) = crate::tools::exporter::export_cad_to_dxf(
+                    &lines, &line_layers, &texts, &c.text_layers, &c.cad_layers,
+                    self.real_offset(), &p,
+                ) {
+                    err = Some(e.to_string());
+                }
+            }
+            if total_lines == 0 && self.clouds.iter().all(|c| c.lines.is_empty() && c.texts.is_empty()) {
+                // fallback: export visible lines across all clouds (legacy)
+                let lines: Vec<_> = self.clouds.iter().enumerate()
+                    .filter(|(i, _)| self.visible.get(*i).copied().unwrap_or(true))
+                    .flat_map(|(i, _)| self.visible_cad_lines(i))
+                    .collect();
+                match crate::tools::exporter::export_lines_to_dxf(&lines, &path) {
+                    Ok(_) => self.say(format!("Сохранено {} линий в DXF: {}", lines.len(), path.display())),
+                    Err(e) => { self.say(format!("Ошибка DXF: {}", e)); ok = false; }
+                }
+            } else if let Some(e) = err {
+                self.say(format!("Ошибка DXF: {}", e)); ok = false;
+            } else {
+                self.say(format!("Сохранено в DXF: {}", path.display()));
             }
         } else if ext == "txt" {
             match (|| -> Result<usize, String> {
