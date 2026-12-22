@@ -102,6 +102,7 @@ icon = "@mipmap/ic_launcher"
 orientation = "fullSensor"
 config_changes = "orientation|screenSize|screenLayout|keyboardHidden"
 exported = true
+launch_mode = "singleTask"
 
 [[package.metadata.android.application.activity.intent_filter]]
 actions = ["android.intent.action.MAIN"]

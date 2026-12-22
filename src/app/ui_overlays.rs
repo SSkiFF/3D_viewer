@@ -125,11 +125,11 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         }
     }
 
-    // 2b. Подписи CAD (TEXT/MTEXT/ATTRIB) поверх сцены.
-    {
+    // 2b. Подписи CAD (TEXT/MTEXT/ATTRIB) ниже плавающих окон; скрываем под модалкой.
+    if !modal_open {
         let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
         let (sw, sh) = (app.screen_size[0], app.screen_size[1]);
-        let mut tp = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("cad_texts")));
+        let mut tp = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("cad_labels")));
         tp.set_clip_rect(clip);
         for i in 0..app.clouds.len() {
             if !app.visible.get(i).copied().unwrap_or(true) { continue; }

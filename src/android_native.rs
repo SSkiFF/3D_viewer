@@ -12,9 +12,31 @@ static PENDING_FILES: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mut
 #[cfg(target_os = "android")]
 pub fn init(app: winit::platform::android::activity::AndroidApp) {
     let _ = ANDROID_PTRS.set((app.vm_as_ptr() as usize, app.activity_as_ptr() as usize));
+    request_runtime_permissions();
     ensure_all_files_access();
     keep_screen_on();
     poll_intent_file();
+}
+
+/// Стандартный runtime-запрос READ/WRITE_EXTERNAL_STORAGE.
+#[cfg(target_os = "android")]
+pub fn request_runtime_permissions() {
+    use jni::objects::JValue;
+    with_env(|env, activity| {
+        let Ok(read) = env.new_string("android.permission.READ_EXTERNAL_STORAGE") else { return; };
+        let Ok(write) = env.new_string("android.permission.WRITE_EXTERNAL_STORAGE") else { return; };
+        let Ok(arr_cls) = env.find_class("[Ljava/lang/String;") else { return; };
+        let Ok(perms) = env.new_object_array(2, &arr_cls, jni::objects::JObject::null()) else { return; };
+        let _ = env.set_object_array_element(&perms, 0, &read);
+        let _ = env.set_object_array_element(&perms, 1, &write);
+        let _ = env.call_method(
+            activity,
+            "requestPermissions",
+            "([Ljava/lang/String;I)V",
+            &[JValue::Object(&perms), JValue::from(0x4001i32)],
+        );
+        let _ = env.exception_clear();
+    });
 }
 
 #[cfg(target_os = "android")]

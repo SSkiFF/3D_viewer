@@ -281,6 +281,17 @@ pub fn load_dwg_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Res
     for t in &texts {
         if let Some(sl) = layers.get_mut(t.layer as usize) { sl.count += 1; }
     }
+    if !lines.is_empty() {
+        for l in &mut lines {
+            l.start[2] = mz;
+            l.end[2] = mz;
+        }
+    }
+    if !texts.is_empty() {
+        for t in &mut texts {
+            t.pos[2] = mz;
+        }
+    }
     let origin = if lines.is_empty() {
         [0.0; 3]
     } else {

@@ -10,13 +10,15 @@ use crate::app::App;
 
 const SUPPORTED_ALL: &[&str] = &["las", "laz", "txt", "xyz", "dwg", "dxf"];
 const SUPPORTED_CAD: &[&str] = &["dwg", "dxf"];
-const SUPPORTED_CLOUD: &[&str] = &["las", "laz", "txt", "xyz"];
+const SUPPORTED_LAS: &[&str] = &["las", "laz"];
+const SUPPORTED_TXT: &[&str] = &["txt", "xyz"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FormatFilter {
     All,
     Cad,
-    Cloud,
+    Las,
+    Txt,
 }
 
 impl FormatFilter {
@@ -24,14 +26,16 @@ impl FormatFilter {
         match self {
             FormatFilter::All => SUPPORTED_ALL,
             FormatFilter::Cad => SUPPORTED_CAD,
-            FormatFilter::Cloud => SUPPORTED_CLOUD,
+            FormatFilter::Las => SUPPORTED_LAS,
+            FormatFilter::Txt => SUPPORTED_TXT,
         }
     }
     fn label(self) -> &'static str {
         match self {
-            FormatFilter::All => "Все поддерживаемые",
+            FormatFilter::All => "Все",
             FormatFilter::Cad => "DWG / DXF",
-            FormatFilter::Cloud => "LAS / LAZ",
+            FormatFilter::Las => "LAS / LAZ",
+            FormatFilter::Txt => "TXT / XYZ",
         }
     }
 }
@@ -120,7 +124,9 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             .movable(true)
             .constrain_to(crate::mobile_ui::window_safe_rect(ctx))
             .default_pos(pos)
-            .default_size(size);
+            .default_size(size)
+            .max_width((scr.width() - 16.0).max(200.0))
+            .max_height((scr.height() - ins.top - ins.bottom - 12.0).max(160.0));
         if !is_mobile { win = win.default_size(egui::vec2(760.0, 520.0)); }
         win.show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -141,7 +147,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("Формат:").strong());
-                for f in [FormatFilter::All, FormatFilter::Cad, FormatFilter::Cloud] {
+                for f in [FormatFilter::All, FormatFilter::Cad, FormatFilter::Las, FormatFilter::Txt] {
                     if ui.selectable_label(st.filter == f, f.label()).clicked() {
                         st.filter = f;
                     }
@@ -365,6 +371,7 @@ fn quick_roots() -> Vec<(String, PathBuf)> {
             ("📱 Внутренняя память", "/storage/emulated/0"),
             ("⬇ Загрузки", "/storage/emulated/0/Download"),
             ("📄 Документы", "/storage/emulated/0/Documents"),
+            ("📂 Android/media", "/storage/emulated/0/Android/media"),
             ("📂 /sdcard", "/sdcard"),
         ] {
             let pb = PathBuf::from(p);

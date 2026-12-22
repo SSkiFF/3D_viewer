@@ -242,6 +242,17 @@ pub fn load_dxf_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Res
     });
     for l in &raw { if let Some(v) = layers.get_mut(l.layer as usize) { v.count += 1; } }
     for t in &texts { if let Some(v) = layers.get_mut(t.layer as usize) { v.count += 1; } }
+    if !raw.is_empty() {
+        for l in &mut raw {
+            l.start[2] = mz;
+            l.end[2] = mz;
+        }
+    }
+    if !texts.is_empty() {
+        for t in &mut texts {
+            t.pos[2] = mz;
+        }
+    }
     let origin = if raw.is_empty() {
         [0.0; 3]
     } else {
