@@ -207,6 +207,8 @@ pub struct App {
     pub exit_prompt: crate::task_guard::ExitPrompt,
     /// Были ли изменения сцены (удаления/построения), требующие подтверждения выхода.
     pub has_unsaved_changes: bool,
+    /// В файл были внесены изменения (для приставки _измененный при сохранении).
+    pub is_modified: bool,
     /// Выбранные примитивы CAD активного чертежа (индексы в `lines`).
     pub selected_cad_lines: Vec<usize>,
     /// Выбранные подписи CAD активного чертежа (индексы в `texts`).
@@ -319,6 +321,7 @@ impl App {
             task: crate::task_guard::TaskGuard::default(),
             exit_prompt: crate::task_guard::ExitPrompt::default(),
             has_unsaved_changes: false,
+            is_modified: false,
             selected_cad_lines: Vec::new(),
             selected_cad_texts: Vec::new(),
             task_seq: 0,
@@ -547,17 +550,23 @@ impl App {
     pub fn visible_cad_lines(&self, i: usize) -> Vec<crate::data::point_cloud::CadLine> {
         let Some(c) = self.clouds.get(i) else { return Vec::new(); };
         let vis = self.cad_layer_visible.get(i);
-        let all_on = vis.map(|v| v.iter().all(|&b| b)).unwrap_or(true);
-        let mut out: Vec<crate::data::point_cloud::CadLine> = if c.lines.is_empty() {
-            Vec::new()
-        } else if all_on {
-            c.lines.clone()
+        let selected: std::collections::HashSet<usize> = if i == self.active {
+            self.selected_cad_lines.iter().copied().collect()
         } else {
-            c.lines.iter().enumerate().filter(|(k, _)| {
+            std::collections::HashSet::new()
+        };
+        let highlight = [1.0, 0.55, 0.0];
+        let mut out: Vec<crate::data::point_cloud::CadLine> = c.lines.iter().enumerate()
+            .filter(|(k, _)| {
                 let layer = c.line_layers.get(*k).copied().unwrap_or(0) as usize;
                 vis.map(|v| v.get(layer).copied().unwrap_or(true)).unwrap_or(true)
-            }).map(|(_, l)| *l).collect()
-        };
+            })
+            .map(|(k, l)| {
+                let mut line = *l;
+                if selected.contains(&k) { line.color = highlight; }
+                line
+            })
+            .collect();
         if i == self.active && !self.seg_lines.is_empty() {
             out.extend(self.seg_lines.iter().copied());
         }
@@ -893,8 +902,9 @@ impl App {
 
     pub fn export_active(&mut self) {
         let Some(c) = self.clouds.get(self.active) else { self.say("Нет облака для экспорта"); return; };
+        let cname = if self.is_modified { Self::modified_file_name(&c.name, "las") } else { format!("{}_view", c.name) };
         let Some(path) = crate::platform_io::FileDialog::new()
-            .set_file_name(format!("{}_view", c.name))
+            .set_file_name(cname)
             .add_filter("LAS", &["las"]).add_filter("LAZ", &["laz"]).add_filter("XYZ", &["xyz", "txt"])
             .save_file() else { return; };
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("xyz").to_lowercase();
@@ -1286,6 +1296,7 @@ impl App {
         let removed = total.saturating_sub(self.full[idx].points.len());
         self.rebuild_display();
         self.has_unsaved_changes = true;
+        self.is_modified = true;
         self.say(format!("Удалено точек: {}", removed));
     }
 
@@ -1301,22 +1312,45 @@ impl App {
         let n_lines = lines.len();
         let n_texts = texts.len();
         for c in [&mut self.full[idx], &mut self.clouds[idx]] {
+            let old_layers = std::mem::take(&mut c.line_layers);
+            let old_text_layers = std::mem::take(&mut c.text_layers);
+            let mut kept_layers = Vec::with_capacity(c.lines.len());
+            let mut kept_text_layers = Vec::with_capacity(c.texts.len());
             let mut k = 0usize;
-            c.lines.retain(|_| { let keep = !lines.contains(&k); k += 1; keep });
+            c.lines.retain(|_| {
+                let keep = !lines.contains(&k);
+                if keep {
+                    kept_layers.push(old_layers.get(k).copied().unwrap_or(0));
+                }
+                k += 1; keep
+            });
             let mut kt = 0usize;
-            c.texts.retain(|_| { let keep = !texts.contains(&kt); kt += 1; keep });
+            c.texts.retain(|_| {
+                let keep = !texts.contains(&kt);
+                if keep {
+                    kept_text_layers.push(old_text_layers.get(kt).copied().unwrap_or(0));
+                }
+                kt += 1; keep
+            });
+            c.line_layers = kept_layers;
+            c.text_layers = kept_text_layers;
             c.recalc_bounds();
-        }
-        // Пересчёт номеров слоёв (упрощённо: сбрасываем привязку, оставляем слои)
-        for c in [&mut self.full[idx], &mut self.clouds[idx]] {
-            if c.line_layers.len() > c.lines.len() { c.line_layers.truncate(c.lines.len()); }
-            if c.text_layers.len() > c.texts.len() { c.text_layers.truncate(c.texts.len()); }
         }
         self.selected_cad_lines.clear();
         self.selected_cad_texts.clear();
         self.cad_lines_dirty = true;
         self.has_unsaved_changes = true;
+        self.is_modified = true;
         self.say(format!("Удалено из чертежа: {} линий, {} подписей", n_lines, n_texts));
+    }
+
+    /// Имя файла с приставкой `_измененный` перед расширением (без дублирования).
+    pub fn modified_file_name(name: &str, default_ext: &str) -> String {
+        let p = Path::new(name);
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or(default_ext);
+        let stem = if stem.ends_with("_измененный") { stem.to_string() } else { format!("{}_измененный", stem) };
+        format!("{}.{}", stem, ext)
     }
 
     /// Сохраняет видимые объекты сцены (перед выходом): видимые облака и/или CAD.
@@ -1327,8 +1361,13 @@ impl App {
             let name = self.clouds.get(self.active).map(|c| c.name.clone()).unwrap_or_else(|| "scene".into());
             name.chars().map(|c| if "/:*?\"<>|".contains(c) { '_' } else { c }).collect::<String>()
         };
+        let base = if self.is_modified {
+            Self::modified_file_name(&safe_name, "las")
+        } else {
+            format!("{}_visible.las", safe_name)
+        };
         let Some(path) = crate::platform_io::FileDialog::new()
-            .set_file_name(format!("{}_visible.las", safe_name))
+            .set_file_name(base)
             .add_filter("LAS", &["las"])
             .add_filter("TXT (x y z r g b)", &["txt"])
             .add_filter("DXF", &["dxf"])

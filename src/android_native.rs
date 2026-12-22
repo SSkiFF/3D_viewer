@@ -10,37 +10,28 @@ static ANDROID_PTRS: OnceLock<(usize, usize)> = OnceLock::new();
 static PENDING_FILES: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(target_os = "android")]
-pub fn init(app: winit::platform::android::activity::AndroidApp) {
+static PERMS_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Только сохраняет указатели JVM/Activity; никаких JNI-вызовов на старте.
+#[cfg(target_os = "android")]
+pub fn store_app(app: winit::platform::android::activity::AndroidApp) {
     let _ = ANDROID_PTRS.set((app.vm_as_ptr() as usize, app.activity_as_ptr() as usize));
-    request_runtime_permissions();
-    ensure_all_files_access();
-    keep_screen_on();
-    poll_intent_file();
 }
 
-/// Стандартный runtime-запрос READ/WRITE_EXTERNAL_STORAGE.
+#[cfg(not(target_os = "android"))]
+pub fn store_app<T>(_app: T) {}
+
+/// Сбрасывает поднятое Java-исключение, возвращая true, если оно было.
 #[cfg(target_os = "android")]
-pub fn request_runtime_permissions() {
-    use jni::objects::JValue;
-    with_env(|env, activity| {
-        let Ok(read) = env.new_string("android.permission.READ_EXTERNAL_STORAGE") else { return; };
-        let Ok(write) = env.new_string("android.permission.WRITE_EXTERNAL_STORAGE") else { return; };
-        let Ok(arr_cls) = env.find_class("[Ljava/lang/String;") else { return; };
-        let Ok(perms) = env.new_object_array(2, &arr_cls, jni::objects::JObject::null()) else { return; };
-        let _ = env.set_object_array_element(&perms, 0, &read);
-        let _ = env.set_object_array_element(&perms, 1, &write);
-        let _ = env.call_method(
-            activity,
-            "requestPermissions",
-            "([Ljava/lang/String;I)V",
-            &[JValue::Object(&perms), JValue::from(0x4001i32)],
-        );
-        let _ = env.exception_clear();
-    });
+fn had_exception(env: &mut jni::JNIEnv) -> bool {
+    let has = env.exception_check().unwrap_or(false);
+    if has { let _ = env.exception_clear(); }
+    has
 }
 
 #[cfg(target_os = "android")]
 fn with_env<F: FnOnce(&mut jni::JNIEnv, &jni::objects::JObject)>(f: F) {
+    // Каждое замыкание само проверяет исключения; страховка на выходе.
     use jni::objects::JObject;
     use jni::JavaVM;
     let Some(&(vm_ptr, activity_ptr)) = ANDROID_PTRS.get() else { return; };
@@ -54,6 +45,7 @@ fn with_env<F: FnOnce(&mut jni::JNIEnv, &jni::objects::JObject)>(f: F) {
     };
     let activity = unsafe { JObject::from_raw(activity_ptr as jni::sys::jobject) };
     f(&mut env, &activity);
+    let _ = env.exception_clear();
 }
 
 /// FLAG_KEEP_SCREEN_ON на окно Activity.
@@ -61,17 +53,30 @@ fn with_env<F: FnOnce(&mut jni::JNIEnv, &jni::objects::JObject)>(f: F) {
 pub fn keep_screen_on() {
     use jni::objects::JValue;
     with_env(|env, activity| {
-        if let Ok(win_val) = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[]) {
-            if let Ok(window) = win_val.l() {
-                let _ = env.call_method(&window, "addFlags", "(I)V", &[JValue::from(0x00000080i32)]);
-            }
-        }
-        let _ = env.exception_clear();
+        if had_exception(env) { return; }
+        let Ok(win_val) = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[]) else {
+            let _ = env.exception_clear(); return;
+        };
+        if had_exception(env) { return; }
+        let Ok(window) = win_val.l() else { return; };
+        let _ = env.call_method(&window, "addFlags", "(I)V", &[JValue::from(0x00000080i32)]);
+        if had_exception(env) { return; }
     });
 }
 
 #[cfg(not(target_os = "android"))]
 pub fn keep_screen_on() {}
+
+/// Безопасный (с защитой от исключений) запрос доступа к файлам; вызывается
+/// спустя несколько секунд после первого кадра либо по кнопке в проводнике.
+#[cfg(target_os = "android")]
+pub fn maybe_request_all_files_safely() {
+    if PERMS_REQUESTED.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
+    ensure_all_files_access();
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn maybe_request_all_files_safely() {}
 
 /// Забирает файл из Intent (ACTION_VIEW) и кладёт в очередь автозагрузки.
 #[cfg(target_os = "android")]
@@ -79,10 +84,12 @@ pub fn poll_intent_file() {
     use jni::objects::{JObject, JString, JValue};
     let mut path_opt: Option<std::path::PathBuf> = None;
     with_env(|env, activity| {
+        if had_exception(env) { return; }
         let Ok(intent_val) = env.call_method(activity, "getIntent", "()Landroid/content/Intent;", &[]) else {
             let _ = env.exception_clear();
             return;
         };
+        if had_exception(env) { return; }
         let Ok(intent) = intent_val.l() else { return; };
         let Ok(data_val) = env.call_method(&intent, "getData", "()Landroid/net/Uri;", &[]) else {
             let _ = env.exception_clear();

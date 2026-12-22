@@ -28,6 +28,8 @@ struct TouchTracker {
 }
 
 pub struct State {
+    #[cfg(target_os = "android")]
+    android_first_resume: Option<std::time::Instant>,
     window: Option<Arc<Window>>,
     app: crate::app::App,
     render_state: Option<RenderState>,
@@ -64,6 +66,8 @@ impl State {
             window: None,
             app: crate::app::App::new(),
             render_state: None,
+            #[cfg(target_os = "android")]
+            android_first_resume: None,
             camera: Camera::new(),
             egui_state: None,
             egui_context: egui::Context::default(),
@@ -389,6 +393,19 @@ impl ApplicationHandler for State {
             crate::android_native::keep_screen_on();
             crate::android_native::poll_intent_file();
             self.egui_context.request_repaint();
+        }
+        #[cfg(target_os = "android")]
+        {
+            // Запрос «Доступ ко всем файлам» отложенно (~2 c после первого кадра),
+            // чтобы не ронять NativeActivity на старой прошивке (EFT T2).
+            if self.android_first_resume.is_none() {
+                self.android_first_resume = Some(std::time::Instant::now());
+            } else if let Some(t) = self.android_first_resume {
+                if t.elapsed().as_secs_f32() >= 2.0 {
+                    crate::android_native::maybe_request_all_files_safely();
+                    self.android_first_resume = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+                }
+            }
         }
         self.win().request_redraw();
     }

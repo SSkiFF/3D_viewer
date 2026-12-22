@@ -325,6 +325,65 @@ impl App {
             }
             _ => {}
         }
+        // Выделение объектов DWG/DXF (линии, точки, подписи) по тем же правилам.
+        let mut sel_lines: Vec<usize> = Vec::new();
+        let mut sel_texts: Vec<usize> = Vec::new();
+        let vis_layers: Vec<bool> = self.cad_layer_visible.get(idx).cloned().unwrap_or_default();
+        let inside = |sx: f32, sy: f32, frame: Option<(f32, f32, f32, f32)>, poly: &[(f32, f32)]| -> bool {
+            if let Some((x0, x1, y0, y1)) = frame {
+                sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1
+            } else if poly.len() >= 3 {
+                dxf_reader::point_in_polygon_2d(sx, sy, poly)
+            } else { false }
+        };
+        let cad_to_screen = |p: [f32; 3]| -> Option<(f32, f32)> {
+            let clip = vp * glam::Vec4::new(p[0], p[1], p[2], 1.0);
+            if clip.w <= 0.0 { return None; }
+            Some(((clip.x / clip.w * 0.5 + 0.5) * sw, (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * sh))
+        };
+        let layer_on = |k: usize, arr: &[u16]| -> bool {
+            let l = arr.get(k).copied().unwrap_or(0) as usize;
+            vis_layers.get(l).copied().unwrap_or(true)
+        };
+        match &self.select_state {
+            SelectState::Frame { a, b } => {
+                if let (Some(sa), Some(sb)) = (to_screen(a), to_screen(b)) {
+                    let frame = (sa.0.min(sb.0), sa.0.max(sb.0), sa.1.min(sb.1), sa.1.max(sb.1));
+                    for (k, l) in c.lines.iter().enumerate() {
+                        if !layer_on(k, &c.line_layers) { continue; }
+                        let hit = [l.start, l.end].iter().filter_map(|p| cad_to_screen(*p))
+                            .any(|(sx, sy)| inside(sx, sy, Some(frame), &[]));
+                        if hit { sel_lines.push(k); }
+                    }
+                    for (k, t) in c.texts.iter().enumerate() {
+                        if !layer_on(k, &c.text_layers) { continue; }
+                        if let Some((sx, sy)) = cad_to_screen(t.position) {
+                            if inside(sx, sy, Some(frame), &[]) { sel_texts.push(k); }
+                        }
+                    }
+                }
+            }
+            SelectState::Closed(pts) if pts.len() >= 3 => {
+                let poly: Vec<(f32, f32)> = pts.iter().filter_map(|p| to_screen(p)).collect();
+                if poly.len() >= 3 {
+                    for (k, l) in c.lines.iter().enumerate() {
+                        if !layer_on(k, &c.line_layers) { continue; }
+                        let hit = [l.start, l.end].iter().filter_map(|p| cad_to_screen(*p))
+                            .any(|(sx, sy)| inside(sx, sy, None, &poly));
+                        if hit { sel_lines.push(k); }
+                    }
+                    for (k, t) in c.texts.iter().enumerate() {
+                        if !layer_on(k, &c.text_layers) { continue; }
+                        if let Some((sx, sy)) = cad_to_screen(t.position) {
+                            if inside(sx, sy, None, &poly) { sel_texts.push(k); }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.selected_cad_lines = sel_lines;
+        self.selected_cad_texts = sel_texts;
         self.selection = self.select_points.clone();
         self.selection_dirty = true;
     }

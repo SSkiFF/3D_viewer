@@ -22,6 +22,6 @@ pub mod ui;
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    android_native::init(app.clone());
+    android_native::store_app(app.clone());
     runner::run_mobile(app);
 }
