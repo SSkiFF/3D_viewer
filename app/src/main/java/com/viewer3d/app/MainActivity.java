@@ -71,7 +71,11 @@ public class MainActivity extends NativeActivity {
             super.onActivityResult(requestCode, resultCode, data);
             if (requestCode == REQ_OPEN_DOCUMENT && resultCode == Activity.RESULT_OK && data != null) {
                 Uri uri = data.getData();
-                if (uri != null) openUriByFd(uri, resolveName(uri, data));
+                if (uri != null) {
+                    String name = resolveName(uri, data);
+                    if (isPointCloudName(name)) openUriByFd(uri, name);
+                    else copyUriToCache(uri, name);
+                }
             }
         } catch (Throwable t) {
             t.printStackTrace();

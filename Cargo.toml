@@ -41,12 +41,12 @@ acadrust = { version = "0.6.9", default-features = false }
 # Логирование
 log = "0.4"
 
-# rfd: на десктопе — нативный диалог; на Android — ACTION_OPEN_DOCUMENT через ndk-context.
+# rfd не поддерживает Android (его build.rs требует gtk3/xdg-portal), поэтому
+# на Android системный SAF-выбор реализован через JNI (MainActivity).
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.15"
 
 [target.'cfg(target_os = "android")'.dependencies]
-rfd = { version = "0.15", default-features = false }
 winit = { version = "0.30", features = ["android-native-activity"] }
 jni = "0.21"
 egui-winit = { version = "0.29", features = ["android-native-activity"] }
