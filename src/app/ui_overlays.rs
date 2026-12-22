@@ -154,10 +154,10 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         }
     }
 
-    // 3. Заливка области выделения
-    let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("poly_vertices")));
+    // 3. Заливка области выделения (слой Middle — строго ниже окон; скрыто под модалкой)
+    let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("poly_vertices")));
     painter.set_clip_rect(clip);
-    if app.tool == Tool::Select {
+    if !modal_open && app.tool == Tool::Select {
         let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
         let (sw, sh) = (app.screen_size[0], app.screen_size[1]);
         let fill = egui::Color32::from_rgba_unmultiplied(0, 150, 255, 45);
@@ -189,8 +189,10 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
             _ => {}
         }
     }
-    if let SelectState::Drawing(pts) | SelectState::Closed(pts) = &app.select_state {
-        poly_markers::draw_poly_markers(&painter, pts, &app.view_proj, app.screen_size, egui::Color32::from_rgb(0, 255, 255));
+    if !modal_open {
+        if let SelectState::Drawing(pts) | SelectState::Closed(pts) = &app.select_state {
+            poly_markers::draw_poly_markers(&painter, pts, &app.view_proj, app.screen_size, egui::Color32::from_rgb(0, 255, 255));
+        }
     }
     if let SectionState::Drawing(pts) | SectionState::Closed(pts) = &app.section_state {
         poly_markers::draw_poly_markers(&painter, pts, &app.view_proj, app.screen_size, egui::Color32::from_rgb(255, 165, 0));

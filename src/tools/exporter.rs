@@ -74,8 +74,42 @@ pub fn export_section_to_dxf(
     Ok(())
 }
 
-/// Экспорт чертежа (линии + подписи + слои) в валидный ASCII DXF (R12).
-/// Координаты записываются с возвратом `global_offset` в f64 и точностью 6 знаков.
+/// Ближайший стандартный цвет AutoCAD ACI (код 62) для RGB.
+/// Никогда не возвращает 3 (зелёный) по умолчанию — белый/чёрный это 7.
+pub fn rgb_to_aci(c: [f32; 3]) -> i32 {
+    const PALETTE: [(i32, [f32; 3]); 9] = [
+        (7, [1.0, 1.0, 1.0]),      // белый/чёрный
+        (1, [1.0, 0.0, 0.0]),      // красный
+        (2, [1.0, 1.0, 0.0]),      // жёлтый
+        (3, [0.0, 1.0, 0.0]),      // зелёный
+        (4, [0.0, 1.0, 1.0]),      // голубой
+        (5, [0.0, 0.0, 1.0]),      // синий
+        (6, [1.0, 0.0, 1.0]),      // пурпурный
+        (8, [0.5, 0.5, 0.5]),      // тёмно-серый
+        (9, [0.75, 0.75, 0.75]),   // светло-серый
+    ];
+    let mut best = 7i32;
+    let mut best_d = f32::MAX;
+    for (aci, p) in PALETTE.iter() {
+        let d = (c[0] - p[0]).powi(2) + (c[1] - p[1]).powi(2) + (c[2] - p[2]).powi(2);
+        if d < best_d { best_d = d; best = *aci; }
+    }
+    // Тёмный/почти чёрный -> 7 (белый/чёрный), не зелёный.
+    let max_c = c[0].max(c[1]).max(c[2]);
+    if max_c < 0.08 { return 7; }
+    best
+}
+
+fn true_color_24(c: [f32; 3]) -> i32 {
+    let r = (c[0].clamp(0.0, 1.0) * 255.0).round() as i32;
+    let g = (c[1].clamp(0.0, 1.0) * 255.0).round() as i32;
+    let b = (c[2].clamp(0.0, 1.0) * 255.0).round() as i32;
+    (r << 16) | (g << 8) | b
+}
+
+/// Экспорт чертежа (линии + подписи + слои) в валидный ASCII DXF AC1021 (R2007) в UTF-8.
+/// Координаты возвращают `global_offset` в f64 с точностью 6 знаков через точку.
+/// Цвета: ACI (62) + TrueColor (420).
 pub fn export_cad_to_dxf(
     lines: &[crate::data::point_cloud::CadLine],
     line_layers: &[u16],
@@ -92,19 +126,21 @@ pub fn export_cad_to_dxf(
     let layer_name = |idx: u16, names: &[String]| -> String {
         names.get(idx as usize).cloned().unwrap_or_else(|| "0".to_string())
     };
-    // HEADER
+    // HEADER: AC1021 — AutoCAD 2007, строки в чистом UTF-8.
     writeln!(w, "0\nSECTION\n2\nHEADER")?;
-    writeln!(w, "9\n$ACADVER\n1\nAC1009")?;
+    writeln!(w, "9\n$ACADVER\n1\nAC1021")?;
+    writeln!(w, "9\n$DWGCODEPAGE\n3\nUTF-8")?;
     writeln!(w, "0\nENDSEC")?;
-    // TABLES: LAYER
+    // TABLES: LAYER с ACI (62) и TrueColor (420).
     writeln!(w, "0\nSECTION\n2\nTABLES")?;
     writeln!(w, "0\nTABLE\n2\nLAYER\n70\n{}", layer_names.len() + 1)?;
     writeln!(w, "0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS")?;
     for (i, l) in layers.iter().enumerate() {
         let c = l.color;
-        let aci = 7i32.max(1 + ((c[0] * 5.0 + c[1] * 3.0 + c[2] * 1.5).round() as i32) % 255);
-        writeln!(w, "0\nLAYER\n2\n{}\n70\n0\n62\n{}\n6\nCONTINUOUS",
-            layer_name(i as u16, &layer_names), aci)?;
+        let aci = rgb_to_aci(c);
+        let tc = true_color_24(c);
+        writeln!(w, "0\nLAYER\n2\n{}\n70\n0\n62\n{}\n420\n{}\n6\nCONTINUOUS",
+            layer_name(i as u16, &layer_names), aci, tc)?;
     }
     writeln!(w, "0\nENDTAB\n0\nENDSEC")?;
     // ENTITIES
@@ -113,16 +149,20 @@ pub fn export_cad_to_dxf(
         let lay = layer_name(line_layers.get(k).copied().unwrap_or(0), &layer_names);
         let p1 = [l.start[0] as f64 + offset[0], l.start[1] as f64 + offset[1], l.start[2] as f64 + offset[2]];
         let p2 = [l.end[0] as f64 + offset[0], l.end[1] as f64 + offset[1], l.end[2] as f64 + offset[2]];
-        writeln!(w, "0\nLINE\n8\n{}\n10\n{:.6}\n20\n{:.6}\n30\n{:.6}\n11\n{:.6}\n21\n{:.6}\n31\n{:.6}",
-            lay, p1[0], p1[1], p1[2], p2[0], p2[1], p2[2])?;
+        let aci = rgb_to_aci(l.color);
+        let tc = true_color_24(l.color);
+        writeln!(w, "0\nLINE\n8\n{}\n62\n{}\n420\n{}\n10\n{:.6}\n20\n{:.6}\n30\n{:.6}\n11\n{:.6}\n21\n{:.6}\n31\n{:.6}",
+            lay, aci, tc, p1[0], p1[1], p1[2], p2[0], p2[1], p2[2])?;
     }
     for (k, t) in texts.iter().enumerate() {
         let lay = layer_name(text_layers.get(k).copied().unwrap_or(0), &layer_names);
         let p = [t.position[0] as f64 + offset[0], t.position[1] as f64 + offset[1], t.position[2] as f64 + offset[2]];
         let val = t.value.replace('\r', " ").replace('\n', " ");
         let h = if t.height.is_finite() && t.height > 0.0 { t.height as f64 } else { 0.2 };
-        writeln!(w, "0\nTEXT\n8\n{}\n10\n{:.6}\n20\n{:.6}\n30\n{:.6}\n40\n{:.6}\n1\n{}",
-            lay, p[0], p[1], p[2], h, val)?;
+        let aci = rgb_to_aci(t.color);
+        let tc = true_color_24(t.color);
+        writeln!(w, "0\nTEXT\n8\n{}\n62\n{}\n420\n{}\n10\n{:.6}\n20\n{:.6}\n30\n{:.6}\n40\n{:.6}\n1\n{}",
+            lay, aci, tc, p[0], p[1], p[2], h, val)?;
     }
     writeln!(w, "0\nENDSEC\n0\nEOF")?;
     w.flush()?;
