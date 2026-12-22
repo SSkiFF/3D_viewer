@@ -996,6 +996,7 @@ pub fn run_desktop() -> anyhow::Result<()> {
 #[cfg(target_os = "android")]
 pub fn run_mobile(app: winit::platform::android::activity::AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
+    crate::mobile_ui::set_android_app(app.clone());
     let event_loop = EventLoop::builder()
         .with_android_app(app)
         .build()

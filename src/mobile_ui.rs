@@ -6,9 +6,90 @@
 //! Панели по умолчанию скрыты, 3D-сцена занимает почти весь экран.
 
 use crate::app::*;
+#[cfg(target_os = "android")]
+use std::sync::OnceLock;
 
 /// Порог ширины экрана (в логических пикселях), ниже которого включается мобильная раскладка.
 pub const MOBILE_WIDTH: f32 = 750.0;
+
+/// Безопасные отступы экрана (Safe Area) в логических пикселях.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ScreenInsets {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// Минимальные отступы на Android: под статус-бар/вырез и под полосу навигации.
+#[cfg(target_os = "android")]
+const ANDROID_MIN_TOP: f32 = 36.0;
+#[cfg(target_os = "android")]
+const ANDROID_MIN_BOTTOM: f32 = 26.0;
+#[cfg(target_os = "android")]
+const ANDROID_MIN_SIDE: f32 = 16.0;
+
+#[cfg(target_os = "android")]
+static ANDROID_APP: OnceLock<winit::platform::android::activity::AndroidApp> = OnceLock::new();
+
+/// Сохраняет `AndroidApp` для запроса системных insets (статус-бар, навигация, вырез).
+#[cfg(target_os = "android")]
+pub fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
+    let _ = ANDROID_APP.set(app);
+}
+
+/// Текущие безопасные отступы экрана.
+///
+/// На Android запрашивает системные insets (SystemBars + DisplayCutout) и гарантирует
+/// минимум, чтобы меню не уходило под часы/камеру, а нижняя панель — под жесты.
+/// На десктопе с узким окном отступы нулевые.
+pub fn screen_insets(ctx: &egui::Context) -> ScreenInsets {
+    if !is_mobile(ctx) {
+        return ScreenInsets::default();
+    }
+    if !cfg!(target_os = "android") {
+        return ScreenInsets::default();
+    }
+    #[cfg(target_os = "android")]
+    {
+        use winit::platform::android::activity::InsetType;
+        let native_ppp = ctx.native_pixels_per_point().unwrap_or(1.0).max(0.1);
+        let mut ins = ScreenInsets::default();
+        if let Some(app) = ANDROID_APP.get() {
+            let mut take = |r: Option<winit::platform::android::activity::Rect>, ins: &mut ScreenInsets| {
+                if let Some(r) = r {
+                    let l = r.left.max(0) as f32 / native_ppp;
+                    let t = r.top.max(0) as f32 / native_ppp;
+                    let rr = r.right.max(0) as f32 / native_ppp;
+                    let b = r.bottom.max(0) as f32 / native_ppp;
+                    ins.left = ins.left.max(l);
+                    ins.top = ins.top.max(t);
+                    ins.right = ins.right.max(rr);
+                    ins.bottom = ins.bottom.max(b);
+                }
+            };
+            take(app.window_insets(InsetType::SystemBars), &mut ins);
+            take(app.window_insets(InsetType::DisplayCutout), &mut ins);
+            take(app.window_insets(InsetType::StatusBars), &mut ins);
+            take(app.window_insets(InsetType::NavigationBars), &mut ins);
+            // Если система не вернула insets (NativeActivity), берём разумные значения по умолчанию.
+            if ins.top <= 0.0 { ins.top = ANDROID_MIN_TOP; }
+            if ins.bottom <= 0.0 { ins.bottom = ANDROID_MIN_BOTTOM; }
+        } else {
+            ins.top = ANDROID_MIN_TOP;
+            ins.bottom = ANDROID_MIN_BOTTOM;
+        }
+        ins.top = ins.top.max(ANDROID_MIN_TOP);
+        ins.bottom = ins.bottom.max(ANDROID_MIN_BOTTOM);
+        if ins.left > 0.0 { ins.left = ins.left.max(ANDROID_MIN_SIDE); }
+        if ins.right > 0.0 { ins.right = ins.right.max(ANDROID_MIN_SIDE); }
+        return ins;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        ScreenInsets::default()
+    }
+}
 
 /// Определяет мобильный режим: Android всегда или узкий экран.
 pub fn is_mobile(ctx: &egui::Context) -> bool {
@@ -43,7 +124,15 @@ pub fn apply_mobile_scale(ctx: &egui::Context) {
 
 /// Компактная верхняя полоса с меню-«катами».
 pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
-    egui::TopBottomPanel::top("mobile_top").show(ctx, |ui| {
+    let ins = screen_insets(ctx);
+    let mut frame = egui::Frame::side_top_panel(&ctx.style());
+    frame.inner_margin = egui::Margin {
+        left: 8.0 + ins.left,
+        right: 8.0 + ins.right,
+        top: 2.0 + ins.top,
+        bottom: 2.0,
+    };
+    egui::TopBottomPanel::top("mobile_top").frame(frame).show(ctx, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Файл ▾", |ui| {
                 ui.set_min_width(190.0);
@@ -267,7 +356,15 @@ impl App {
 
     /// Мобильная нижняя панель состояния: компактная, с прогрессом слева.
     pub fn mobile_status_panel(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("statusbar").show(ctx, |ui| {
+        let ins = crate::mobile_ui::screen_insets(ctx);
+        let mut frame = egui::Frame::side_top_panel(&ctx.style());
+        frame.inner_margin = egui::Margin {
+            left: 8.0 + ins.left,
+            right: 8.0 + ins.right,
+            top: 2.0,
+            bottom: 2.0 + ins.bottom,
+        };
+        egui::TopBottomPanel::bottom("statusbar").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if self.show_progress_ui(ui) { return; }
                 ui.label(egui::RichText::new(&self.status_message).small());
@@ -287,13 +384,14 @@ impl App {
     /// Всплывающие панели «Проект / Слои» и «Свойства» поверх 3D-сцены.
     /// По умолчанию скрыты, открываются по нажатию кнопок верхней полоски.
     pub fn mobile_panels(&mut self, ctx: &egui::Context) {
+        let ins = crate::mobile_ui::screen_insets(ctx);
         if self.mobile_layers_open {
             let mut open = true;
             egui::Window::new("Проект / Слои")
                 .open(&mut open)
                 .collapsible(true)
                 .resizable(true)
-                .anchor(egui::Align2::LEFT_TOP, egui::vec2(6.0, 42.0))
+                .anchor(egui::Align2::LEFT_TOP, egui::vec2(6.0 + ins.left, 42.0 + ins.top))
                 .default_size(egui::vec2(280.0, 420.0))
                 .show(ctx, |ui| {
                     self.mobile_layers_menu(ui);
@@ -306,7 +404,7 @@ impl App {
                 .open(&mut open)
                 .collapsible(true)
                 .resizable(true)
-                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-6.0, 42.0))
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-(6.0 + ins.right), 42.0 + ins.top))
                 .default_size(egui::vec2(260.0, 380.0))
                 .show(ctx, |ui| {
                     self.mobile_props_menu(ui);

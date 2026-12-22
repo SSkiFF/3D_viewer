@@ -25,9 +25,10 @@ impl App {
         let mobile = self.is_mobile || crate::mobile_ui::is_mobile(ctx);
         let k = if mobile { 0.52 } else { 1.0 };
         let size = egui::vec2(112.0 * k, 136.0 * k);
+        let ins = crate::mobile_ui::screen_insets(ctx);
         let pos = egui::pos2(
-            avail.right() - size.x - if mobile { 6.0 } else { 10.0 },
-            avail.top() + if mobile { 34.0 } else { 8.0 },
+            avail.right() - size.x - if mobile { 6.0 + ins.right } else { 10.0 },
+            avail.top() + 8.0,
         );
 
         egui::Area::new(egui::Id::new("viewcube"))
