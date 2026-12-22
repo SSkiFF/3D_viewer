@@ -855,6 +855,10 @@ impl ApplicationHandler for State {
                 self.app.camera_distance = self.camera.distance;
                 
                 #[cfg(target_os = "android")]
+                if let Some(p) = crate::android_native::take_open_file_path() {
+                    self.app.request_load(p);
+                }
+                #[cfg(target_os = "android")]
                 if let Some(p) = crate::android_native::take_pending_file() {
                     self.app.request_load(p);
                 }

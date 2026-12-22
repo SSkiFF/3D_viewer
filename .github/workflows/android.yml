@@ -83,14 +83,28 @@ jobs:
         cargo apk build --profile android-release --lib --target aarch64-linux-android
         APK="target/android-release/apk/3D_viewer-android.apk"
         ls -lah target/android-release/apk/
+
+        # Компилируем Java-класс MainActivity и упаковываем classes.dex в APK.
+        SDK_COMPILE="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+        BUILD_TOOLS=$(ls -d "$SDK_COMPILE"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
+        ANDROID_JAR=$(ls -d "$SDK_COMPILE"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1 || true)
+        mkdir -p build/java/classes
+        find app/src/main/java -name '*.java' > build/java/sources.txt
+        if [ -s build/java/sources.txt ] && [ -n "$ANDROID_JAR" ] && [ -n "$BUILD_TOOLS" ]; then
+          javac -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -d build/java/classes @build/java/sources.txt
+          "$BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --output build/java build/java/classes/com/viewer3d/app/*.class
+        fi
+
         # Упаковать ресурсы/библиотеки с максимальным сжатием (re-zip deflate 9),
         # затем выровнять и подписать тем же debug-ключом.
         if command -v zipalign >/dev/null 2>&1 && command -v apksigner >/dev/null 2>&1; then
-          python3 - "$APK" <<'PY'
+          python3 - "$APK" build/java/classes.dex <<'PY'
         import sys, zipfile, os
         apk = sys.argv[1]
+        dex = sys.argv[2] if len(sys.argv) > 2 else "build/java/classes.dex"
         tmp = apk + ".packed"
         with zipfile.ZipFile(apk, "r") as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
+            has_dex = "classes.dex" in zin.namelist()
             for item in zin.infolist():
                 data = zin.read(item.filename)
                 # .so и resources.arsc не сжимаем повторно — только обычные сжимаемые
@@ -98,6 +112,8 @@ jobs:
                     zout.writestr(item, data, compress_type=zipfile.ZIP_STORED)
                 else:
                     zout.writestr(item, data, compress_type=zipfile.ZIP_DEFLATED)
+            if not has_dex and os.path.isfile(dex):
+                zout.write(dex, "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
         os.replace(tmp, apk)
         PY
           zipalign -f -p 4 "$APK" "${APK}.aligned"

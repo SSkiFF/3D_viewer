@@ -190,6 +190,46 @@ pub fn take_pending_file() -> Option<std::path::PathBuf> {
 
 #[cfg(not(target_os = "android"))]
 pub fn take_pending_file() -> Option<std::path::PathBuf> { None }
+/// Забирает путь, переданный из Java-класса MainActivity через System property.
+#[cfg(target_os = "android")]
+pub fn take_open_file_path() -> Option<std::path::PathBuf> {
+    let mut out: Option<std::path::PathBuf> = None;
+    with_env(|env, _activity| {
+        use jni::objects::JObject;
+        let Ok(key_j) = env.new_string("OPEN_FILE_PATH") else { return; };
+        let key_obj = JObject::from(key_j);
+        let Ok(val) = env.call_static_method(
+            "java/lang/System",
+            "getProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[jni::objects::JValue::Object(&key_obj)],
+        ) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        if had_exception(env) { return; }
+        if let Ok(obj) = val.l() {
+            if !obj.is_null() {
+                if let Ok(s) = env.get_string(&jni::objects::JString::from(obj)) {
+                    let s: String = s.into();
+                    if !s.is_empty() { out = Some(std::path::PathBuf::from(s)); }
+                }
+            }
+        }
+        let _ = env.call_static_method(
+            "java/lang/System",
+            "clearProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[jni::objects::JValue::Object(&key_obj)],
+        );
+        let _ = env.exception_clear();
+    });
+    out
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn take_open_file_path() -> Option<std::path::PathBuf> { None }
+
 
 #[cfg(not(target_os = "android"))]
 pub fn init_placeholder() {}

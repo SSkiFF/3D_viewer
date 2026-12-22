@@ -97,10 +97,12 @@ name = "android.permission.READ_MEDIA_VIDEO"
 [package.metadata.android.application]
 label = "3D Point Cloud Viewer"
 icon = "@mipmap/ic_launcher"
+has_code = true
 
 [package.metadata.android.application.activity]
+name = "com.viewer3d.app.MainActivity"
 orientation = "fullSensor"
-config_changes = "orientation|screenSize|screenLayout|keyboardHidden"
+config_changes = "orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density"
 exported = true
 launch_mode = "singleTask"
 
