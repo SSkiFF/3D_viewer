@@ -2,7 +2,7 @@ use crate::data::point_cloud::{Point, PointCloud};
 use anyhow::Result;
 use las::Read;
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read as IoRead, Seek, SeekFrom};
 use std::path::Path;
 
 /// Лимит точек в памяти на Android (2 млн).
@@ -127,7 +127,7 @@ fn try_read_raw_las(
 ) -> Result<Option<PointCloud>> {
     let file_len = file.metadata()?.len();
     let mut head = [0u8; 375];
-    let hn = file.read(&mut head)?;
+    let hn = IoRead::read(&mut file, &mut head)?;
     if hn < 227 || &head[0..4] != b"LASF" { return Ok(None); }
     let fmt_byte = head[104];
     // Сжатые LAZ помечают старшие биты формата — уходим на общий путь.
@@ -185,7 +185,7 @@ fn try_read_raw_las(
         let block = BLOCK_POINTS.min(total - idx);
         let need = block * rec_len;
         buf.resize(need, 0);
-        if let Err(e) = file.read_exact(&mut buf) {
+        if let Err(e) = IoRead::read_exact(&mut file, &mut buf) {
             if idx == 0 { return Err(e.into()); }
             break;
         }
