@@ -29,11 +29,11 @@ jobs:
       run: |
         SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
         NDK="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-$SDK/ndk/27.3.13750724}}"
-        if [ ! -d "$SDK/platforms/android-33" ] || [ ! -d "$SDK/platforms/android-34" ] || [ ! -d "$SDK/build-tools" ] || [ ! -d "$NDK" ]; then
+        if [ ! -d "$SDK/platforms/android-29" ] || [ ! -d "$SDK/platforms/android-33" ] || [ ! -d "$SDK/platforms/android-34" ] || [ ! -d "$SDK/build-tools" ] || [ ! -d "$NDK" ]; then
           SDKMANAGER=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)
           if [ -n "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses || true
-            yes | "$SDKMANAGER" "platforms;android-33" "platforms;android-34" "build-tools;34.0.0" "ndk;27.3.13750724" || true
+            yes | "$SDKMANAGER" "platforms;android-29" "platforms;android-33" "platforms;android-34" "build-tools;34.0.0" "ndk;27.3.13750724" || true
             if [ ! -d "$NDK" ] && [ -d "$SDK/ndk/27.3.13750724" ]; then NDK="$SDK/ndk/27.3.13750724"; fi
           fi
         fi
