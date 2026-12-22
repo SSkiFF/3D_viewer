@@ -499,7 +499,8 @@ pub fn storage_roots() -> Vec<(String, std::path::PathBuf)> {
             let v = env.call_method(file, "getAbsolutePath", "()Ljava/lang/String;", &[]).ok()?;
             let obj = v.l().ok()?;
             if obj.is_null() { return None; }
-            let s = env.get_string(&JString::from(obj)).ok()?;
+            let binding = JString::from(obj);
+            let s = env.get_string(&binding).ok()?;
             Some(String::from(s))
         };
         // 1. Environment.getExternalStorageDirectory()
