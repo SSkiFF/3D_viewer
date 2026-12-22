@@ -65,6 +65,8 @@ pub struct PointCloud {
     pub cad_auto_z: bool,
     /// Объект загружен из DWG/DXF (векторный чертёж)
     pub is_cad: bool,
+    /// Полное число точек в исходном файле (до прореживания); 0 — неизвестно.
+    pub source_total_points: usize,
 }
 
 impl PointCloud {
@@ -83,6 +85,7 @@ impl PointCloud {
             text_layers: Vec::new(),
             cad_auto_z: false,
             is_cad: false,
+            source_total_points: 0,
         }
     }
     pub fn recalc_bounds(&mut self) {

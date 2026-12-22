@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
@@ -58,7 +59,7 @@ public class MainActivity extends NativeActivity {
             super.onActivityResult(requestCode, resultCode, data);
             if (requestCode == REQ_OPEN_DOCUMENT && resultCode == Activity.RESULT_OK && data != null) {
                 Uri uri = data.getData();
-                if (uri != null) copyUriToCache(uri, "shared_file.dwg");
+                if (uri != null) openUriByFd(uri, resolveName(uri, data));
             }
         } catch (Throwable t) {
             t.printStackTrace();
@@ -146,7 +147,8 @@ public class MainActivity extends NativeActivity {
                 }
             }
             String name = resolveName(uri, intent);
-            copyUriToCache(uri, name);
+            if (isPointCloudName(name)) openUriByFd(uri, name);
+            else copyUriToCache(uri, name);
         } catch (Throwable t) {
             t.printStackTrace();
         }
@@ -198,6 +200,35 @@ public class MainActivity extends NativeActivity {
             else name += ".bin";
         }
         return name;
+    }
+
+    private static boolean isPointCloudName(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase();
+        return lower.endsWith(".las") || lower.endsWith(".laz");
+    }
+
+    /**
+     * Открывает дескриптор SAF без копирования файла во внутренний кэш и передаёт
+     * его (fd + имя) в Rust через системные свойства для прямого потокового чтения.
+     * Для файлов 2.5+ ГБ копирование в кэш невозможно (нет места и это занимает минуты).
+     */
+    private void openUriByFd(Uri uri, String fallbackName) {
+        try {
+            String name = resolveName(uri, getIntent());
+            if (name == null || name.isEmpty()) name = fallbackName;
+            ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r");
+            if (pfd == null) {
+                copyUriToCache(uri, fallbackName);
+                return;
+            }
+            int fd = pfd.detachFd();
+            System.setProperty("OPEN_FILE_FD", String.valueOf(fd));
+            System.setProperty("OPEN_FILE_NAME", name);
+        } catch (Throwable t) {
+            t.printStackTrace();
+            copyUriToCache(uri, fallbackName);
+        }
     }
 
     private void copyUriToCache(Uri uri, String fallbackName) {

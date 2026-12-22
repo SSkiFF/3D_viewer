@@ -230,6 +230,53 @@ pub fn take_open_file_path() -> Option<std::path::PathBuf> {
 #[cfg(not(target_os = "android"))]
 pub fn take_open_file_path() -> Option<std::path::PathBuf> { None }
 
+/// Забирает файловый дескриптор SAF (OPEN_FILE_FD + OPEN_FILE_NAME), переданный из MainActivity.
+#[cfg(target_os = "android")]
+pub fn take_open_file_fd() -> Option<(i32, String)> {
+    let mut out: Option<(i32, String)> = None;
+    with_env(|env, _activity| {
+        use jni::objects::JObject;
+        let read_prop = |env: &mut jni::JNIEnv, key: &str| -> Option<String> {
+            let key_j = env.new_string(key).ok()?;
+            let key_obj = JObject::from(key_j);
+            let val = env.call_static_method(
+                "java/lang/System",
+                "getProperty",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[jni::objects::JValue::Object(&key_obj)],
+            ).ok()?;
+            if had_exception(env) { return None; }
+            let obj = val.l().ok()?;
+            if obj.is_null() { return None; }
+            let s: String = env.get_string(&jni::objects::JString::from(obj)).ok()?.into();
+            if s.is_empty() { None } else { Some(s) }
+        };
+        let fd_str = read_prop(env, "OPEN_FILE_FD");
+        let name = read_prop(env, "OPEN_FILE_NAME");
+        if let Some(fd_s) = fd_str {
+            if let (Ok(fd), Some(name)) = (fd_s.parse::<i32>(), name) {
+                out = Some((fd, name));
+            }
+            for key in ["OPEN_FILE_FD", "OPEN_FILE_NAME"] {
+                if let Ok(k) = env.new_string(key) {
+                    let k_obj = JObject::from(k);
+                    let _ = env.call_static_method(
+                        "java/lang/System",
+                        "clearProperty",
+                        "(Ljava/lang/String;)Ljava/lang/String;",
+                        &[jni::objects::JValue::Object(&k_obj)],
+                    );
+                    let _ = env.exception_clear();
+                }
+            }
+        }
+    });
+    out
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn take_open_file_fd() -> Option<(i32, String)> { None }
+
 
 #[cfg(not(target_os = "android"))]
 pub fn init_placeholder() {}

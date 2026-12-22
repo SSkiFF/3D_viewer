@@ -6,13 +6,15 @@
 //! показывает `egui::ProgressBar` с процентами и красную кнопку «Отмена».
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Разделяемый между UI и рабочим потоком контекст прогресса и отмены.
 #[derive(Clone)]
 pub struct TaskCtx {
     percent: Arc<AtomicU8>,
     cancel: Arc<AtomicBool>,
+    /// Контекст egui для фоновой перерисовки прогресс-бара из рабочего потока.
+    repaint: Arc<OnceLock<egui::Context>>,
 }
 
 impl Default for TaskCtx {
@@ -24,9 +26,18 @@ impl TaskCtx {
         Self {
             percent: Arc::new(AtomicU8::new(0)),
             cancel: Arc::new(AtomicBool::new(false)),
+            repaint: Arc::new(OnceLock::new()),
         }
     }
-    pub fn set(&self, p: u8) { self.percent.store(p.min(100), Ordering::Relaxed); }
+    /// Привязывает egui-контекст, чтобы фоновый поток будил UI при обновлении прогресса.
+    pub fn attach_repaint(&self, ctx: egui::Context) { let _ = self.repaint.set(ctx); }
+    pub fn request_repaint(&self) {
+        if let Some(ctx) = self.repaint.get() { ctx.request_repaint(); }
+    }
+    pub fn set(&self, p: u8) {
+        self.percent.store(p.min(100), Ordering::Relaxed);
+        self.request_repaint();
+    }
     pub fn get(&self) -> u8 { self.percent.load(Ordering::Relaxed) }
     pub fn cancel(&self) { self.cancel.store(true, Ordering::Relaxed); }
     pub fn is_cancelled(&self) -> bool { self.cancel.load(Ordering::Relaxed) }
@@ -44,7 +55,7 @@ impl TaskCtx {
 
 impl From<Arc<AtomicBool>> for TaskCtx {
     fn from(flag: Arc<AtomicBool>) -> Self {
-        Self { percent: Arc::new(AtomicU8::new(0)), cancel: flag }
+        Self { percent: Arc::new(AtomicU8::new(0)), cancel: flag, repaint: Arc::new(OnceLock::new()) }
     }
 }
 

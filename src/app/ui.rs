@@ -13,6 +13,7 @@ egui::Color32::from_rgb(
 )
 }
 pub fn ui(&mut self, ctx: &egui::Context) {
+self.egui_ctx = Some(ctx.clone());
 if self.resume_frames > 0 {
     self.resume_frames -= 1;
     ctx.request_repaint();

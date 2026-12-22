@@ -149,6 +149,8 @@ pub struct App {
     pub polyline_menu_pos: Option<(f32, f32)>,
     pub(crate) classify_rx: Option<Receiver<Vec<u8>>>,
     pub(crate) load_rx: Option<Receiver<(u64, Result<PointCloud, String>)>>,
+    /// Последний egui-контекст (чтобы фоновые потоки могли будить UI).
+    pub(crate) egui_ctx: Option<egui::Context>,
     pub seg_processing: bool,
     pub seg_result: Option<crate::segmentation::SegResult>,
     pub seg_rx: Option<Receiver<crate::segmentation::SegResult>>,
@@ -299,7 +301,7 @@ impl App {
             stl_base_plate: true, stl_base_thickness: 1.6,
             show_smooth_panel: false, smooth_resolution: 192, smooth_level: 5,
             smooth_inflate_mm: 0.0, smooth_target_mm: 0.0, smooth_scale_denom: 100.0,
-            classify_rx: None, load_rx: None, temp_walls_ref: None, temp_status_ref: None,
+            classify_rx: None, load_rx: None, egui_ctx: None, temp_walls_ref: None, temp_status_ref: None,
             magnifier: magnifier::MagnifierState::default(),
             cursor_screen: None,
             view_proj: [[0.0; 4]; 4],
@@ -464,13 +466,39 @@ impl App {
         let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         self.say(format!("Загрузка: {}...", fname));
         let ctx = self.task.begin(format!("Загрузка {}...", fname));
+        if let Some(c) = &self.egui_ctx { ctx.attach_repaint(c.clone()); }
         self.task_seq = self.task_seq.wrapping_add(1);
         let seq = self.task_seq;
         let (tx, rx) = mpsc::channel();
         self.load_rx = Some(rx);
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
-            let res = load_cloud(&path, Some(ctx2));
+            let res = load_cloud(&path, Some(ctx2.clone()));
+            ctx2.tick(100);
+            let _ = tx.send((seq, res));
+        });
+    }
+
+    /// Фоновая загрузка файла, открытого на Android через дескриптор SAF (без копирования).
+    #[cfg(target_os = "android")]
+    pub fn request_load_fd(&mut self, fd: i32, name: String) {
+        if self.is_loading { self.say("Дождитесь загрузки..."); return; }
+        self.is_loading = true;
+        self.say(format!("Загрузка: {}...", name));
+        let ctx = self.task.begin(format!("Загрузка {}...", name));
+        if let Some(c) = &self.egui_ctx { ctx.attach_repaint(c.clone()); }
+        self.task_seq = self.task_seq.wrapping_add(1);
+        let seq = self.task_seq;
+        let (tx, rx) = mpsc::channel();
+        self.load_rx = Some(rx);
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let res = las_laz::load_las_laz_fd(fd, name, Some(ctx2.clone()))
+                .map_err(|e| {
+                    if e.to_string().contains("__CANCELLED__") { "__CANCELLED__".to_string() }
+                    else { format!("Ошибка загрузки: {}", e) }
+                });
+            ctx2.tick(100);
             let _ = tx.send((seq, res));
         });
     }

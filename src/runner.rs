@@ -718,7 +718,15 @@ impl ApplicationHandler for State {
                 (plan_tiles(&d.points, d.bounds_min, d.bounds_max),
                  if d.lines.is_empty() { None } else { Some(d.lines.clone()) },
                  if d.lines.is_empty() && d.texts.is_empty() {
-                     format!("Загружено: {} точек", d.points.len())
+                     let loaded = d.points.len();
+                     let total = d.source_total_points;
+                     if total > loaded && total > 0 {
+                         let loaded_m = loaded as f64 / 1_000_000.0;
+                         let total_m = total as f64 / 1_000_000.0;
+                         format!("Загружено {:.1} млн точек (из {:.1} млн в файле)", loaded_m, total_m)
+                     } else {
+                         format!("Загружено: {} точек", loaded)
+                     }
                  } else {
                      format!("Загружено: {} точек, {} CAD-линий, {} подписей, {} слоёв",
                          d.points.len(), d.lines.len(), d.texts.len(), d.cad_layers.len())
@@ -871,6 +879,10 @@ impl ApplicationHandler for State {
                 #[cfg(target_os = "android")]
                 if let Some(p) = crate::android_native::take_pending_file() {
                     self.app.request_load(p);
+                }
+                #[cfg(target_os = "android")]
+                if let Some((fd, name)) = crate::android_native::take_open_file_fd() {
+                    self.app.request_load_fd(fd, name);
                 }
                 let win = self.win().clone();
                 let raw = self.egui_state.as_mut().unwrap().take_egui_input(&win);
