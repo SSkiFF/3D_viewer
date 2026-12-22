@@ -108,6 +108,7 @@ orientation = "fullSensor"
 config_changes = "orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density"
 exported = true
 launch_mode = "singleTask"
+always_retain_task_state = true
 
 [[package.metadata.android.application.activity.intent_filter]]
 actions = ["android.intent.action.MAIN"]

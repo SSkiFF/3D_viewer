@@ -209,6 +209,8 @@ pub struct App {
     pub has_unsaved_changes: bool,
     /// В файл были внесены изменения (для приставки _измененный при сохранении).
     pub is_modified: bool,
+    /// Кадры принудительной перерисовки после возврата из фона (Android).
+    pub resume_frames: u32,
     /// Выбранные примитивы CAD активного чертежа (индексы в `lines`).
     pub selected_cad_lines: Vec<usize>,
     /// Выбранные подписи CAD активного чертежа (индексы в `texts`).
@@ -322,6 +324,7 @@ impl App {
             exit_prompt: crate::task_guard::ExitPrompt::default(),
             has_unsaved_changes: false,
             is_modified: false,
+            resume_frames: 0,
             selected_cad_lines: Vec::new(),
             selected_cad_texts: Vec::new(),
             task_seq: 0,

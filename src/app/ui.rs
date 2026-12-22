@@ -13,6 +13,14 @@ egui::Color32::from_rgb(
 )
 }
 pub fn ui(&mut self, ctx: &egui::Context) {
+if self.resume_frames > 0 {
+    self.resume_frames -= 1;
+    ctx.request_repaint();
+    self.selection_dirty = true;
+    self.measure_dirty = true;
+    self.cad_lines_dirty = true;
+    ctx.request_repaint_after(std::time::Duration::from_millis(16));
+}
 if self.show_splash {
 let elapsed = self.splash_start.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
 if elapsed < 2.0 {

@@ -109,6 +109,7 @@ fn marker_verts(p: Vec3, s: f32, _base: [f32; 3]) -> Vec<LineVertex> {
 
 pub struct RenderState {
     pub cloud_lines: Vec<Option<(Buffer, u32)>>,
+    pub instance: Instance,
     pub surface: Surface<'static>,
     pub device: Device,
     pub queue: Queue,
@@ -292,7 +293,7 @@ impl RenderState {
 
         let depth_texture = Self::make_depth(&device, config.width, config.height);
         Self {
-            surface, device, queue, config, hardware,
+            instance, surface, device, queue, config, hardware,
             point_pipeline, line_pipeline,
             uniform_buffer, uniform_bind_group, depth_texture,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
@@ -309,6 +310,15 @@ impl RenderState {
     }
 
     pub fn set_budget(&mut self, b: f32) { self.budget = b.clamp(4_000_000.0, 500_000_000.0); }
+
+    /// Пересоздаёт wgpu surface из актуального окна (после сворачивания/потери поверхности)
+    /// и применяет текущий конфиг (формат/размер).
+    pub fn recreate_surface(&mut self, window: Arc<winit::window::Window>, s: winit::dpi::PhysicalSize<u32>) {
+        if let Ok(new_surface) = self.instance.create_surface(window) {
+            self.surface = new_surface;
+        }
+        self.resize(s);
+    }
 
     pub fn resize(&mut self, s: winit::dpi::PhysicalSize<u32>) {
         if s.width > 0 && s.height > 0 {

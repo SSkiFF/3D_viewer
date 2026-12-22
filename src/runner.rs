@@ -30,6 +30,8 @@ struct TouchTracker {
 pub struct State {
     #[cfg(target_os = "android")]
     android_first_resume: Option<std::time::Instant>,
+    paused: bool,
+    resume_frames: u32,
     window: Option<Arc<Window>>,
     app: crate::app::App,
     render_state: Option<RenderState>,
@@ -68,6 +70,8 @@ impl State {
             render_state: None,
             #[cfg(target_os = "android")]
             android_first_resume: None,
+            paused: false,
+            resume_frames: 0,
             camera: Camera::new(),
             egui_state: None,
             egui_context: egui::Context::default(),
@@ -381,19 +385,26 @@ impl State {
 impl ApplicationHandler for State {
     fn resumed(&mut self, e: &ActiveEventLoop) {
         self.ensure_window(e);
+        let ws = self.win().inner_size();
         if self.render_state.is_none() {
             self.render_state = Some(pollster::block_on(RenderState::new(self.win().clone())));
-        }
-        let ws = self.win().inner_size();
-        if let Some(rs) = &mut self.render_state { rs.resize(ws); }
+        } else if self.resume_frames > 0 || self.paused {
+            // Возврат из фона: пересоздаём surface из текущего окна и конфигурируем заново.
+            let win = self.win().clone();
+            if let Some(rs) = &mut self.render_state { rs.recreate_surface(win, ws); }
+        } else if let Some(rs) = &mut self.render_state { rs.resize(ws); }
+        self.paused = false;
+        self.resume_frames = 10;
         self.camera.aspect = ws.width as f32 / ws.height.max(1) as f32;
         self.app.screen_size = [ws.width as f32, ws.height as f32];
         #[cfg(target_os = "android")]
         {
             crate::android_native::keep_screen_on();
             crate::android_native::poll_intent_file();
+            self.app.resume_frames = 10;
             self.egui_context.request_repaint();
         }
+        self.win().request_redraw();
         #[cfg(target_os = "android")]
         {
             // Запрос «Доступ ко всем файлам» отложенно (~2 c после первого кадра),
@@ -411,12 +422,10 @@ impl ApplicationHandler for State {
     }
 
     fn suspended(&mut self, _e: &ActiveEventLoop) {
-        // На Android поверхность теряется при сворачивании приложения —
-        // пересоздаём её в resumed().
-        #[cfg(target_os = "android")]
-        {
-            self.render_state = None;
-        }
+        // На Android поверхность теряется при сворачивании. НЕ уничтожаем RenderState
+        // (иначе теряются загруженные тайлы/ресурсы и экран остаётся пустым) —
+        // лишь ставим флаг паузы рендера, а surface пересоздаём в resumed().
+        self.paused = true;
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -653,6 +662,7 @@ impl ApplicationHandler for State {
             }
             
             WindowEvent::RedrawRequested => {
+                if self.paused { return; }
                 let frame_ms = self.last_frame.elapsed().as_secs_f32() * 1000.0;
                 let dt = (frame_ms / 1000.0).clamp(0.001, 0.1);
                 self.last_frame = Instant::now();
@@ -904,14 +914,23 @@ impl ApplicationHandler for State {
                 let jobs = self.egui_context.tessellate(shapes, ppp);
                 let ws = self.win().inner_size();
                 
+                let win_for_surface = self.win().clone();
+                let mut surface_lost = false;
                 if let Some(rs) = &mut self.render_state {
-                                   if let Err(e) = rs.render(&self.camera, td, ppp, &jobs,
+                    if let Err(e) = rs.render(&self.camera, td, ppp, &jobs,
                         &self.app.visible, self.app.walls_visible, ws.width, ws.height,
                         self.app.point_size, self.app.point_shape,
                         self.app.hcut_uniform().0, self.app.hcut_uniform().1) {
-                        if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) { rs.resize(ws); }
+                        if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) {
+                            surface_lost = true;
+                        }
                     }
                     self.app.shown_points = rs.last_shown;
+                }
+                if surface_lost {
+                    if let Some(rs) = &mut self.render_state {
+                        rs.recreate_surface(win_for_surface.clone(), ws);
+                    }
                 }
                 
                 if let Some(choice) = self.app.exit_prompt.choice.take() {
@@ -947,6 +966,12 @@ impl ApplicationHandler for State {
 
     fn about_to_wait(&mut self, _e: &ActiveEventLoop) {
         if self.window.is_none() { return; }
+        if self.resume_frames > 0 {
+            self.resume_frames -= 1;
+            self.egui_context.request_repaint();
+            self.win().request_redraw();
+            return;
+        }
         if self.last_frame.elapsed() >= Duration::from_millis(16) { self.win().request_redraw(); }
     }
 }
