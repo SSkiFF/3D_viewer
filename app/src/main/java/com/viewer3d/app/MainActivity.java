@@ -23,13 +23,16 @@ public class MainActivity extends NativeActivity {
     private static final int REQ_OPEN_DOCUMENT = 202;
 
     private void enforceKeepScreenOn() {
-        runOnUiThread(() -> {
-            try {
-                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                if (getWindow().getDecorView() != null) {
-                    getWindow().getDecorView().setKeepScreenOn(true);
-                }
-            } catch (Throwable ignored) { }
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    if (getWindow().getDecorView() != null) {
+                        getWindow().getDecorView().setKeepScreenOn(true);
+                    }
+                } catch (Throwable ignored) { }
+            }
         });
     }
 
