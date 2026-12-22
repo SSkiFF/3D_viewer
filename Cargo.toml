@@ -41,11 +41,12 @@ acadrust = { version = "0.6.9", default-features = false }
 # Логирование
 log = "0.4"
 
-# На Android нативный rfd не поддерживается (нет бэкенда) — не тащим его туда.
+# rfd: на десктопе — нативный диалог; на Android — ACTION_OPEN_DOCUMENT через ndk-context.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.15"
 
 [target.'cfg(target_os = "android")'.dependencies]
+rfd = { version = "0.15", default-features = false }
 winit = { version = "0.30", features = ["android-native-activity"] }
 jni = "0.21"
 egui-winit = { version = "0.29", features = ["android-native-activity"] }
@@ -76,6 +77,9 @@ resources = "resources"
 [package.metadata.android.sdk]
 min_sdk_version = 26
 target_sdk_version = 33
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.WAKE_LOCK"
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.WRITE_EXTERNAL_STORAGE"
@@ -116,6 +120,7 @@ orientation = "fullSensor"
 config_changes = "orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density"
 exported = true
 launch_mode = "singleTask"
+keep_screen_on = true
 always_retain_task_state = true
 
 [[package.metadata.android.application.activity.intent_filter]]

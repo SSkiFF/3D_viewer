@@ -30,6 +30,7 @@ struct State {
     right_inset: f32,
     dragging_id: Option<u64>,
     drag_start: Option<(Pos2, Instant)>,
+    grab_offset: Vec2,
     moved: f32,
     last_press: Option<(Pos2, Instant)>,
     last_tap: Option<Instant>,
@@ -49,6 +50,7 @@ impl Default for State {
             right_inset: 0.0,
             dragging_id: None,
             drag_start: None,
+            grab_offset: Vec2::ZERO,
             moved: 0.0,
             last_press: None,
             last_tap: None,
@@ -97,7 +99,7 @@ fn clamp_to_screen(st: &mut State, p: Pos2) {
 }
 
 /// Смещение острия стрелки относительно центра шайбы (вверх-влево под 45°).
-pub const TIP_OFFSET: Vec2 = Vec2::new(-38.0, -38.0);
+pub const TIP_OFFSET: Vec2 = Vec2::new(-32.0, -32.0);
 
 /// Остриё стрелки в логических пикселях: шайба под пальцем, стрелка снаружи.
 fn tip_of(pos: Pos2) -> Pos2 {
@@ -139,24 +141,27 @@ pub fn is_captured(id: u64) -> bool {
 
 /// Начало касания в логических пикселях. Возвращает `true`, если касание
 /// захвачено шайбой курсора и не должно уходить в камеру.
+/// Захват проверяется строго по центру круглой шайбы (puck_center), а не по
+/// острию стрелки — палец ставится прямо на кружок.
 pub fn on_touch_start(id: u64, p: Pos2) -> bool {
     let Ok(mut st) = state().lock() else { return false; };
     if !st.initialized { return false; }
     let corner = dock_center(&st);
     if st.parked {
         if (p - corner).length() <= DOCK_RADIUS + PUCK_RADIUS * 0.5 {
-            // Касание шайбы в углу: начинаем возможный захват (пока паркован).
             st.dragging_id = Some(id);
             st.drag_start = Some((p, Instant::now()));
+            st.grab_offset = corner - p;
             st.moved = 0.0;
             return true;
         }
         return false;
     }
-    // Курсор активен: касание по самой шайбе — тянуть/кликнуть.
+    // Курсор активен: касание по центру шайбы — тянуть/кликнуть.
     if (p - st.pos).length() <= PUCK_RADIUS + 10.0 {
         st.dragging_id = Some(id);
         st.drag_start = Some((p, Instant::now()));
+        st.grab_offset = st.pos - p;
         st.moved = 0.0;
         st.tap_candidate_id = Some(id);
         st.tap_candidate_start = Some((p, Instant::now()));
@@ -188,7 +193,9 @@ pub fn on_touch_move(id: u64, p: Pos2) -> bool {
         st.parked = false;
     }
     st.moved = dist;
-    clamp_to_screen(&mut st, p);
+    // Шайба держится ровно под подушечкой пальца (с сохранением точки захвата).
+    let target = Pos2::new(p.x + st.grab_offset.x, p.y + st.grab_offset.y);
+    clamp_to_screen(&mut st, target);
     true
 }
 
@@ -251,6 +258,19 @@ pub fn cancel_touch(id: u64) {
     }
 }
 
+/// Перетаскивание шайбы через egui-интеракцию (для указателя/мыши).
+pub fn drag_by(delta: Vec2) {
+    if let Ok(mut st) = state().lock() {
+        if !st.initialized { return; }
+        if st.parked {
+            if delta.length() < DOCK_RADIUS * 0.6 { return; }
+            st.parked = false;
+        }
+        let target = Pos2::new(st.pos.x + delta.x, st.pos.y + delta.y);
+        clamp_to_screen(&mut st, target);
+    }
+}
+
 /// Отрисовка шайбы со стрелкой поверх мобильного UI.
 pub fn show(ctx: &egui::Context, is_mobile: bool) {
     if !is_mobile { return; }
@@ -261,6 +281,36 @@ pub fn show(ctx: &egui::Context, is_mobile: bool) {
     {
         if let Ok(mut st) = state().lock() {
             ensure_layout(&mut st, scr, ins.left, right_pad, bottom_pad);
+        }
+    }
+    let (pos, parked) = match state().lock() {
+        Ok(st) => (st.pos, st.parked),
+        Err(_) => return,
+    };
+    // Невидимая зона взаимодействия строго по центру круглой шайбы (64×64).
+    let area_pos = pos - Vec2::splat(32.0);
+    let mut drag_delta = Vec2::ZERO;
+    let mut drag_stopped = false;
+    egui::Area::new(egui::Id::new("virtual_cursor_puck"))
+        .fixed_pos(area_pos)
+        .order(egui::Order::Foreground)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(64.0), egui::Sense::drag());
+            let _ = rect;
+            if resp.dragged() { drag_delta = resp.drag_delta(); }
+            if resp.drag_stopped() { drag_stopped = true; }
+        });
+    if drag_delta != Vec2::ZERO { drag_by(drag_delta); }
+    if drag_stopped {
+        if let Ok(mut st) = state().lock() {
+            if !st.parked {
+                let corner = dock_center(&st);
+                if (st.pos - corner).length() <= DOCK_RADIUS {
+                    st.parked = true;
+                    st.pos = corner;
+                }
+            }
         }
     }
     let (pos, parked) = match state().lock() {
@@ -289,7 +339,7 @@ pub fn show(ctx: &egui::Context, is_mobile: bool) {
 
     // Стрелка-указатель: остриё снаружи, хвост стыкуется с верхним левым краем шайбы.
     let tip = tip_of(pos);
-    let s = 1.35_f32;
+    let s = 1.15_f32;
     let pts: Vec<Pos2> = [
         (0.0, 0.0), (0.0, 16.0), (4.3, 12.0), (7.6, 19.0), (10.4, 17.7), (7.2, 11.0), (12.0, 11.0),
     ].iter().map(|(x, y)| Pos2::new(tip.x + x * s, tip.y + y * s)).collect();

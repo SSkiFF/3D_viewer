@@ -80,6 +80,50 @@ thread_local! {
     static STATE: std::cell::RefCell<BrowserState> = std::cell::RefCell::new(initial_state());
 }
 
+#[cfg(target_os = "android")]
+use std::sync::OnceLock;
+
+#[cfg(target_os = "android")]
+fn android_pick_result() -> &'static Mutex<Option<PathBuf>> {
+    static PICK: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    PICK.get_or_init(|| Mutex::new(None))
+}
+
+/// Запускает системный Android-выбор файла через rfd (ACTION_OPEN_DOCUMENT),
+/// без разрешений на хранилище: rfd читает content:// через ContentResolver.
+#[cfg(target_os = "android")]
+pub fn android_pick_file() {
+    std::thread::spawn(|| {
+        let picked = pollster::block_on(rfd::AsyncFileDialog::new().pick_file());
+        let Some(handle) = picked else { return; };
+        let name = handle.file_name();
+        let mut out: Option<PathBuf> = None;
+        if let Some(p) = handle.path() {
+            if p.is_file() { out = Some(p.to_path_buf()); }
+        }
+        if out.is_none() {
+            // content:// — читаем поток через ContentResolver и сохраняем во временный файл.
+            if let Ok(bytes) = pollster::block_on(handle.read()) {
+                let mut dir = std::env::temp_dir();
+                dir.push("viewer3d_picked");
+                let _ = std::fs::create_dir_all(&dir);
+                let dst = dir.join(name.replace('/', "_"));
+                if std::fs::write(&dst, &bytes).is_ok() { out = Some(dst); }
+            }
+        }
+        if let Some(p) = out {
+            if let Ok(mut slot) = android_pick_result().lock() {
+                *slot = Some(p);
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "android")]
+fn take_android_pick_result() -> Option<PathBuf> {
+    android_pick_result().lock().ok().and_then(|mut s| s.take())
+}
+
 pub fn is_open() -> bool {
     STATE.try_with(|st| st.borrow().open).unwrap_or(false)
 }
@@ -114,6 +158,11 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
     let mut open_flag = true;
     let mut picked: Option<PathBuf> = None;
     let mut close_clicked = false;
+    #[cfg(target_os = "android")]
+    if let Some(p) = take_android_pick_result() {
+        picked = Some(p);
+        open_flag = false;
+    }
 
     STATE.with(|st_rc| {
         let mut st = st_rc.borrow_mut();
@@ -158,9 +207,15 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             {
                 let w = ui.available_width();
                 let btn = egui::Button::new(
-                    egui::RichText::new("📂 Открыть через системный проводник Android").strong().size(15.0))
-                    .min_size(egui::vec2(w, 42.0));
+                    egui::RichText::new("📂 Выбрать файл (Память телефона / Загрузки / SD)").strong().size(15.0))
+                    .min_size(egui::vec2(w, 44.0));
                 if ui.add(btn).clicked() {
+                    android_pick_file();
+                }
+                let btn2 = egui::Button::new(
+                    egui::RichText::new("📁 Открыть через системный проводник Android").size(13.0))
+                    .min_size(egui::vec2(w, 32.0));
+                if ui.add(btn2).clicked() {
                     crate::android_native::open_system_document_picker();
                 }
                 let granted = crate::android_native::is_all_files_access_granted();
