@@ -21,7 +21,6 @@ const DOUBLE_TAP_MS: u128 = 380;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ClickKind { Single, Double }
 
-#[derive(Default)]
 struct State {
     pos: Pos2,
     parked: bool,
@@ -39,12 +38,30 @@ struct State {
     tap_candidate_moved: f32,
 }
 
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            pos: Pos2::ZERO,
+            parked: true,
+            initialized: false,
+            screen: Rect::NOTHING,
+            bottom_inset: 0.0,
+            right_inset: 0.0,
+            dragging_id: None,
+            drag_start: None,
+            moved: 0.0,
+            last_press: None,
+            last_tap: None,
+            tap_candidate_id: None,
+            tap_candidate_start: None,
+            tap_candidate_moved: 0.0,
+        }
+    }
+}
+
 fn state() -> &'static Mutex<State> {
     static ST: OnceLock<Mutex<State>> = OnceLock::new();
-    ST.get_or_init(|| Mutex::new(State {
-        parked: true,
-        ..Default::default()
-    }))
+    ST.get_or_init(|| Mutex::new(State::default()))
 }
 
 /// Логический центр угловой парковки в правом нижнем углу экрана.
@@ -56,20 +73,18 @@ fn dock_center(st: &State) -> Pos2 {
     )
 }
 
-fn ensure_layout(st: &mut State, screen: Rect, left_inset: f32, right_inset: f32, bottom_inset: f32) {
+fn ensure_layout(st: &mut State, screen: Rect, _left_inset: f32, right_inset: f32, bottom_inset: f32) {
     st.screen = screen;
     st.right_inset = right_inset;
     st.bottom_inset = bottom_inset;
-    let left_inset = left_inset;
     if !st.initialized {
         st.initialized = true;
         st.parked = true;
-        st.pos = dock_center(st);
     }
     if st.parked {
-        st.pos = dock_center(st);
+        let c = dock_center(st);
+        st.pos = c;
     }
-    let _ = left_inset;
 }
 
 fn clamp_to_screen(st: &mut State, p: Pos2) {
@@ -102,8 +117,8 @@ pub fn undock() {
     if let Ok(mut st) = state().lock() {
         st.parked = false;
         let c = dock_center(&st);
-        st.pos = Pos2::new(c.x - 90.0, c.y - 120.0);
-        clamp_to_screen(&mut st, st.pos);
+        let p = Pos2::new(c.x - 90.0, c.y - 120.0);
+        clamp_to_screen(&mut st, p);
     }
 }
 
@@ -163,18 +178,13 @@ pub fn on_touch_move(id: u64, p: Pos2) -> bool {
     }
     if st.dragging_id != Some(id) { return false; }
     let Some((start, _)) = st.drag_start else { return false; };
-    if let Some((prev, _)) = st.drag_start {
-        let _ = prev;
-        let dist = (p - start).length();
-        if st.parked {
-            // Пока палец не выведен из зоны парковки — шайба стоит.
-            if dist < DOCK_RADIUS * 0.6 { return true; }
-            st.parked = false;
-        }
+    let dist = (p - start).length();
+    if st.parked {
+        // Пока палец не выведен из зоны парковки — шайба стоит.
+        if dist < DOCK_RADIUS * 0.6 { return true; }
+        st.parked = false;
     }
-    let delta = p - st.pos;
-    let _ = delta;
-    st.moved = (p - start).length();
+    st.moved = dist;
     clamp_to_screen(&mut st, p);
     true
 }
@@ -270,7 +280,7 @@ pub fn show(ctx: &egui::Context, is_mobile: bool) {
         Color32::from_rgb(90, 200, 255)
     };
     painter.circle_filled(pos, PUCK_RADIUS, fill);
-    painter.circle_stroke(pos, PUCK_RADIUS, Stroke::new(2.0, border));
+    painter.circle_stroke(pos, PUCK_RADIUS, Stroke::new(2.0_f32, border));
     // Внутренняя точка-центр.
     painter.circle_filled(pos, 4.0, border);
 
@@ -281,12 +291,12 @@ pub fn show(ctx: &egui::Context, is_mobile: bool) {
         (0.0, 0.0), (0.0, 16.0), (4.3, 12.0), (7.6, 19.0), (10.4, 17.7), (7.2, 11.0), (12.0, 11.0),
     ].iter().map(|(x, y)| Pos2::new(tip.x + x * s, tip.y + y * s)).collect();
     // Тёмная обводка + белая заливка для читаемости на любом фоне.
-    painter.add(egui::Shape::closed_line(pts.clone(), Stroke::new(3.0, Color32::from_black_alpha(200))));
-    painter.add(egui::Shape::convex_polygon(pts, Color32::WHITE, Stroke::new(1.2, Color32::BLACK)));
+    painter.add(egui::Shape::closed_line(pts.clone(), Stroke::new(3.0_f32, Color32::from_black_alpha(200))));
+    painter.add(egui::Shape::convex_polygon(pts, Color32::WHITE, Stroke::new(1.2_f32, Color32::BLACK)));
 
     // Подсветка активного курсора.
     if !parked {
-        painter.circle_stroke(tip, 6.0, Stroke::new(1.5, Color32::from_rgba_unmultiplied(255, 230, 60, 120)));
+        painter.circle_stroke(tip, 6.0, Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 230, 60, 120)));
     }
 }
 

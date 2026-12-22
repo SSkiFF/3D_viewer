@@ -2,7 +2,7 @@ use crate::data::point_cloud::{Point, PointCloud};
 use anyhow::Result;
 use las::Read;
 use std::fs::File;
-use std::io::{BufReader, Read as IoRead, Seek};
+use std::io::BufReader;
 use std::path::Path;
 
 /// Лимит точек в памяти на Android (2 млн).
@@ -31,8 +31,8 @@ struct Sample {
     intensity: f32,
 }
 
-fn read_stream<R: IoRead + Seek>(
-    mut reader: las::Reader<R>,
+fn read_stream(
+    mut reader: las::Reader<'_>,
     name: String,
     ctx: Option<crate::task_guard::TaskCtx>,
 ) -> Result<PointCloud> {
