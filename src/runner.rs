@@ -802,6 +802,12 @@ impl ApplicationHandler for State {
                 if lines_opt.is_some() { let v = self.app.visible_cad_lines(idx); rs.set_cloud_lines(idx, &v); }
             }
             self.reset_view_to_scene();
+            // Финальные плоскости отсечения по всему облаку (против Z-fighting на мобильном GPU).
+            if let Some((mn, mx)) = self.app.scene_bounds() {
+                let extent = (mx - mn).length().max(1.0);
+                self.camera.znear = (extent * 0.0005).max(0.05);
+                self.camera.zfar = (extent * 20.0).max(5000.0);
+            }
             self.win().request_redraw();
             self.egui_context.request_repaint();
             self.app.say(msg);
@@ -951,6 +957,34 @@ impl ApplicationHandler for State {
                 }
                 if !crate::virtual_cursor::is_parked() {
                     self.egui_context.request_repaint();
+                }
+                if let Some(click) = crate::virtual_cursor::take_click() {
+                    if let Some(tip) = crate::virtual_cursor::tip_pos() {
+                        let ppp = (self.win().scale_factor() as f32).max(0.1);
+                        let (ww, wh) = { let s = self.win().inner_size(); (s.width as f32, s.height as f32) };
+                        let tx = (tip.x * ppp) as f64;
+                        let ty = (tip.y * ppp) as f64;
+                        self.last_cursor = (tx, ty);
+                        self.app.cursor_screen = Some(tip);
+                        let p = self.pick_tool(tx, ty, ww, wh);
+                        match click {
+                            crate::virtual_cursor::ClickKind::Single => match self.app.tool {
+                                Tool::Measure => { self.app.add_pick(p); }
+                                Tool::Navigate => {
+                                    self.camera.set_pivot(p);
+                                    self.app.say("Ось вращения установлена (курсор)");
+                                }
+                                _ => {
+                                    if self.app.snap_enabled { self.app.snap_marker = Some(p); }
+                                }
+                            },
+                            crate::virtual_cursor::ClickKind::Double => {
+                                self.camera.set_pivot(p);
+                                self.app.say("Фокус на точке под курсором (двойной клик)");
+                            }
+                        }
+                        self.win().request_redraw();
+                    }
                 }
                 let win = self.win().clone();
                 let raw = self.egui_state.as_mut().unwrap().take_egui_input(&win);

@@ -158,7 +158,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             {
                 let w = ui.available_width();
                 let btn = egui::Button::new(
-                    egui::RichText::new("📂 Выбрать файл (Память телефона / Загрузки / SD)").strong().size(15.0))
+                    egui::RichText::new("📂 Выбрать файл (Системный проводник)").strong().size(15.0))
                     .min_size(egui::vec2(w, 44.0));
                 if ui.add(btn).clicked() {
                     crate::android_native::open_system_document_picker();
@@ -173,10 +173,13 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
                 };
                 ui.label(status);
                 let pbtn = egui::Button::new(
-                    egui::RichText::new("🔑 Включить доступ ко всем файлам").strong().size(14.0))
+                    egui::RichText::new("⚙ Открыть настройки „Доступ ко всем файлам“").strong().size(14.0))
                     .min_size(egui::vec2(w, 34.0));
                 if ui.add(pbtn).clicked() {
                     crate::android_native::open_all_files_settings();
+                }
+                if quick_roots().is_empty() {
+                    ui.label(egui::RichText::new("Папки недоступны без «Доступ ко всем файлам» — используйте системный проводник выше.").small().color(egui::Color32::from_rgb(230, 190, 70)));
                 }
                 ui.separator();
             }

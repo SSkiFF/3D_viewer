@@ -15,8 +15,8 @@ pub const PUCK_RADIUS: f32 = 26.0;
 const DOCK_RADIUS: f32 = 40.0;
 const CORNER_MARGIN: f32 = 14.0;
 const TAP_MAX_MS: u128 = 300;
-const TAP_MAX_MOVE: f32 = 14.0;
-const DOUBLE_TAP_MS: u128 = 380;
+const TAP_MAX_MOVE: f32 = 6.0;
+const DOUBLE_TAP_MS: u128 = 350;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ClickKind { Single, Double }
@@ -61,6 +61,16 @@ impl Default for State {
     }
 }
 
+static PENDING_CLICK: OnceLock<Mutex<Option<ClickKind>>> = OnceLock::new();
+fn pending_click() -> &'static Mutex<Option<ClickKind>> {
+    PENDING_CLICK.get_or_init(|| Mutex::new(None))
+}
+
+/// Забирает отложенный клик курсора (из egui-интеракции шайбы).
+pub fn take_click() -> Option<ClickKind> {
+    pending_click().lock().ok().and_then(|mut p| p.take())
+}
+
 fn state() -> &'static Mutex<State> {
     static ST: OnceLock<Mutex<State>> = OnceLock::new();
     ST.get_or_init(|| Mutex::new(State::default()))
@@ -99,7 +109,7 @@ fn clamp_to_screen(st: &mut State, p: Pos2) {
 }
 
 /// Смещение острия стрелки относительно центра шайбы (вверх-влево под 45°).
-pub const TIP_OFFSET: Vec2 = Vec2::new(-32.0, -32.0);
+pub const TIP_OFFSET: Vec2 = Vec2::new(-22.0, -68.0);
 
 /// Остриё стрелки в логических пикселях: шайба под пальцем, стрелка снаружи.
 fn tip_of(pos: Pos2) -> Pos2 {
@@ -296,10 +306,17 @@ pub fn show(ctx: &egui::Context, is_mobile: bool) {
         .order(egui::Order::Foreground)
         .interactable(true)
         .show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(64.0), egui::Sense::drag());
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(64.0), egui::Sense::click_and_drag());
             let _ = rect;
             if resp.dragged() { drag_delta = resp.drag_delta(); }
             if resp.drag_stopped() { drag_stopped = true; }
+            if !parked {
+                if resp.double_clicked() {
+                    if let Ok(mut p) = pending_click().lock() { *p = Some(ClickKind::Double); }
+                } else if resp.clicked() {
+                    if let Ok(mut p) = pending_click().lock() { *p = Some(ClickKind::Single); }
+                }
+            }
         });
     if drag_delta != Vec2::ZERO { drag_by(drag_delta); }
     if drag_stopped {
@@ -337,9 +354,14 @@ pub fn show(ctx: &egui::Context, is_mobile: bool) {
     // Внутренняя точка-центр.
     painter.circle_filled(pos, 4.0, border);
 
-    // Стрелка-указатель: остриё снаружи, хвост стыкуется с верхним левым краем шайбы.
+    // Контрастная выносная ножка от края шайбы к хвосту стрелки.
     let tip = tip_of(pos);
-    let s = 1.15_f32;
+    let s = 1.35_f32;
+    let tail = Pos2::new(tip.x + 12.0 * s, tip.y + 11.0 * s);
+    let leg_end = Pos2::new(pos.x - PUCK_RADIUS * 0.45, pos.y - PUCK_RADIUS * 0.45);
+    painter.line_segment([tail, leg_end], Stroke::new(4.0_f32, Color32::from_black_alpha(180)));
+    painter.line_segment([tail, leg_end], Stroke::new(2.0_f32, Color32::WHITE));
+    // Стрелка-указатель: остриё снаружи, хвост стыкуется с верхним левым краем шайбы.
     let pts: Vec<Pos2> = [
         (0.0, 0.0), (0.0, 16.0), (4.3, 12.0), (7.6, 19.0), (10.4, 17.7), (7.2, 11.0), (12.0, 11.0),
     ].iter().map(|(x, y)| Pos2::new(tip.x + x * s, tip.y + y * s)).collect();
