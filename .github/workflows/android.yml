@@ -90,18 +90,19 @@ jobs:
         ANDROID_JAR=$(ls -d "$SDK_COMPILE"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1 || true)
         mkdir -p build/java/classes
         find app/src/main/java -name '*.java' > build/java/sources.txt
-        if [ -s build/java/sources.txt ] && [ -n "$ANDROID_JAR" ] && [ -n "$BUILD_TOOLS" ]; then
-          javac -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -d build/java/classes @build/java/sources.txt
-          "$BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --output build/java build/java/classes/com/viewer3d/app/*.class
+        if [ ! -s build/java/sources.txt ] || [ -z "$ANDROID_JAR" ] || [ -z "$BUILD_TOOLS" ]; then
+          echo "ERROR: Java sources or Android build tools missing" >&2
+          exit 1
         fi
+        javac -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -d build/java/classes @build/java/sources.txt
+        "$BUILD_TOOLS/d8" --min-api 24 --lib "$ANDROID_JAR" --output build/java build/java/classes/com/viewer3d/app/*.class
+        test -f build/java/classes.dex
 
-        # Упаковать ресурсы/библиотеки с максимальным сжатием (re-zip deflate 9),
-        # затем выровнять и подписать тем же debug-ключом.
-        if command -v zipalign >/dev/null 2>&1 && command -v apksigner >/dev/null 2>&1; then
-          python3 - "$APK" build/java/classes.dex <<'PY'
+        # Упаковать ресурсы/библиотеки с максимальным сжатием (re-zip deflate 9).
+        python3 - "$APK" build/java/classes.dex <<'PY'
         import sys, zipfile, os
         apk = sys.argv[1]
-        dex = sys.argv[2] if len(sys.argv) > 2 else "build/java/classes.dex"
+        dex = sys.argv[2]
         tmp = apk + ".packed"
         with zipfile.ZipFile(apk, "r") as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
             has_dex = "classes.dex" in zin.namelist()
@@ -116,15 +117,26 @@ jobs:
                 zout.write(dex, "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
         os.replace(tmp, apk)
         PY
-          zipalign -f -p 4 "$APK" "${APK}.aligned"
-          apksigner sign --ks "$GITHUB_WORKSPACE/debug.keystore" \
-            --ks-pass pass:android --key-pass pass:android \
-            --ks-key-alias androiddebugkey --out "${APK}.signed" "${APK}.aligned"
-          mv "${APK}.signed" "$APK"
-          rm -f "${APK}.aligned"
+
+        ZIPALIGN="$(command -v zipalign || true)"
+        APKSIGNER="$(command -v apksigner || true)"
+        if [ -z "$ZIPALIGN" ] && [ -x "$BUILD_TOOLS/zipalign" ]; then ZIPALIGN="$BUILD_TOOLS/zipalign"; fi
+        if [ -z "$APKSIGNER" ] && [ -x "$BUILD_TOOLS/apksigner" ]; then APKSIGNER="$BUILD_TOOLS/apksigner"; fi
+        if [ -z "$ZIPALIGN" ] || [ -z "$APKSIGNER" ]; then
+          echo "ERROR: zipalign/apksigner not found" >&2
+          exit 1
         fi
-        ls -lah "$APK"
-        cp "$APK" 3D_viewer-android.apk
+        # Строгая последовательность: zipalign ПОСЛЕ сборки манифеста, затем подпись v1+v2+v3.
+        rm -f app-unsigned.apk app-aligned.apk 3D_viewer-android.apk
+        cp "$APK" app-unsigned.apk
+        "$ZIPALIGN" -f -p 4 app-unsigned.apk app-aligned.apk
+        "$APKSIGNER" sign --ks "$GITHUB_WORKSPACE/debug.keystore" \
+          --ks-pass pass:android --key-pass pass:android \
+          --ks-key-alias androiddebugkey \
+          --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+          --out 3D_viewer-android.apk app-aligned.apk
+        "$APKSIGNER" verify --verbose 3D_viewer-android.apk
+        ls -lah 3D_viewer-android.apk
 
     - name: Upload Artifact (3D_viewer-android.apk)
       uses: actions/upload-artifact@v4
