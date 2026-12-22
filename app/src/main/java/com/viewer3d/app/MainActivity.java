@@ -1,5 +1,6 @@
 package com.viewer3d.app;
 
+import android.app.Activity;
 import android.app.NativeActivity;
 import android.content.Intent;
 import android.database.Cursor;
@@ -18,20 +19,61 @@ import java.io.InputStream;
 
 public class MainActivity extends NativeActivity {
     private static final int REQ_STORAGE = 101;
+    private static final int REQ_OPEN_DOCUMENT = 202;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        requestStorageAccess();
-        handleIntent(getIntent());
+        try {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } catch (Throwable ignored) { }
+        try {
+            requestStorageAccess();
+        } catch (Throwable t) { t.printStackTrace(); }
+        try {
+            handleIntent(getIntent());
+        } catch (Throwable t) { t.printStackTrace(); }
+    }
+
+    public void openSystemDocumentPicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            startActivityForResult(intent, REQ_OPEN_DOCUMENT);
+        } catch (Throwable t) {
+            t.printStackTrace();
+            try {
+                Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                fallback.setType("*/*");
+                startActivityForResult(fallback, REQ_OPEN_DOCUMENT);
+            } catch (Throwable t2) { t2.printStackTrace(); }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        try {
+            super.onActivityResult(requestCode, resultCode, data);
+            if (requestCode == REQ_OPEN_DOCUMENT && resultCode == Activity.RESULT_OK && data != null) {
+                Uri uri = data.getData();
+                if (uri != null) copyUriToCache(uri, "shared_file.dwg");
+            }
+        } catch (Throwable t) {
+            t.printStackTrace();
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        handleIntent(getIntent());
+        try {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } catch (Throwable ignored) { }
+        try {
+            handleIntent(getIntent());
+        } catch (Throwable t) { t.printStackTrace(); }
     }
 
     @Override
@@ -66,7 +108,10 @@ public class MainActivity extends NativeActivity {
             } else {
                 requestPermissions(new String[]{
                         android.Manifest.permission.READ_EXTERNAL_STORAGE,
-                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                        android.Manifest.permission.READ_MEDIA_IMAGES,
+                        android.Manifest.permission.READ_MEDIA_VIDEO,
+                        android.Manifest.permission.READ_MEDIA_AUDIO
                 }, REQ_STORAGE);
             }
         } catch (Exception ignored) { }
@@ -76,50 +121,94 @@ public class MainActivity extends NativeActivity {
         if (intent == null) return;
         try {
             Uri uri = intent.getData();
+            if (uri == null && intent.getClipData() != null && intent.getClipData().getItemCount() > 0) {
+                uri = intent.getClipData().getItemAt(0).getUri();
+            }
             if (uri == null) return;
-            String name = "shared_file.bin";
-            try {
-                if ("content".equals(uri.getScheme())) {
-                    Cursor c = getContentResolver().query(uri, null, null, null, null);
-                    if (c != null) {
-                        try {
-                            int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                            if (idx >= 0 && c.moveToFirst()) {
-                                String dn = c.getString(idx);
-                                if (dn != null && !dn.isEmpty()) name = dn;
-                            }
-                        } finally {
-                            c.close();
-                        }
-                    }
-                } else {
-                    String last = uri.getLastPathSegment();
-                    if (last != null && !last.isEmpty()) name = last;
-                }
-            } catch (Exception ignored) { }
-
-            File tmp;
             if ("file".equals(uri.getScheme()) && uri.getPath() != null) {
-                tmp = new File(uri.getPath());
-            } else {
-                if (!name.contains(".")) name = name + ".bin";
-                tmp = new File(getCacheDir(), name);
-                InputStream in = getContentResolver().openInputStream(uri);
-                if (in == null) return;
-                try {
-                    FileOutputStream out = new FileOutputStream(tmp);
-                    try {
-                        byte[] buf = new byte[65536];
-                        int n;
-                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                    } finally {
-                        out.close();
-                    }
-                } finally {
-                    in.close();
+                File f = new File(uri.getPath());
+                if (f.isFile()) {
+                    System.setProperty("OPEN_FILE_PATH", f.getAbsolutePath());
+                    return;
                 }
             }
+            String name = resolveName(uri, intent);
+            copyUriToCache(uri, name);
+        } catch (Throwable t) {
+            t.printStackTrace();
+        }
+    }
+
+    private String resolveName(Uri uri, Intent intent) {
+        String name = null;
+        try {
+            if ("content".equals(uri.getScheme())) {
+                Cursor c = getContentResolver().query(uri, null, null, null, null);
+                if (c != null) {
+                    try {
+                        int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        if (idx >= 0 && c.moveToFirst()) {
+                            String dn = c.getString(idx);
+                            if (dn != null && !dn.isEmpty()) name = dn;
+                        }
+                    } finally {
+                        c.close();
+                    }
+                }
+            }
+        } catch (Throwable i) { }
+        if (name == null || name.isEmpty()) {
+            try {
+                String last = uri.getLastPathSegment();
+                if (last != null && !last.isEmpty()) name = last;
+            } catch (Throwable ignored) { }
+        }
+        if (name == null || name.isEmpty()) {
+            String type = null;
+            try { type = intent != null ? intent.getType() : null; } catch (Throwable ignored) { }
+            if (type == null) type = "";
+            if (type.contains("dwg")) name = "shared_file.dwg";
+            else if (type.contains("dxf")) name = "shared_file.dxf";
+            else if (type.contains("laz")) name = "shared_file.laz";
+            else if (type.contains("las")) name = "shared_file.las";
+            else if (type.contains("text") || type.contains("xyz")) name = "shared_file.txt";
+            else name = "shared_file.bin";
+        }
+        name = name.replace('/', '_').replace('\\', '_');
+        if (!name.contains(".")) {
+            String type = "";
+            try { type = intent != null && intent.getType() != null ? intent.getType() : ""; } catch (Throwable ignored) { }
+            if (type.contains("dwg")) name += ".dwg";
+            else if (type.contains("dxf")) name += ".dxf";
+            else if (type.contains("laz")) name += ".laz";
+            else if (type.contains("las")) name += ".las";
+            else name += ".bin";
+        }
+        return name;
+    }
+
+    private void copyUriToCache(Uri uri, String fallbackName) {
+        try {
+            String name = resolveName(uri, getIntent());
+            if (name == null || name.isEmpty()) name = fallbackName;
+            File tmp = new File(getCacheDir(), name);
+            InputStream in = getContentResolver().openInputStream(uri);
+            if (in == null) return;
+            try {
+                FileOutputStream out = new FileOutputStream(tmp);
+                try {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                } finally {
+                    out.close();
+                }
+            } finally {
+                in.close();
+            }
             System.setProperty("OPEN_FILE_PATH", tmp.getAbsolutePath());
-        } catch (Exception ignored) { }
+        } catch (Throwable t) {
+            t.printStackTrace();
+        }
     }
 }

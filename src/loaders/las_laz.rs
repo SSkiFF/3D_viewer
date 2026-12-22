@@ -27,9 +27,12 @@ fn read_range(
     stride: usize,
     ctx: Option<(crate::task_guard::TaskCtx, usize)>,
 ) -> Result<(Vec<Sample>, [f64; 3], [f64; 3])> {
-    let mut reader = las::Reader::from_path(path)?;
+    let file = std::fs::File::open(path)?;
+    let buf = std::io::BufReader::with_capacity(8 * 1024 * 1024, file);
+    let mut reader = las::Reader::new(buf)?;
     reader.seek(a as u64)?;
-    let mut out = Vec::new();
+    let expected = (((b - a) / stride.max(1)) + 1).min(2_000_000);
+    let mut out = Vec::with_capacity(expected);
     let mut mn = [f64::MAX; 3];
     let mut mx = [f64::MIN; 3];
     let mut i = a;
@@ -74,7 +77,9 @@ pub fn load_las_laz(path: &Path) -> Result<PointCloud> {
 pub fn load_las_laz_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().unwrap().to_string_lossy().to_string());
     let total = {
-        let r = las::Reader::from_path(path)?;
+        let file = std::fs::File::open(path)?;
+        let buf = std::io::BufReader::with_capacity(8 * 1024 * 1024, file);
+        let r = las::Reader::new(buf)?;
         r.header().number_of_points() as usize
     };
     if total == 0 { cloud.recalc_bounds(); return Ok(cloud); }
@@ -82,7 +87,7 @@ pub fn load_las_laz_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) ->
     let mut max_points = ram_budget_points();
     #[cfg(target_os = "android")]
     {
-        max_points = max_points.min(3_000_000);
+        max_points = max_points.min(1_500_000);
     }
     let stride = if total > max_points { (total + max_points - 1) / max_points } else { 1 };
 

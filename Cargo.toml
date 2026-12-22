@@ -94,6 +94,9 @@ name = "android.permission.READ_MEDIA_IMAGES"
 [[package.metadata.android.uses_permission]]
 name = "android.permission.READ_MEDIA_VIDEO"
 
+[[package.metadata.android.uses_permission]]
+name = "android.permission.READ_MEDIA_AUDIO"
+
 [package.metadata.android.application]
 label = "3D Point Cloud Viewer"
 icon = "@mipmap/ic_launcher"

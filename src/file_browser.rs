@@ -142,9 +142,16 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             });
             ui.separator();
             #[cfg(target_os = "android")]
-            if std::fs::read_dir(&st.current_dir).is_err() || quick_roots().is_empty() {
-                if ui.button("🔓 Разрешить доступ к файлам").clicked() {
-                    crate::android_native::request_all_files_access();
+            {
+                let btn = egui::Button::new(egui::RichText::new("📁 Системный проводник Android...").strong().size(16.0))
+                    .min_size(egui::vec2(ui.available_width(), 36.0));
+                if ui.add(btn).clicked() {
+                    crate::android_native::open_system_document_picker();
+                }
+                if std::fs::read_dir(&st.current_dir).is_err() || quick_roots().is_empty() {
+                    if ui.button("🔓 Разрешить доступ к файлам").clicked() {
+                        crate::android_native::request_all_files_access();
+                    }
                 }
                 ui.separator();
             }
