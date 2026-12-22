@@ -22,14 +22,10 @@ jobs:
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@stable
 
-    - name: Cache cargo registry
-      uses: actions/cache@v3
+    - name: Cache Rust (cargo + target)
+      uses: Swatinem/rust-cache@v2
       with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          target
-        key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+        shared-key: windows-release
 
     - name: Ensure resource compiler (rc.exe / windres)
       if: runner.os == 'Windows'
@@ -63,7 +59,7 @@ jobs:
     - name: Build Release
       shell: pwsh
       run: |
-        cargo build --release --verbose
+        cargo build --release --bin viewer_3d --verbose
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     - name: Verify icon resource is embedded in exe

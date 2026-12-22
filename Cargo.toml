@@ -50,12 +50,18 @@ winit = { version = "0.30", features = ["android-native-activity"] }
 egui-winit = { version = "0.29", features = ["android-native-activity"] }
 
 [profile.release]
-opt-level = "s"         # Оптимизация размера (быстрее установка APK, меньше exe)
-lto = "thin"            # Link Time Optimization (быстрее линковка при малом размере)
+opt-level = 3
+lto = false
+codegen-units = 16
+strip = true
+
+[profile.android-release]
+inherits = "release"
+opt-level = "z"         # Оптимизация размера (быстрее установка APK)
+lto = "thin"            # Link Time Optimization (меньше APK)
 codegen-units = 1
-strip = true            # Уменьшение размера бинарника
-panic = "abort"         # Уменьшает размер бинарника и ускоряет работу за счет отсутствия unwind-таблиц
-incremental = false
+strip = true
+panic = "abort"
 
 
 

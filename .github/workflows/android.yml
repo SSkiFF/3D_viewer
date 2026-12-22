@@ -76,15 +76,12 @@ jobs:
       env:
         CARGO_APK_RELEASE_KEYSTORE: ${{ github.workspace }}/debug.keystore
         CARGO_APK_RELEASE_KEYSTORE_PASSWORD: android
-        CARGO_PROFILE_RELEASE_LTO: thin
-        CARGO_PROFILE_RELEASE_OPT_LEVEL: s
-        CARGO_PROFILE_RELEASE_STRIP: symbols
       run: |
         # Только arm64-v8a (build_targets в Cargo.toml) + оптимизация размера:
         # меньше APK — быстрее установка на телефон.
-        cargo apk build --release --lib --target aarch64-linux-android
-        APK="target/release/apk/3D_viewer-android.apk"
-        ls -lah target/release/apk/
+        cargo apk build --profile android-release --lib --target aarch64-linux-android
+        APK="target/android-release/apk/3D_viewer-android.apk"
+        ls -lah target/android-release/apk/
         # Упаковать ресурсы/библиотеки с максимальным сжатием (re-zip deflate 9),
         # затем выровнять и подписать тем же debug-ключом.
         if command -v zipalign >/dev/null 2>&1 && command -v apksigner >/dev/null 2>&1; then
