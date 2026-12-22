@@ -3,6 +3,7 @@
 pub mod app;
 pub mod auto_plan;
 pub mod data;
+pub mod file_browser;
 pub mod loaders;
 pub mod mobile_ui;
 pub mod platform_io;

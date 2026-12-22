@@ -138,12 +138,7 @@ pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
                 ui.set_min_width(190.0);
                 if ui.button("📂 Открыть...").clicked() {
                     ui.close_menu();
-                    if let Some(p) = crate::platform_io::FileDialog::new()
-                        .add_filter("Cloud/CAD", &["las", "laz", "e57", "txt", "dxf", "dwg"])
-                        .pick_file()
-                    {
-                        app.request_load(p);
-                    }
+                    crate::file_browser::open();
                 }
                 if ui.button("💾 Сохранить (LAS/TXT)").clicked() {
                     ui.close_menu();

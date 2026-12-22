@@ -91,15 +91,13 @@ crate::auto_plan::apply_requests(self);
 crate::app::help::show(self, ctx);
 crate::app::help::show_full(self, ctx);
 self.exit_prompt_modal(ctx);
+crate::file_browser::show(ctx, self);
 return;
 }
 egui::TopBottomPanel::top("top").show(ctx, |ui| {
 ui.horizontal_wrapped(|ui| {
 if ui.button("📂 Открыть").on_hover_text("Загрузить облако точек или CAD").clicked() {
-if let Some(p) = crate::platform_io::FileDialog::new()
-.add_filter("Cloud/CAD", &["las", "laz", "e57", "txt", "dxf", "dwg"]).pick_file() {
-self.request_load(p);
-}
+crate::file_browser::open();
 }
 ui.add_enabled_ui(!self.is_processing && !self.clouds.is_empty(), |ui| {
 if ui.button("🧱 Стены").on_hover_text("Классификация стен/пола/потолка по плоскостям и сшивка стен").clicked() {
@@ -788,5 +786,6 @@ crate::auto_plan::cleanup::apply_requests(self);
 crate::app::help::show(self, ctx);
 crate::app::help::show_full(self, ctx);
 self.exit_prompt_modal(ctx);
+crate::file_browser::show(ctx, self);
 }
 }
