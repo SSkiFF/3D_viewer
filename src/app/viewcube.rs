@@ -25,13 +25,15 @@ impl App {
         let mobile = self.is_mobile || crate::mobile_ui::is_mobile(ctx);
         let ins = crate::mobile_ui::screen_insets(ctx);
         let (size, k) = if mobile {
-            (crate::mobile_ui::MOBILE_VIEWCUBE_SIZE, 0.44)
+            // Жёстко не больше 54×54 логических пикселей.
+            let s = crate::mobile_ui::MOBILE_VIEWCUBE_SIZE;
+            (egui::vec2(s.x.min(54.0), s.y.min(54.0)), 0.44)
         } else {
             (egui::vec2(112.0, 136.0), 1.0)
         };
         let pos = egui::pos2(
             avail.right() - size.x - if mobile { 6.0 + ins.right } else { 10.0 },
-            if mobile { avail.top() + ins.top + 32.0 } else { avail.top() + 8.0 },
+            if mobile { avail.top() + ins.top + 36.0 } else { avail.top() + 8.0 },
         );
 
         egui::Area::new(egui::Id::new("viewcube"))

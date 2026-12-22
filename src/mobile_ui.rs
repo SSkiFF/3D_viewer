@@ -120,14 +120,17 @@ pub fn apply_mobile_scale(ctx: &egui::Context) {
     // на десктопе с узким окном — компактный масштаб 0.82, чтобы кнопки
     // не наползали друг на друга и не вылезали за края экрана.
     let zoom = if cfg!(target_os = "android") {
-        (short / 400.0).clamp(0.62, 1.15)
+        // Держим логическую ширину в портрете ~360–420 dp, без раздувания.
+        let native_ppp = ctx.native_pixels_per_point().unwrap_or(1.0).max(0.5);
+        let _ = native_ppp;
+        (short / 390.0).clamp(0.55, 1.25)
     } else {
         0.82
     };
     ctx.set_zoom_factor(zoom);
     ctx.style_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(4.0, 3.0);
-        style.spacing.button_padding = egui::vec2(5.0, 2.0);
+        style.spacing.item_spacing = egui::vec2(6.0, 6.0);
+        style.spacing.button_padding = egui::vec2(8.0, 5.0);
         style.spacing.interact_size = egui::vec2(34.0, 22.0);
         style.spacing.window_margin = egui::Margin::same(4.0);
         style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(12.0));
@@ -144,10 +147,12 @@ pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
     frame.inner_margin = egui::Margin {
         left: 8.0 + ins.left,
         right: 8.0 + ins.right,
-        top: 2.0 + ins.top,
+        top: 2.0,
         bottom: 2.0,
     };
     egui::TopBottomPanel::top("mobile_top").frame(frame).show(ctx, |ui| {
+        // Строго ниже часов/выреза: панель не наезжает на системный статус-бар.
+        ui.add_space(ins.top.max(0.0));
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Файл ▾", |ui| {
                 ui.set_min_width(190.0);
@@ -372,16 +377,19 @@ impl App {
             left: 8.0 + ins.left,
             right: 8.0 + ins.right,
             top: 2.0,
-            bottom: 2.0 + ins.bottom,
+            bottom: 2.0,
         };
         egui::TopBottomPanel::bottom("statusbar").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if self.show_progress_ui(ui) { return; }
-                ui.label(egui::RichText::new(&self.status_message).small());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(format!("{}", self.shown_points)).small());
-                });
+                if !self.show_progress_ui(ui) {
+                    ui.label(egui::RichText::new(&self.status_message).small());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(format!("{}", self.shown_points)).small());
+                    });
+                }
             });
+            // Строго выше полосы навигации Android.
+            ui.add_space(ins.bottom.max(0.0));
         });
     }
 }

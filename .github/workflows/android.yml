@@ -119,6 +119,11 @@ jobs:
         APK_ABS="$(pwd)/$APK"
         (cd build/apklibs && "$BUILD_TOOLS/aapt" add "$APK_ABS" lib/arm64-v8a/libviewer_3d.so)
         unzip -l "$APK" | grep -E "AndroidManifest|libviewer_3d" || true
+        # Гарантия: в бинарном AndroidManifest итогового APK есть requestLegacyExternalStorage.
+        if ! "$BUILD_TOOLS/aapt" dump xmltree "$APK" AndroidManifest.xml | grep -q 'requestLegacyExternalStorage'; then
+          echo "ERROR: requestLegacyExternalStorage missing in APK manifest" >&2
+          exit 1
+        fi
 
         # Компилируем Java-класс MainActivity и упаковываем classes.dex в APK.
         SDK_COMPILE="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
