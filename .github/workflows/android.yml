@@ -84,6 +84,42 @@ jobs:
         APK="target/android-release/apk/3D_viewer-android.apk"
         ls -lah target/android-release/apk/
 
+        # Патчим итоговый AndroidManifest.xml (cargo-apk 0.9.5/ndk-build игнорируют
+        # request_legacy_external_storage) и пересобираем APK через aapt.
+        SDK_COMPILE="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+        BUILD_TOOLS=$(ls -d "$SDK_COMPILE"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
+        ANDROID_JAR29=$(ls -d "$SDK_COMPILE"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1)
+        MANIFEST=$(find target/android-release/apk -name AndroidManifest.xml | head -1)
+        echo "Generated manifest: $MANIFEST"
+        python3 - "$MANIFEST" <<'PY'
+        import sys, re
+        p = sys.argv[1]
+        s = open(p, encoding="utf-8").read()
+        if "requestLegacyExternalStorage" not in s:
+            if "<application " in s:
+                s = s.replace("<application ", '<application android:requestLegacyExternalStorage="true" ', 1)
+            else:
+                s = re.sub(r"<application(\s*/?>)", r'<application android:requestLegacyExternalStorage="true"\1', s, count=1)
+        for perm in ("READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE"):
+            name = "android.permission." + perm
+            if name not in s:
+                s = s.replace("<application", '<uses-permission android:name="%s"/>\n    <application' % name, 1)
+        open(p, "w", encoding="utf-8").write(s)
+        print("patched manifest ok")
+        PY
+        grep -o 'requestLegacyExternalStorage[^ ]*' "$MANIFEST" || true
+        "$BUILD_TOOLS/aapt" package -f -F "$APK" -M "$MANIFEST" -I "$ANDROID_JAR29" -S resources
+        SO_FILE=$(find target/aarch64-linux-android -name 'libviewer_3d.so' | head -1)
+        if [ -z "$SO_FILE" ]; then
+          echo "ERROR: libviewer_3d.so not found" >&2
+          exit 1
+        fi
+        rm -rf build/apklibs && mkdir -p build/apklibs/lib/arm64-v8a
+        cp "$SO_FILE" build/apklibs/lib/arm64-v8a/
+        APK_ABS="$(pwd)/$APK"
+        (cd build/apklibs && "$BUILD_TOOLS/aapt" add "$APK_ABS" lib/arm64-v8a/libviewer_3d.so)
+        unzip -l "$APK" | grep -E "AndroidManifest|libviewer_3d" || true
+
         # Компилируем Java-класс MainActivity и упаковываем classes.dex в APK.
         SDK_COMPILE="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
         BUILD_TOOLS=$(ls -d "$SDK_COMPILE"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)

@@ -170,7 +170,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             {
                 let w = ui.available_width();
                 let btn = egui::Button::new(
-                    egui::RichText::new("📂 Выбрать файл (Системный проводник)").strong().size(15.0))
+                    egui::RichText::new("📂 Открыть файл через системный проводник (SAF)").strong().size(15.0))
                     .min_size(egui::vec2(w, 44.0));
                 if ui.add(btn).clicked() {
                     crate::android_native::open_system_document_picker();
@@ -299,7 +299,9 @@ fn show_dir_list(ui: &mut egui::Ui, st: &mut BrowserState, is_mobile: bool) -> O
     let search = st.search.to_lowercase();
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut files: Vec<FoundFile> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&st.current_dir) {
+    let mut read_err: Option<String> = None;
+    match std::fs::read_dir(&st.current_dir) {
+        Ok(rd) => {
         for e in rd.flatten() {
             let p = e.path();
             let name = e.file_name().to_string_lossy().to_string();
@@ -314,6 +316,8 @@ fn show_dir_list(ui: &mut egui::Ui, st: &mut BrowserState, is_mobile: bool) -> O
                 files.push(FoundFile { path: p, name, size, ext });
             }
         }
+        }
+        Err(e) => { read_err = Some(format!("{}: {}", st.current_dir.display(), e)); }
     }
     dirs.sort();
     files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -333,7 +337,10 @@ fn show_dir_list(ui: &mut egui::Ui, st: &mut BrowserState, is_mobile: bool) -> O
             if clicked { st.selected = Some(f.path.clone()); }
             if double { out = Some(f.path.clone()); }
         }
-        if dirs.is_empty() && files.is_empty() {
+        if let Some(err) = &read_err {
+            ui.colored_label(egui::Color32::from_rgb(240, 70, 70), format!("Путь {}", err));
+        }
+        if dirs.is_empty() && files.is_empty() && read_err.is_none() {
             ui.label("Папка пуста или нет доступа");
         }
     });
@@ -423,22 +430,22 @@ fn quick_roots() -> Vec<(String, PathBuf)> {
     let mut roots = Vec::new();
     #[cfg(target_os = "android")]
     {
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for (label, pb) in crate::android_native::storage_roots() {
+            if !pb.is_dir() { continue; }
+            if seen.iter().any(|q| q == &pb) { continue; }
+            seen.push(pb.clone());
+            roots.push((label, pb));
+        }
+        // Популярные подпапки внутренней памяти.
         for (label, p) in [
-            ("📱 Внутренняя память", "/storage/emulated/0"),
             ("⬇ Загрузки", "/storage/emulated/0/Download"),
             ("📄 Документы", "/storage/emulated/0/Documents"),
             ("📂 Android/media", "/storage/emulated/0/Android/media"),
-            ("📂 /sdcard", "/sdcard"),
         ] {
             let pb = PathBuf::from(p);
-            if pb.is_dir() { roots.push((label.to_string(), pb)); }
-        }
-        if let Ok(rd) = std::fs::read_dir("/storage") {
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().to_string();
-                if name == "emulated" || name == "self" { continue; }
-                let p = e.path();
-                if p.is_dir() { roots.push((format!("💾 {}", name), p)); }
+            if pb.is_dir() && !seen.iter().any(|q| q == &pb) {
+                roots.push((label.to_string(), pb));
             }
         }
     }

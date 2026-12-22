@@ -480,7 +480,99 @@ pub fn take_rescan_request() -> bool {
 #[cfg(not(target_os = "android"))]
 pub fn take_rescan_request() -> bool { false }
 
-/// Вызывает MainActivity.openSystemDocumentPicker() (SAF ACTION_OPEN_DOCUMENT).
+/// Реальные корни внешнего хранилища Android (внутренняя память + SD-карты),
+/// полученные через Environment.getExternalStorageDirectory() и getExternalFilesDirs(null),
+/// плюс стандартные пути-кандидаты.
+#[cfg(target_os = "android")]
+pub fn storage_roots() -> Vec<(String, std::path::PathBuf)> {
+    use jni::objects::{JObject, JObjectArray, JString, JValue};
+    use std::path::PathBuf;
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    let mut push = |p: PathBuf, label: String| {
+        if p.as_os_str().is_empty() { return; }
+        if out.iter().any(|(_, q)| q == &p) { return; }
+        out.push((label, p));
+    };
+    with_env(|env, activity| {
+        if had_exception(env) { return; }
+        let abs_of = |env: &mut jni::JNIEnv, file: &JObject| -> Option<String> {
+            let v = env.call_method(file, "getAbsolutePath", "()Ljava/lang/String;", &[]).ok()?;
+            let obj = v.l().ok()?;
+            if obj.is_null() { return None; }
+            let s = env.get_string(&JString::from(obj)).ok()?;
+            Some(String::from(s))
+        };
+        // 1. Environment.getExternalStorageDirectory()
+        if let Ok(val) = env.call_static_method(
+            "android/os/Environment",
+            "getExternalStorageDirectory",
+            "()Ljava/io/File;",
+            &[],
+        ) {
+            if let Ok(obj) = val.l() {
+                if !obj.is_null() {
+                    if let Some(s) = abs_of(env, &obj) {
+                        push(PathBuf::from(s), "📱 Внутренняя память".to_string());
+                    }
+                }
+            }
+        }
+        let _ = env.exception_clear();
+        // 2. activity.getExternalFilesDirs(null) — все тома (внутренняя + SD-карты).
+        if let Ok(val) = env.call_method(
+            activity,
+            "getExternalFilesDirs",
+            "(Ljava/lang/String;)[Ljava/io/File;",
+            &[JValue::Object(&JObject::null())],
+        ) {
+            if let Ok(arr_obj) = val.l() {
+                if !arr_obj.is_null() {
+                    let arr = JObjectArray::from(arr_obj);
+                    if let Ok(len) = env.get_array_length(&arr) {
+                        for i in 0..len {
+                            if let Ok(file_obj) = env.get_object_array_element(&arr, i) {
+                                if file_obj.is_null() { continue; }
+                                if let Some(mut s) = abs_of(env, &file_obj) {
+                                    if let Some(pos) = s.find("/Android/data/") {
+                                        s.truncate(pos);
+                                    }
+                                    let label = if i == 0 {
+                                        "📱 Внутренняя память".to_string()
+                                    } else {
+                                        format!("💾 SD/том {}", i)
+                                    };
+                                    push(PathBuf::from(s), label);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = env.exception_clear();
+    });
+    // 3. Стандартные пути-кандидаты.
+    for (label, p) in [
+        ("📱 Внутренняя память", "/storage/emulated/0"),
+        ("📂 /sdcard", "/sdcard"),
+        ("📂 /storage/self/primary", "/storage/self/primary"),
+        ("📂 /mnt/sdcard", "/mnt/sdcard"),
+    ] {
+        push(PathBuf::from(p), label.to_string());
+    }
+    if let Ok(rd) = std::fs::read_dir("/storage") {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name == "emulated" || name == "self" { continue; }
+            push(e.path(), format!("💾 {}", name));
+        }
+    }
+    out
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn storage_roots() -> Vec<(String, std::path::PathBuf)> { Vec::new() }
+
 /// Запрос runtime-разрешений READ/WRITE_EXTERNAL_STORAGE через системный диалог Android.
 #[cfg(target_os = "android")]
 pub fn request_storage_permissions() {
