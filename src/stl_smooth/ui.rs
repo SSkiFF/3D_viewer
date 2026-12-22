@@ -34,11 +34,15 @@ impl App {
 
     pub fn smooth_panel(&mut self, ctx: &egui::Context) {
         let mut open = self.show_smooth_panel;
+        let safe = crate::mobile_ui::window_safe_rect(ctx);
+        let mobile = crate::mobile_ui::is_mobile(ctx);
+        let pos = if mobile { egui::pos2(safe.left() + 8.0, safe.top() + 8.0) } else { egui::pos2(360.0, 160.0) };
         egui::Window::new("Гладкий STL (памятники / мосты)")
             .open(&mut open)
             .movable(true)
             .collapsible(true)
-            .default_pos(egui::pos2(360.0, 160.0))
+            .constrain_to(safe)
+            .default_pos(pos)
             .default_size(egui::vec2(340.0, 340.0))
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new("Детализация сетки").strong());

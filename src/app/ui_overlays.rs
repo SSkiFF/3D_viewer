@@ -21,7 +21,7 @@ fn draw_scale_bar(ctx: &egui::Context, camera_distance: f32) {
     let x0 = sr.left() + margin;
     // Поднято выше: было -28.0, стало -70.0 (над координатами курсора)
     let y = sr.bottom() - margin - 70.0;
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("scale_bar")));
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("scale_bar")));
 	// Фон убран — только текст и линия
     let col = egui::Color32::WHITE;
     let st = egui::Stroke::new(2.0_f32, col);
@@ -65,9 +65,10 @@ fn paint_poly_fill(painter: &egui::Painter, poly: &[egui::Pos2], fill: egui::Col
 pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
     // Clip: рисуем только в области 3D-вида (между панелями egui)
     let clip = ctx.input(|i| i.screen_rect()).intersect(ctx.available_rect());
+    let modal_open = crate::file_browser::is_open() || app.exit_prompt.open;
 
     // 1. Координаты курсора (левый нижний угол 3D-вида)
-    {
+    if !modal_open {
         let text = match app.cursor_world {
             Some([x, y, z]) => format!("X: {:.3}   Y: {:.3}   Z: {:.3}", x, y, z),
             None => "Курсор вне облака".to_string(),
@@ -79,7 +80,7 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
         let x = sr.left() + margin;
         let y = sr.bottom() - margin - galley.size().y;
         let rect = egui::Rect::from_min_size(egui::pos2(x, y), galley.size());
-        let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("coords")));
+        let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("coords")));
         painter.set_clip_rect(clip);
         painter.rect_filled(rect.expand(6.0), 4.0, egui::Color32::from_black_alpha(190));
         painter.galley(rect.min, galley, egui::Color32::WHITE);
@@ -243,5 +244,7 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
     }
 
     // 5. Масштабная линейка (правый нижний угол 3D-вида)
-    draw_scale_bar(ctx, app.camera_distance_for_scale());
+    if !modal_open {
+        draw_scale_bar(ctx, app.camera_distance_for_scale());
+    }
 }

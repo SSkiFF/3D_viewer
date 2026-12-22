@@ -91,6 +91,21 @@ pub fn screen_insets(ctx: &egui::Context) -> ScreenInsets {
     }
 }
 
+/// Безопасная область для плавающих окон: с отступами под часы и полосу жестов.
+pub fn window_safe_rect(ctx: &egui::Context) -> egui::Rect {
+    let scr = ctx.screen_rect();
+    let ins = screen_insets(ctx);
+    let left = scr.left() + ins.left.max(4.0);
+    let right = scr.right() - ins.right.max(4.0);
+    let top = scr.top() + ins.top.max(40.0);
+    let bottom = scr.bottom() - ins.bottom.max(28.0);
+    if right > left + 80.0 && bottom > top + 80.0 {
+        egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom))
+    } else {
+        scr
+    }
+}
+
 /// Определяет мобильный режим: Android всегда или узкий экран.
 pub fn is_mobile(ctx: &egui::Context) -> bool {
     if cfg!(target_os = "android") { return true; }
@@ -379,14 +394,16 @@ impl App {
     /// Всплывающие панели «Проект / Слои» и «Свойства» поверх 3D-сцены.
     /// По умолчанию скрыты, открываются по нажатию кнопок верхней полоски.
     pub fn mobile_panels(&mut self, ctx: &egui::Context) {
-        let ins = crate::mobile_ui::screen_insets(ctx);
+        let safe = window_safe_rect(ctx);
         if self.mobile_layers_open {
             let mut open = true;
             egui::Window::new("Проект / Слои")
                 .open(&mut open)
+                .movable(true)
                 .collapsible(true)
                 .resizable(true)
-                .anchor(egui::Align2::LEFT_TOP, egui::vec2(6.0 + ins.left, 42.0 + ins.top))
+                .constrain_to(safe)
+                .default_pos(egui::pos2(safe.left() + 6.0, safe.top() + 4.0))
                 .default_size(egui::vec2(280.0, 420.0))
                 .show(ctx, |ui| {
                     self.mobile_layers_menu(ui);
@@ -397,9 +414,11 @@ impl App {
             let mut open = true;
             egui::Window::new("Свойства")
                 .open(&mut open)
+                .movable(true)
                 .collapsible(true)
                 .resizable(true)
-                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-(6.0 + ins.right), 42.0 + ins.top))
+                .constrain_to(safe)
+                .default_pos(egui::pos2(safe.right() - 266.0, safe.top() + 4.0))
                 .default_size(egui::vec2(260.0, 380.0))
                 .show(ctx, |ui| {
                     self.mobile_props_menu(ui);

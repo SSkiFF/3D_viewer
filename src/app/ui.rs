@@ -81,10 +81,10 @@ crate::mobile_ui::apply_mobile_scale(ctx);
 crate::mobile_ui::top_menu_bar(self, ctx);
 self.mobile_panels(ctx);
 self.mobile_status_panel(ctx);
-self.seg_panel(ctx);
-self.smooth_panel(ctx);
 crate::app::ui_overlays::draw_overlays(self, ctx);
 crate::auto_plan::edit::draw_overlay(self, ctx);
+self.seg_panel(ctx);
+self.smooth_panel(ctx);
 self.auto_plan.show(ctx);
 crate::auto_plan::cleanup::apply_requests(self);
 crate::auto_plan::apply_requests(self);
@@ -335,11 +335,13 @@ if changed { self.rebuild_display(); }
 }
 });
 }
+crate::app::ui_overlays::draw_overlays(self, ctx);
 if self.show_color_menu {
 let mut open = true;
 let mut dragging = false;
 egui::Window::new("Раскраска")
 .open(&mut open).movable(true).collapsible(true)
+.constrain_to(crate::mobile_ui::window_safe_rect(ctx))
 .default_pos(egui::pos2(320.0, 430.0)).default_size(egui::vec2(270.0, 270.0))
 .show(ctx, |ui| {
 let mut changed = false;
@@ -382,6 +384,7 @@ if self.tool == Tool::Select {
 let mut open = true;
 egui::Window::new("Выделение")
 .open(&mut open).movable(true).collapsible(true)
+.constrain_to(crate::mobile_ui::window_safe_rect(ctx))
 .default_pos(egui::pos2(320.0, 150.0)).default_size(egui::vec2(285.0, 290.0))
 .show(ctx, |ui| {
 ui.label(egui::RichText::new("Режим (ограничений нет):").strong());
@@ -442,6 +445,7 @@ if self.tool == Tool::Section {
 let mut open = true;
 egui::Window::new("Сечение")
 .open(&mut open).movable(true).collapsible(true)
+.constrain_to(crate::mobile_ui::window_safe_rect(ctx))
 .default_pos(egui::pos2(620.0, 150.0)).default_size(egui::vec2(300.0, 190.0))
 .show(ctx, |ui| {
 ui.label(egui::RichText::new("Линия сечения").strong());
@@ -473,8 +477,9 @@ if self.show_polyline_menu {
 if let Some((mx, my)) = self.polyline_menu_pos {
 let mut open = true;
 egui::Window::new("Полилиния")
-.open(&mut open).movable(false).collapsible(false).title_bar(true)
-.fixed_pos(egui::pos2(mx, my)).default_size(egui::vec2(215.0, 165.0))
+.open(&mut open).movable(true).collapsible(false).title_bar(true)
+.constrain_to(crate::mobile_ui::window_safe_rect(ctx))
+.default_pos(egui::pos2(mx, my)).default_size(egui::vec2(215.0, 165.0))
 .show(ctx, |ui| {
 if ui.button("✓ Закончить (замкнуть)").clicked() { self.select_close(); self.show_polyline_menu = false; }
 if ui.button("⟳ Продолжить рисовать").clicked() { self.select_resume(); self.show_polyline_menu = false; }
@@ -492,6 +497,7 @@ if self.show_slice_window {
 let mut open = true;
 egui::Window::new("Профиль сечения")
 .open(&mut open).movable(true).collapsible(true).resizable(true)
+.constrain_to(crate::mobile_ui::window_safe_rect(ctx))
 .default_pos(egui::pos2(120.0, 110.0)).default_size(egui::vec2(780.0, 540.0))
 .min_width(380.0).min_height(260.0)
 .show(ctx, |ui| {
@@ -646,6 +652,7 @@ if self.show_legend {
 let mut open = true;
 egui::Window::new("Легенда")
 .open(&mut open).movable(true).collapsible(true)
+.constrain_to(crate::mobile_ui::window_safe_rect(ctx))
 .default_pos(egui::pos2(300.0, 96.0)).default_size(egui::vec2(260.0, 320.0))
 .show(ctx, |ui| {
 if self.classified {
@@ -689,6 +696,7 @@ if self.show_plan_window {
 let mut open = true;
 egui::Window::new("🗺 План (DTM)")
 .open(&mut open).movable(true).collapsible(true)
+.constrain_to(crate::mobile_ui::window_safe_rect(ctx))
 .default_pos(egui::pos2(420.0, 200.0)).default_size(egui::vec2(320.0, 210.0))
 .show(ctx, |ui| {
 ui.label("Отсечь всё выше рельефа на высоту:");
@@ -718,6 +726,7 @@ if self.show_classify_settings {
 let mut open = true;
 egui::Window::new("⚙ Настройки классификации")
 .open(&mut open).movable(true).collapsible(true)
+.constrain_to(crate::mobile_ui::window_safe_rect(ctx))
 .default_pos(egui::pos2(420.0, 100.0)).default_size(egui::vec2(360.0, 380.0))
 .show(ctx, |ui| {
 ui.label(egui::RichText::new("Параметры SMRF-классификации").strong());
@@ -778,8 +787,7 @@ self.classify_params = crate::tools::classify::ClassifyParams::default();
 });
 self.show_classify_settings = open;
 }
-crate::app::ui_overlays::draw_overlays(self, ctx);
-        crate::auto_plan::edit::draw_overlay(self, ctx);
+crate::auto_plan::edit::draw_overlay(self, ctx);
 self.auto_plan.show(ctx);
 crate::auto_plan::cleanup::apply_requests(self);
         crate::auto_plan::apply_requests(self);

@@ -222,11 +222,15 @@ impl App {
 
     pub fn seg_panel(&mut self, ctx: &egui::Context) {
         let mut open = self.show_segment_panel;
+        let safe = crate::mobile_ui::window_safe_rect(ctx);
+        let mobile = crate::mobile_ui::is_mobile(ctx);
+        let pos = if mobile { egui::pos2(safe.left() + 8.0, safe.top() + 8.0) } else { egui::pos2(340.0, 130.0) };
         egui::Window::new("🧱 Стена: классы и каркас")
             .open(&mut open)
             .movable(true)
             .collapsible(true)
-            .default_pos(egui::pos2(340.0, 130.0))
+            .constrain_to(safe)
+            .default_pos(pos)
             .default_size(egui::vec2(340.0, 420.0))
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new("Параметры").strong());

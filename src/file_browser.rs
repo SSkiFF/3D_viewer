@@ -76,6 +76,10 @@ thread_local! {
     static STATE: std::cell::RefCell<BrowserState> = std::cell::RefCell::new(initial_state());
 }
 
+pub fn is_open() -> bool {
+    STATE.try_with(|st| st.borrow().open).unwrap_or(false)
+}
+
 pub fn open() {
     STATE.with(|st| {
         let mut st = st.borrow_mut();
@@ -92,6 +96,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
     let is_mobile = crate::mobile_ui::is_mobile(ctx);
     let mut open_flag = true;
     let mut picked: Option<PathBuf> = None;
+    let mut close_clicked = false;
 
     STATE.with(|st_rc| {
         let mut st = st_rc.borrow_mut();
@@ -102,14 +107,38 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             (scr.width() - ins.left - ins.right - 8.0).max(200.0),
             (scr.height() - ins.top - ins.bottom - 8.0).max(160.0),
         );
+        // Затемнение 3D-сцены под модальным окном.
+        let dim = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::new("file_browser_dim"),
+        ));
+        dim.rect_filled(scr, 0.0, egui::Color32::from_black_alpha(140));
         let mut win = egui::Window::new("📂 Открыть файл")
             .open(&mut open_flag)
             .collapsible(false)
             .resizable(!is_mobile)
-            .fixed_pos(pos)
-            .fixed_size(size);
+            .movable(true)
+            .constrain_to(crate::mobile_ui::window_safe_rect(ctx))
+            .default_pos(pos)
+            .default_size(size);
         if !is_mobile { win = win.default_size(egui::vec2(760.0, 520.0)); }
         win.show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("📂 Открыть файл").strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("✕ Закрыть").clicked() {
+                        close_clicked = true;
+                    }
+                });
+            });
+            ui.separator();
+            #[cfg(target_os = "android")]
+            if std::fs::read_dir(&st.current_dir).is_err() || quick_roots().is_empty() {
+                if ui.button("🔓 Разрешить доступ к файлам").clicked() {
+                    crate::android_native::request_all_files_access();
+                }
+                ui.separator();
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("Формат:").strong());
                 for f in [FormatFilter::All, FormatFilter::Cad, FormatFilter::Cloud] {
@@ -186,6 +215,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
                 });
             });
         });
+        if close_clicked { open_flag = false; }
         if !open_flag {
             st.open = false;
             st.stop.store(true, Ordering::Relaxed);

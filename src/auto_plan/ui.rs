@@ -4,9 +4,14 @@ impl AutoPlanState {
     pub fn show(&mut self, ctx: &egui::Context) {
         if !self.open { return; }
         let mut open = self.open;
+        let safe = crate::mobile_ui::window_safe_rect(ctx);
+        let mobile = crate::mobile_ui::is_mobile(ctx);
+        let pos = if mobile { egui::pos2(safe.left() + 8.0, safe.top() + 8.0) } else { egui::pos2(360.0, 120.0) };
         egui::Window::new("🗺 Авто-план")
             .open(&mut open)
-            .default_pos(egui::pos2(360.0, 120.0))
+            .movable(true)
+            .constrain_to(safe)
+            .default_pos(pos)
             .default_size(egui::vec2(420.0, 620.0))
             .collapsible(true)
             .resizable(true)

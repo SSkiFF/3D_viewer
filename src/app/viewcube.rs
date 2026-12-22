@@ -19,7 +19,7 @@ fn point_in_poly(p: egui::Pos2, poly: &[egui::Pos2]) -> bool {
 
 impl App {
     pub fn viewcube(&mut self, ctx: &egui::Context, avail: egui::Rect) {
-        if self.show_splash { return; }
+        if self.show_splash || crate::file_browser::is_open() || self.exit_prompt.open { return; }
         // На мобильном экране видовой куб уменьшается в ~2.5–3 раза
         // (компактный размер ~56×56 логических пикселей в правом верхнем углу).
         let mobile = self.is_mobile || crate::mobile_ui::is_mobile(ctx);
@@ -33,7 +33,7 @@ impl App {
 
         egui::Area::new(egui::Id::new("viewcube"))
             .fixed_pos(pos)
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Background)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
                 let painter = ui.painter_at(rect);
