@@ -10,7 +10,7 @@ use crate::app::*;
 use std::sync::OnceLock;
 
 /// Порог ширины экрана (в логических пикселях), ниже которого включается мобильная раскладка.
-pub const MOBILE_WIDTH: f32 = 750.0;
+pub const MOBILE_WIDTH: f32 = 800.0;
 
 /// Безопасные отступы экрана (Safe Area) в логических пикселях.
 #[derive(Clone, Copy, Debug, Default)]
@@ -23,7 +23,7 @@ pub struct ScreenInsets {
 
 /// Минимальные отступы на Android: под статус-бар/вырез и под полосу навигации.
 #[cfg(target_os = "android")]
-const ANDROID_MIN_TOP: f32 = 36.0;
+const ANDROID_MIN_TOP: f32 = 38.0;
 #[cfg(target_os = "android")]
 const ANDROID_MIN_BOTTOM: f32 = 26.0;
 #[cfg(target_os = "android")]
@@ -97,8 +97,8 @@ pub fn window_safe_rect(ctx: &egui::Context) -> egui::Rect {
     let ins = screen_insets(ctx);
     let left = scr.left() + ins.left.max(4.0);
     let right = scr.right() - ins.right.max(4.0);
-    let top = scr.top() + ins.top.max(40.0);
-    let bottom = scr.bottom() - ins.bottom.max(28.0);
+    let top = scr.top() + ins.top.max(38.0);
+    let bottom = scr.bottom() - ins.bottom.max(26.0);
     if right > left + 80.0 && bottom > top + 80.0 {
         egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom))
     } else {
@@ -229,7 +229,7 @@ pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
                 if ui.button("🤖 Авто-поворот / вид").clicked() { ui.close_menu(); }
             });
 
-            ui.menu_button("Проект / Слои ▾", |ui| {
+            ui.menu_button("Слои ▾", |ui| {
                 app.mobile_layers_open = true;
                 ui.close_menu();
             });
@@ -387,7 +387,7 @@ impl App {
 }
 
 /// Компактный размер видового куба на мобильном.
-pub const MOBILE_VIEWCUBE_SIZE: egui::Vec2 = egui::vec2(56.0, 56.0);
+pub const MOBILE_VIEWCUBE_SIZE: egui::Vec2 = egui::vec2(54.0, 54.0);
 
 
 impl App {

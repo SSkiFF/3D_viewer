@@ -87,6 +87,10 @@ let mobile = crate::mobile_ui::is_mobile(ctx);
 self.is_mobile = mobile;
 if mobile {
 crate::mobile_ui::apply_mobile_scale(ctx);
+// По умолчанию все окна закрыты — 3D-сцена занимает весь экран.
+if !self.mobile_layers_open && !self.mobile_props_open {
+    self.show_props = false;
+}
 crate::mobile_ui::top_menu_bar(self, ctx);
 self.mobile_panels(ctx);
 self.mobile_status_panel(ctx);
