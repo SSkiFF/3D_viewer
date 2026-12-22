@@ -8,5 +8,42 @@
         android:label="3D Point Cloud Viewer"
         android:icon="@mipmap/ic_launcher"
         android:requestLegacyExternalStorage="true">
+        <activity
+            android:name="android.app.NativeActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:keepScreenOn="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" android:mimeType="*/*" />
+                <data android:scheme="content" android:mimeType="*/*" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\\\.dwg" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\\\.dxf" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\\\.las" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\\\.laz" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\\\.txt" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\\\.xyz" />
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\\\\.dwg" />
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\\\\.dxf" />
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\\\\.las" />
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\\\\.laz" />
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\\\\.txt" />
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\\\\.xyz" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

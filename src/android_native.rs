@@ -7,10 +7,160 @@ use std::sync::OnceLock;
 static ANDROID_PTRS: OnceLock<(usize, usize)> = OnceLock::new();
 
 #[cfg(target_os = "android")]
+static PENDING_FILES: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(target_os = "android")]
 pub fn init(app: winit::platform::android::activity::AndroidApp) {
     let _ = ANDROID_PTRS.set((app.vm_as_ptr() as usize, app.activity_as_ptr() as usize));
     ensure_all_files_access();
+    keep_screen_on();
+    poll_intent_file();
 }
+
+#[cfg(target_os = "android")]
+fn with_env<F: FnOnce(&mut jni::JNIEnv, &jni::objects::JObject)>(f: F) {
+    use jni::objects::JObject;
+    use jni::JavaVM;
+    let Some(&(vm_ptr, activity_ptr)) = ANDROID_PTRS.get() else { return; };
+    let vm = match unsafe { JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) } {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    let mut env = match vm.attach_current_thread() {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let activity = unsafe { JObject::from_raw(activity_ptr as jni::sys::jobject) };
+    f(&mut env, &activity);
+}
+
+/// FLAG_KEEP_SCREEN_ON на окно Activity.
+#[cfg(target_os = "android")]
+pub fn keep_screen_on() {
+    use jni::objects::JValue;
+    with_env(|env, activity| {
+        if let Ok(win_val) = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[]) {
+            if let Ok(window) = win_val.l() {
+                let _ = env.call_method(&window, "addFlags", "(I)V", &[JValue::from(0x00000080i32)]);
+            }
+        }
+        let _ = env.exception_clear();
+    });
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn keep_screen_on() {}
+
+/// Забирает файл из Intent (ACTION_VIEW) и кладёт в очередь автозагрузки.
+#[cfg(target_os = "android")]
+pub fn poll_intent_file() {
+    use jni::objects::{JObject, JString, JValue};
+    let mut path_opt: Option<std::path::PathBuf> = None;
+    with_env(|env, activity| {
+        let Ok(intent_val) = env.call_method(activity, "getIntent", "()Landroid/content/Intent;", &[]) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        let Ok(intent) = intent_val.l() else { return; };
+        let Ok(data_val) = env.call_method(&intent, "getData", "()Landroid/net/Uri;", &[]) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        let Ok(uri) = data_val.l() else { return; };
+        if uri.is_null() { return; }
+        let Ok(uri_str_val) = env.call_method(&uri, "toString", "()Ljava/lang/String;", &[]) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        let Ok(uri_obj) = uri_str_val.l() else { return; };
+        let uri_str: String = match env.get_string(&JString::from(uri_obj)) {
+            Ok(s) => s.into(),
+            Err(_) => return,
+        };
+        if let Some(rest) = uri_str.strip_prefix("file://") {
+            let p = std::path::PathBuf::from(rest);
+            if p.is_file() { path_opt = Some(p); return; }
+        }
+        let Ok(resolver_val) = env.call_method(activity, "getContentResolver", "()Landroid/content/ContentResolver;", &[]) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        let Ok(resolver) = resolver_val.l() else { return; };
+        let mut name = "shared_file".to_string();
+        if let Ok(last_val) = env.call_method(&uri, "getLastPathSegment", "()Ljava/lang/String;", &[]) {
+            if let Ok(last_obj) = last_val.l() {
+                if !last_obj.is_null() {
+                    if let Ok(s) = env.get_string(&JString::from(last_obj)) {
+                        let s: String = s.into();
+                        if !s.is_empty() { name = s; }
+                    }
+                }
+            }
+        }
+        if !name.contains('.') { name.push_str(".bin"); }
+        let Ok(stream_val) = env.call_method(
+            &resolver,
+            "openInputStream",
+            "(Landroid/net/Uri;)Ljava/io/InputStream;",
+            &[JValue::Object(&uri)],
+        ) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        let Ok(stream) = stream_val.l() else { return; };
+        if stream.is_null() { return; }
+        let Ok(cache_val) = env.call_method(activity, "getCacheDir", "()Ljava/io/File;", &[]) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        let Ok(cache_dir) = cache_val.l() else { return; };
+        let Ok(cache_path_val) = env.call_method(&cache_dir, "getAbsolutePath", "()Ljava/lang/String;", &[]) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        let Ok(cache_path_obj) = cache_path_val.l() else { return; };
+        let cache_path: String = match env.get_string(&JString::from(cache_path_obj)) {
+            Ok(s) => s.into(),
+            Err(_) => return,
+        };
+        let dst = std::path::PathBuf::from(cache_path).join(&name);
+        let Ok(byte_arr) = env.new_byte_array(65536) else { return; };
+        let Ok(mut out) = std::fs::File::create(&dst) else { return; };
+        use std::io::Write;
+        let mut tmp = vec![0i8; 65536];
+        loop {
+            let byte_obj: &jni::objects::JObject = &byte_arr;
+            let Ok(n_val) = env.call_method(&stream, "read", "([B)I", &[JValue::Object(byte_obj)]) else {
+                let _ = env.exception_clear();
+                break;
+            };
+            let Ok(n) = n_val.i() else { break; };
+            if n <= 0 { break; }
+            if env.get_byte_array_region(&byte_arr, 0, &mut tmp[..n as usize]).is_err() { break; }
+            let bytes: Vec<u8> = tmp[..n as usize].iter().map(|&b| b as u8).collect();
+            if out.write_all(&bytes).is_err() { break; }
+        }
+        let _ = env.call_method(&stream, "close", "()V", &[]);
+        let _ = env.exception_clear();
+        if dst.is_file() { path_opt = Some(dst); }
+    });
+    if let Some(p) = path_opt {
+        if let Ok(mut q) = PENDING_FILES.lock() { q.push(p); }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn poll_intent_file() {}
+
+#[cfg(target_os = "android")]
+pub fn take_pending_file() -> Option<std::path::PathBuf> {
+    PENDING_FILES.lock().ok().and_then(|mut q| {
+        if q.is_empty() { None } else { Some(q.remove(0)) }
+    })
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn take_pending_file() -> Option<std::path::PathBuf> { None }
 
 #[cfg(not(target_os = "android"))]
 pub fn init_placeholder() {}

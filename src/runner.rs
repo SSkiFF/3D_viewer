@@ -384,6 +384,12 @@ impl ApplicationHandler for State {
         if let Some(rs) = &mut self.render_state { rs.resize(ws); }
         self.camera.aspect = ws.width as f32 / ws.height.max(1) as f32;
         self.app.screen_size = [ws.width as f32, ws.height as f32];
+        #[cfg(target_os = "android")]
+        {
+            crate::android_native::keep_screen_on();
+            crate::android_native::poll_intent_file();
+            self.egui_context.request_repaint();
+        }
         self.win().request_redraw();
     }
 
@@ -831,6 +837,10 @@ impl ApplicationHandler for State {
                 self.app.view_proj = self.camera.build_view_projection_matrix().to_cols_array_2d();
                 self.app.camera_distance = self.camera.distance;
                 
+                #[cfg(target_os = "android")]
+                if let Some(p) = crate::android_native::take_pending_file() {
+                    self.app.request_load(p);
+                }
                 let win = self.win().clone();
                 let raw = self.egui_state.as_mut().unwrap().take_egui_input(&win);
                 let out = self.egui_context.run(raw, |ctx| {
