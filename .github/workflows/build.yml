@@ -72,17 +72,23 @@ jobs:
         $exe = "target\release\viewer_3d.exe"
         if (-not (Test-Path $exe)) { throw "exe not found: $exe" }
         $bytes = [System.IO.File]::ReadAllBytes($exe)
-        # Ищем DIB-заголовок 256x256 RT_ICON: 28 00 00 00 | 00 01 00 00 | 00 02 00 00 | 01 00 | 20 00.
-        $sig = [byte[]](0x28,0x00,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x02,0x00,0x00,0x01,0x00,0x20,0x00)
-        $found = $false
-        for ($i = 0; $i -le $bytes.Length - $sig.Length; $i++) {
-          $ok = $true
-          for ($k = 0; $k -lt $sig.Length; $k++) {
-            if ($bytes[$i + $k] -ne $sig[$k]) { $ok = $false; break }
+        function Contains-Bytes($hay, $sig) {
+          for ($i = 0; $i -le $hay.Length - $sig.Length; $i++) {
+            $ok = $true
+            for ($k = 0; $k -lt $sig.Length; $k++) {
+              if ($hay[$i + $k] -ne $sig[$k]) { $ok = $false; break }
+            }
+            if ($ok) { return $true }
           }
-          if ($ok) { $found = $true; break }
+          return $false
         }
-        if (-not $found) { throw "Icon resource (256x256 DIB) not found in $exe - resource was not linked" }
+        # ICO пересобран как PNG-encoded RGBA: ищем PNG 256x256 RT_ICON
+        # (89 50 4E 47 0D 0A 1A 0A | len=13 | "IHDR" | width=0x100 | height=0x100),
+        # либо на всякий случай DIB-заголовок 256x256.
+        $png256 = [byte[]](0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A,0x00,0x00,0x00,0x0D,0x49,0x48,0x44,0x52,0x00,0x00,0x01,0x00,0x00,0x00,0x01,0x00)
+        $dib256 = [byte[]](0x28,0x00,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x02,0x00,0x00,0x01,0x00,0x20,0x00)
+        $found = (Contains-Bytes $bytes $png256) -or (Contains-Bytes $bytes $dib256)
+        if (-not $found) { throw "Icon resource (256x256) not found in $exe - resource was not linked" }
         Write-Host "Icon resource detected in $exe"
 
     - name: Upload Artifact (viewer_3d.exe)
