@@ -147,37 +147,48 @@ public class MainActivity extends NativeActivity {
                     } catch (Exception ignored) { }
                 }
             } else {
-                requestPermissions(new String[]{
-                        android.Manifest.permission.READ_EXTERNAL_STORAGE,
-                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE
-                }, REQ_STORAGE);
+                // Android 10 и ниже: только runtime-разрешения (никаких MANAGE_EXTERNAL_STORAGE).
+                requestStoragePermissions();
             }
         } catch (Throwable t) {
             t.printStackTrace();
         }
     }
 
+    /** Запрашивает системный диалог разрешений на память (Android 10 и ниже). */
+    public void requestStoragePermissions() {
+        try {
+            requestPermissions(new String[]{
+                    android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }, REQ_STORAGE);
+        } catch (Throwable t) { t.printStackTrace(); }
+    }
+
     private void requestStorageAccess() {
         try {
-            // 1. Runtime-разрешения (все версии Android). На Android 13+ это READ_MEDIA_*,
-            //    на 9-12 — READ/WRITE_EXTERNAL_STORAGE; запрашиваем полный набор.
-            try {
-                requestPermissions(new String[]{
-                        android.Manifest.permission.READ_EXTERNAL_STORAGE,
-                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                        "android.permission.READ_MEDIA_IMAGES",
-                        "android.permission.READ_MEDIA_VIDEO",
-                        "android.permission.READ_MEDIA_AUDIO",
-                        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
-                        "android.permission.ACCESS_MEDIA_LOCATION"
-                }, REQ_STORAGE);
-            } catch (Throwable t) { t.printStackTrace(); }
-
-            // 2. Полный доступ к файлам (Android 11+): открываем системные настройки.
             if (Build.VERSION.SDK_INT >= 30) {
+                // 1. Runtime-разрешения (Android 11+): READ_MEDIA_* и legacy-набор.
+                try {
+                    requestPermissions(new String[]{
+                            android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                            android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                            "android.permission.READ_MEDIA_IMAGES",
+                            "android.permission.READ_MEDIA_VIDEO",
+                            "android.permission.READ_MEDIA_AUDIO",
+                            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+                            "android.permission.ACCESS_MEDIA_LOCATION"
+                    }, REQ_STORAGE);
+                } catch (Throwable t) { t.printStackTrace(); }
+
+                // 2. Полный доступ к файлам (Android 11+): открываем системные настройки.
                 if (!Environment.isExternalStorageManager()) {
                     openAllFilesSettings();
                 }
+            } else {
+                // Android 10 (API 29): MANAGE_EXTERNAL_STORAGE не существует —
+                // просим READ/WRITE_EXTERNAL_STORAGE (работает вместе с requestLegacyExternalStorage).
+                requestStoragePermissions();
             }
         } catch (Exception ignored) { }
     }

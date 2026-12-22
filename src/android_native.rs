@@ -481,6 +481,21 @@ pub fn take_rescan_request() -> bool {
 pub fn take_rescan_request() -> bool { false }
 
 /// Вызывает MainActivity.openSystemDocumentPicker() (SAF ACTION_OPEN_DOCUMENT).
+/// Запрос runtime-разрешений READ/WRITE_EXTERNAL_STORAGE через системный диалог Android.
+#[cfg(target_os = "android")]
+pub fn request_storage_permissions() {
+    with_env(|env, activity| {
+        if had_exception(env) { return; }
+        if env.call_method(activity, "requestStoragePermissions", "()V", &[]).is_err() {
+            let _ = env.exception_clear();
+        }
+        let _ = had_exception(env);
+    });
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn request_storage_permissions() {}
+
 #[cfg(target_os = "android")]
 pub fn open_system_document_picker() {
     with_env(|env, activity| {

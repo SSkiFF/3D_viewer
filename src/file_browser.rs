@@ -99,6 +99,18 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
     if !is_open { return; }
     #[cfg(target_os = "android")]
     {
+        // Если /storage/emulated/0 недоступен — сразу просим runtime-разрешения.
+        let unreadable = std::fs::read_dir("/storage/emulated/0").is_err();
+        if unreadable {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static ASKED: AtomicBool = AtomicBool::new(false);
+            if !ASKED.swap(true, Ordering::Relaxed) {
+                crate::android_native::request_storage_permissions();
+            }
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
         if crate::android_native::take_rescan_request()
             && crate::android_native::is_all_files_access_granted()
         {
@@ -173,9 +185,15 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
                 };
                 ui.label(status);
                 let pbtn = egui::Button::new(
-                    egui::RichText::new("⚙ Открыть настройки „Доступ ко всем файлам“").strong().size(14.0))
+                    egui::RichText::new("🔑 Разрешить доступ к памяти").strong().size(14.0))
                     .min_size(egui::vec2(w, 34.0));
                 if ui.add(pbtn).clicked() {
+                    crate::android_native::request_storage_permissions();
+                }
+                let sbtn = egui::Button::new(
+                    egui::RichText::new("⚙ Открыть настройки „Доступ ко всем файлам“").size(12.0))
+                    .min_size(egui::vec2(w, 30.0));
+                if ui.add(sbtn).clicked() {
                     crate::android_native::open_all_files_settings();
                 }
                 if quick_roots().is_empty() {
