@@ -106,11 +106,13 @@ fn fs_lines(in: LineOut) -> @location(0) vec4<f32> {
 }
 struct MeshIn {
     @location(0) position: vec3<f32>,
+    @location(1) color: vec3<f32>,
 };
 
 struct MeshOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
+    @location(1) color: vec3<f32>,
 };
 
 @vertex
@@ -118,6 +120,7 @@ fn vs_mesh(in: MeshIn) -> MeshOut {
     var o: MeshOut;
     let wp = u.model * vec4<f32>(in.position, 1.0);
     o.world = wp.xyz;
+    o.color = in.color;
     o.clip = u.view_proj * wp;
     return o;
 }
@@ -128,11 +131,9 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let n = normalize(cross(dpdx(in.world), dpdy(in.world)));
     let key = normalize(vec3<f32>(0.5, 0.4, 0.8));
     let fill = normalize(vec3<f32>(-0.4, -0.3, -0.5));
-    let ambient = 0.25;
+    let ambient = 0.28;
     let d1 = abs(dot(n, key));
     let d2 = abs(dot(n, fill));
-    // Тёплый песочно-гипсовый базовый цвет модели.
-    let base = vec3<f32>(210.0, 205.0, 190.0) / 255.0;
     let sh = ambient + 0.6 * d1 + 0.3 * d2;
-    return vec4<f32>(base * sh, 1.0);
+    return vec4<f32>(in.color * sh, 1.0);
 }

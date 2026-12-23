@@ -22,7 +22,7 @@ impl Field3D {
 /// `resolution` — число узлов по максимальной оси (128/192/256),
 /// `smooth` — степень сглаживания 1..10,
 /// `inflate_vox` — добавка к радиусу оболочки в вокселях (0..4).
-pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflate_vox: f32) -> Field3D {
+pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflate_vox: f32, iso_base: f32) -> Field3D {
     let res = resolution.clamp(32, 320);
     let margin = 4usize;
     let usable = (res as f32 - 2.0 * margin as f32).max(8.0);
@@ -61,7 +61,7 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
 
     // Чистое 3D-поле расстояний до видимых точек — без 2D-проекций,
     // столбиков и агрессивного раздутия: так сохраняются ажурные крылья.
-    let iso_radius = 1.15 + inflate_vox.clamp(0.0, 4.0);
+    let iso_radius = iso_base.clamp(0.5, 2.0) + inflate_vox.clamp(0.0, 4.0);
     let far = iso_radius * 3.0 + 2.0;
 
     let mut dist = vec![f32::INFINITY; total];
@@ -128,6 +128,14 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
     // Заполняем только замкнутые внутренние полости (flood fill снаружи).
     let mut solid: Vec<u8> = dist.iter().map(|&v| if v <= iso_radius { 1 } else { 0 }).collect();
     clear_boundary(&mut solid, nx, ny, nz);
+    // Мелкий мусор/камни: оставляем главную компоненту (26-связность)
+    // и части больше 5% от её объёма.
+    filter_large_components(&mut solid, nx, ny, nz, 0.05);
+    for idx in 0..total {
+        if solid[idx] == 0 && dist[idx] <= iso_radius {
+            dist[idx] = far;
+        }
+    }
     fill_cavities(&mut solid, nx, ny, nz);
     for idx in 0..total {
         if solid[idx] == 1 && dist[idx] > iso_radius {
@@ -164,6 +172,57 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
     Field3D { nx, ny, nz, data: dist, origin, voxel }
 }
 
+
+fn filter_large_components(solid: &mut [u8], nx: usize, ny: usize, nz: usize, min_frac: f32) {
+    let total = nx * ny * nz;
+    let plane = nx * ny;
+    let mut label = vec![0u32; total];
+    let mut sizes: Vec<u32> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    for start in 0..total {
+        if solid[start] == 0 || label[start] != 0 { continue; }
+        let id = sizes.len() as u32 + 1;
+        sizes.push(0);
+        label[start] = id;
+        stack.clear();
+        stack.push(start);
+        let mut count = 0u32;
+        while let Some(idx) = stack.pop() {
+            count += 1;
+            let i = idx % nx;
+            let j = (idx / nx) % ny;
+            let k = idx / plane;
+            for dk in -1i32..=1 {
+                let kk = k as i32 + dk;
+                if kk < 0 || kk >= nz as i32 { continue; }
+                for dj in -1i32..=1 {
+                    let jj = j as i32 + dj;
+                    if jj < 0 || jj >= ny as i32 { continue; }
+                    for di in -1i32..=1 {
+                        if di == 0 && dj == 0 && dk == 0 { continue; }
+                        let ii = i as i32 + di;
+                        if ii < 0 || ii >= nx as i32 { continue; }
+                        let nidx = ii as usize + jj as usize * nx + kk as usize * plane;
+                        if solid[nidx] == 1 && label[nidx] == 0 {
+                            label[nidx] = id;
+                            stack.push(nidx);
+                        }
+                    }
+                }
+            }
+        }
+        sizes[id as usize - 1] = count;
+    }
+    if sizes.is_empty() { return; }
+    let largest = *sizes.iter().max().unwrap_or(&0) as f32;
+    let thr = (largest * min_frac).max(1.0);
+    for idx in 0..total {
+        let l = label[idx];
+        if l != 0 && (sizes[l as usize - 1] as f32) < thr {
+            solid[idx] = 0;
+        }
+    }
+}
 
 fn clear_boundary(mask: &mut [u8], nx: usize, ny: usize, nz: usize) {
     let plane = nx * ny;

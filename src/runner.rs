@@ -940,7 +940,7 @@ impl ApplicationHandler for State {
                 if self.app.smooth_preview_dirty {
                     if let Some(rs) = &mut self.render_state {
                         if self.app.show_smooth_preview && self.app.smooth_preview_ready {
-                            rs.set_preview_mesh(&self.app.smooth_preview_mesh);
+                            rs.set_preview_mesh(&self.app.smooth_preview_mesh, &self.app.smooth_preview_colors);
                         } else {
                             rs.clear_preview_mesh();
                         }
@@ -1038,6 +1038,7 @@ impl ApplicationHandler for State {
                 self.egui_state.as_mut().unwrap().handle_platform_output(&win, po);
                 let jobs = self.egui_context.tessellate(shapes, ppp);
                 let ws = self.win().inner_size();
+                if ws.width == 0 || ws.height == 0 { return; }
                 let mut vis = self.app.visible.clone();
                 if self.app.smooth_preview_ready && !self.app.show_smooth_points {
                     for v in vis.iter_mut() { *v = false; }

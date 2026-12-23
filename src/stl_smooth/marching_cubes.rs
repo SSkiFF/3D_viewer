@@ -156,11 +156,13 @@ fn keep_main_components(verts: Vec<Vec3>, faces: Vec<[u32; 3]>) -> Vec<Tri> {
         roots.push(r);
     }
     let largest = counts.iter().max_by_key(|(_, &c)| c).map(|(&r, _)| r).unwrap_or(0);
+    let largest_count = counts.get(&largest).copied().unwrap_or(0);
+    let thr = ((largest_count as f32 * 0.05).ceil() as usize).max(30);
 
     let mut out: Vec<Tri> = Vec::with_capacity(faces.len());
     for (f, &r) in faces.iter().zip(roots.iter()) {
         let c = counts.get(&r).copied().unwrap_or(0);
-        if c >= 30 || r == largest {
+        if c >= thr || r == largest {
             out.push(Tri {
                 a: [verts[f[0] as usize].x, verts[f[0] as usize].y, verts[f[0] as usize].z],
                 b: [verts[f[1] as usize].x, verts[f[1] as usize].y, verts[f[1] as usize].z],

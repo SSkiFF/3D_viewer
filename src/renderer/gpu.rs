@@ -303,9 +303,12 @@ impl RenderState {
                 module: &shader, entry_point: "vs_mesh",
                 compilation_options: PipelineCompilationOptions::default(),
                 buffers: &[VertexBufferLayout {
-                    array_stride: 12,
+                    array_stride: 24,
                     step_mode: VertexStepMode::Vertex,
-                    attributes: &[VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 }],
+                    attributes: &[
+                        VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 },
+                        VertexAttribute { offset: 12, shader_location: 1, format: VertexFormat::Float32x3 },
+                    ],
                 }],
             },
             fragment: Some(FragmentState {
@@ -362,7 +365,15 @@ impl RenderState {
         if let Ok(new_surface) = self.instance.create_surface(window) {
             self.surface = new_surface;
         }
-        self.resize(s);
+        // Всегда конфигурируем реальный (ненулевой) размер: после create_surface
+        // surface без configure даёт панику "Surface was not configured".
+        let max_dim = self.device.limits().max_texture_dimension_2d;
+        let w = s.width.max(1).min(max_dim);
+        let h = s.height.max(1).min(max_dim);
+        self.config.width = w;
+        self.config.height = h;
+        self.surface.configure(&self.device, &self.config);
+        self.depth_texture = Self::make_depth(&self.device, w, h);
     }
 
     pub fn resize(&mut self, s: winit::dpi::PhysicalSize<u32>) {
@@ -453,18 +464,20 @@ impl RenderState {
     }
 
     /// Загружает сетку предпросмотра (мировые координаты) для отрисовки.
-    pub fn set_preview_mesh(&mut self, tris: &[Tri]) {
+    pub fn set_preview_mesh(&mut self, tris: &[Tri], colors: &[[f32; 3]]) {
         if tris.is_empty() {
             self.preview_mesh = None;
             self.preview_edges = None;
             return;
         }
-        let mut verts: Vec<[f32; 3]> = Vec::with_capacity(tris.len() * 3);
+        let fallback = [0.824f32, 0.804, 0.765];
+        let mut verts: Vec<[f32; 6]> = Vec::with_capacity(tris.len() * 3);
         let mut edges: Vec<LineVertex> = Vec::with_capacity(tris.len() * 3);
-        for t in tris {
-            verts.push(t.a);
-            verts.push(t.b);
-            verts.push(t.c);
+        for (ti, t) in tris.iter().enumerate() {
+            let c = colors.get(ti).copied().unwrap_or(fallback);
+            for p in [t.a, t.b, t.c] {
+                verts.push([p[0], p[1], p[2], c[0], c[1], c[2]]);
+            }
             let col = [0.24, 0.23, 0.20];
             edges.push(LineVertex { start: t.a, end: t.b, color: col });
             edges.push(LineVertex { start: t.b, end: t.c, color: col });
@@ -595,7 +608,17 @@ impl RenderState {
             win_w: u32, _win_h: u32, point_size: f32, shape: PointShape,
     hcut: f32, hcut_below: bool,
     ) -> Result<(), wgpu::SurfaceError> {
-        let output = self.surface.get_current_texture()?;
+        if self.config.width == 0 || self.config.height == 0 { return Ok(()); }
+        let output = match self.surface.get_current_texture() {
+            Ok(o) => o,
+            Err(_) => {
+                // Поверхность потеряла конфигурацию (сворачивание/outdated):
+                // переконфигурируем и пробуем ещё раз.
+                if self.config.width == 0 || self.config.height == 0 { return Ok(()); }
+                self.surface.configure(&self.device, &self.config);
+                self.surface.get_current_texture()?
+            }
+        };
         let view = output.texture.create_view(&TextureViewDescriptor::default());
         let depth_view = self.depth_texture.create_view(&TextureViewDescriptor::default());
         let vp = camera.build_view_projection_matrix();

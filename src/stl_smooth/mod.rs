@@ -4,6 +4,7 @@ pub mod smoothing;
 pub mod ui;
 mod mc_tables;
 
+use std::collections::HashMap;
 use crate::stl_walls::mesh::{tri_normal, Tri};
 use crate::stl_walls::writer::write_binary_stl;
 
@@ -20,11 +21,13 @@ pub struct SmoothParams {
     pub target_mm: f32,
     /// Масштаб: 1 метр реального мира -> столько мм (1:100 -> 10.0; 1:1 -> 1000.0).
     pub mm_per_meter: f32,
+    /// Базовый радиус изоповерхности в вокселях (порог оболочки/отверстий).
+    pub iso_radius: f32,
 }
 
 impl Default for SmoothParams {
     fn default() -> Self {
-        Self { resolution: 192, smooth: 5, inflate_mm: 0.0, target_mm: 0.0, mm_per_meter: 10.0 }
+        Self { resolution: 192, smooth: 5, inflate_mm: 0.0, target_mm: 0.0, mm_per_meter: 10.0, iso_radius: 0.95 }
     }
 }
 
@@ -37,6 +40,8 @@ pub struct SmoothResult {
     pub tris: Vec<Tri>,
     /// Та же сетка в мировых координатах облака (для 3D-предпросмотра).
     pub world_tris: Vec<Tri>,
+    /// Цвет каждой грани в мировых координатах (RGB 0..1).
+    pub world_colors: Vec<[f32; 3]>,
     pub size_mm: [f32; 3],
     pub points_used: usize,
 }
@@ -48,6 +53,16 @@ pub fn build_smooth_model(points: &[[f32; 3]], params: &SmoothParams) -> SmoothR
 
 /// Вариант с прогрессом (0..=100) и отменой.
 pub fn build_smooth_model_ctx(points: &[[f32; 3]], params: &SmoothParams, ctx: Option<crate::task_guard::TaskCtx>) -> SmoothResult {
+    build_smooth_model_ctx_colored(points, None, params, ctx)
+}
+
+/// То же, но с цветами точек — для цветного предпросмотра.
+pub fn build_smooth_model_ctx_colored(
+    points: &[[f32; 3]],
+    colors: Option<&[[f32; 3]]>,
+    params: &SmoothParams,
+    ctx: Option<crate::task_guard::TaskCtx>,
+) -> SmoothResult {
     // Раздутие переводим в воксели: грубая оценка — воксель ~ размер/256.
     let mut mn = [f32::MAX; 3];
     let mut mx = [f32::MIN; 3];
@@ -64,13 +79,13 @@ pub fn build_smooth_model_ctx(points: &[[f32; 3]], params: &SmoothParams, ctx: O
     let tick = |p: u8| -> bool {
         ctx.as_ref().map(|c| c.tick(p)).unwrap_or(false)
     };
-    if tick(5) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
-    let field = voxel_sdf::build_field(points, params.resolution, params.smooth, inflate_vox);
-    if tick(55) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
+    if tick(5) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
+    let field = voxel_sdf::build_field(points, params.resolution, params.smooth, inflate_vox, params.iso_radius);
+    if tick(55) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
     let mut tris = marching_cubes::extract(&field, 0.5);
-    if tick(80) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
+    if tick(80) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
     tris = smoothing::taubin_smooth(&tris, params.smooth);
-    if tick(95) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
+    if tick(95) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
     // Кластеризация вершин ~0.7 вокселя + ремонт сетки: меньше треугольников,
     // без вырожденных граней и оторванных осколков.
     tris = smoothing::weld_and_optimize(&tris, field.voxel * 0.7);
@@ -79,6 +94,7 @@ pub fn build_smooth_model_ctx(points: &[[f32; 3]], params: &SmoothParams, ctx: O
 
     // Копия в мировых координатах — для отрисовки предпросмотра поверх облака.
     let world_tris = tris.clone();
+    let world_colors = sample_triangle_colors(&world_tris, points, colors);
 
     // Перевод в мм выбранным масштабом.
     let mut s = params.mm_per_meter.max(1e-6);
@@ -126,7 +142,64 @@ pub fn build_smooth_model_ctx(points: &[[f32; 3]], params: &SmoothParams, ctx: O
     }
     let size_mm = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     let _ = max_ext;
-    SmoothResult { tris, world_tris, size_mm, points_used: points.len() }
+    SmoothResult { tris, world_tris, world_colors, size_mm, points_used: points.len() }
+}
+
+/// Цвет грани: средний RGB ближайших точек из разреженной воксельной сетки.
+fn sample_triangle_colors(tris: &[Tri], points: &[[f32; 3]], colors: Option<&[[f32; 3]]>) -> Vec<[f32; 3]> {
+    let default = [0.824f32, 0.804, 0.765];
+    let mut out = vec![default; tris.len()];
+    let Some(cols) = colors else { return out; };
+    if cols.len() != points.len() || points.is_empty() { return out; }
+    // Если у облака нет реальных цветов (серый/белый по умолчанию) — гипс.
+    let has_color = cols.iter().any(|c| {
+        (c[0] - c[1]).abs() > 0.03 || (c[1] - c[2]).abs() > 0.03 || (c[0] - c[2]).abs() > 0.03
+    });
+    if !has_color { return out; }
+
+    let mut mn = [f32::MAX; 3];
+    let mut mx = [f32::MIN; 3];
+    for p in points {
+        for k in 0..3 { mn[k] = mn[k].min(p[k]); mx[k] = mx[k].max(p[k]); }
+    }
+    let max_ext = (mx[0] - mn[0]).max(mx[1] - mn[1]).max(mx[2] - mn[2]).max(1e-6);
+    let cell = (max_ext / 64.0).max(1e-6);
+    let key = |p: [f32; 3]| -> (i32, i32, i32) {
+        (((p[0] - mn[0]) / cell).floor() as i32,
+         ((p[1] - mn[1]) / cell).floor() as i32,
+         ((p[2] - mn[2]) / cell).floor() as i32)
+    };
+    let mut grid: HashMap<(i32, i32, i32), [f32; 4]> = HashMap::new();
+    for (p, c) in points.iter().zip(cols.iter()) {
+        let e = grid.entry(key(*p)).or_insert([0.0; 4]);
+        e[0] += c[0]; e[1] += c[1]; e[2] += c[2]; e[3] += 1.0;
+    }
+    for (ti, t) in tris.iter().enumerate() {
+        let centroid = [
+            (t.a[0] + t.b[0] + t.c[0]) / 3.0,
+            (t.a[1] + t.b[1] + t.c[1]) / 3.0,
+            (t.a[2] + t.b[2] + t.c[2]) / 3.0,
+        ];
+        let (ki, kj, kk) = key(centroid);
+        let mut best: Option<([f32; 3], f32)> = None;
+        for r in 1..=3i32 {
+            for dk in -r..=r {
+                for dj in -r..=r {
+                    for di in -r..=r {
+                        if let Some(e) = grid.get(&(ki + di, kj + dj, kk + dk)) {
+                            let n = e[3].max(1.0);
+                            let col = [e[0] / n, e[1] / n, e[2] / n];
+                            let d2 = (di * di + dj * dj + dk * dk) as f32;
+                            if best.map(|(_, bd)| d2 < bd).unwrap_or(true) { best = Some((col, d2)); }
+                        }
+                    }
+                }
+            }
+            if best.is_some() { break; }
+        }
+        if let Some((col, _)) = best { out[ti] = col; }
+    }
+    out
 }
 
 /// Запись результата через общий бинарный STL-экспортёр (без дублирования кода).
@@ -162,7 +235,7 @@ mod tests {
                 pts.push([r * th.sin() * ph.cos(), r * th.sin() * ph.sin(), r * th.cos()]);
             }
         }
-        let params = SmoothParams { resolution: 64, smooth: 3, inflate_mm: 0.0, target_mm: 100.0, mm_per_meter: 10.0 };
+        let params = SmoothParams { resolution: 64, smooth: 3, inflate_mm: 0.0, target_mm: 100.0, mm_per_meter: 10.0, iso_radius: 0.95 };
         let res = build_smooth_model(&pts, &params);
         assert!(res.tris.len() > 100, "tris {}", res.tris.len());
         assert!((res.size_mm[0] - 100.0).abs() < 5.0, "size {:?}", res.size_mm);

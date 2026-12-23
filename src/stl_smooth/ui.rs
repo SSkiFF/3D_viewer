@@ -1,6 +1,6 @@
 use std::time::Instant;
 use crate::app::App;
-use super::{build_smooth_model_ctx, scale_mm_per_meter, SmoothParams};
+use super::{build_smooth_model_ctx_colored, scale_mm_per_meter, SmoothParams};
 
 impl App {
     pub fn smooth_params(&self) -> SmoothParams {
@@ -10,25 +10,43 @@ impl App {
             inflate_mm: self.smooth_inflate_mm,
             target_mm: self.smooth_target_mm,
             mm_per_meter: scale_mm_per_meter(self.smooth_scale_denom),
+            iso_radius: self.smooth_iso_radius.clamp(0.75, 1.60),
         }
     }
 
-    /// Видимые точки активного облака (с учётом скрытых очисткой auto_plan).
-    pub fn smooth_visible_points(&self) -> Vec<[f32; 3]> {
+    pub fn smooth_visible_count(&self) -> usize {
         let idx = self.active;
-        let Some(src) = self.full.get(idx) else { return Vec::new(); };
+        let Some(src) = self.full.get(idx) else { return 0; };
+        let hidden_ok = self.cleanup_hidden.is_empty()
+            || self.auto_plan.cleanup_cloud.map(|c| c != idx).unwrap_or(true);
+        if hidden_ok { return src.points.len(); }
+        let hidden = &self.cleanup_hidden;
+        src.points.iter().enumerate().filter(|(i, _)| !hidden.contains(i)).count()
+    }
+
+    /// Видимые точки и их цвета (для цветного предпросмотра).
+    pub fn smooth_visible_points_colored(&self) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+        let idx = self.active;
+        let Some(src) = self.full.get(idx) else { return (Vec::new(), Vec::new()); };
         let hidden_ok = self.cleanup_hidden.is_empty()
             || self.auto_plan.cleanup_cloud.map(|c| c != idx).unwrap_or(true);
         let hidden = &self.cleanup_hidden;
         let mut pts: Vec<[f32; 3]> = Vec::new();
+        let mut cols: Vec<[f32; 3]> = Vec::new();
         if hidden_ok {
-            for p in &src.points { pts.push(p.position); }
+            for p in &src.points {
+                pts.push(p.position);
+                cols.push(p.color);
+            }
         } else {
             for (i, p) in src.points.iter().enumerate() {
-                if !hidden.contains(&i) { pts.push(p.position); }
+                if !hidden.contains(&i) {
+                    pts.push(p.position);
+                    cols.push(p.color);
+                }
             }
         }
-        pts
+        (pts, cols)
     }
 
     pub fn smooth_panel(&mut self, ctx: &egui::Context) {
@@ -54,6 +72,8 @@ impl App {
                 ui.separator();
                 ui.label("Степень сглаживания (Taubin, 1..10):");
                 ui.add(egui::Slider::new(&mut self.smooth_level, 1..=10).text("1..10"));
+                ui.label("Порог оболочки / отверстий (воксели):");
+                ui.add(egui::Slider::new(&mut self.smooth_iso_radius, 0.75..=1.60).text("0.75..1.60"));
                 ui.label("Толщина оболочки / заполнение (мм):");
                 ui.add(egui::DragValue::new(&mut self.smooth_inflate_mm).speed(0.2).clamp_range(0.0..=10.0));
                 ui.separator();
@@ -95,7 +115,7 @@ impl App {
                 if self.smooth_preview_ready {
                     ui.label(format!("Предпросмотр: {} треугольников", self.smooth_preview_mesh.len()));
                 }
-                ui.label(format!("Точек к обработке: {}", self.smooth_visible_points().len()));
+                ui.label(format!("Точек к обработке: {}", self.smooth_visible_count()));
             });
         if self.show_smooth_preview != prev_mesh_visible {
             self.smooth_preview_dirty = true;
@@ -109,12 +129,12 @@ impl App {
             self.say("Построение уже выполняется...");
             return;
         }
-        let pts = self.smooth_visible_points();
+        let (pts, cols) = self.smooth_visible_points_colored();
         if pts.len() < 50 { self.say("Слишком мало видимых точек для построения модели"); return; }
         let params = self.smooth_params();
         self.smooth_preview_rx = Some(self.spawn_bg_task("Построение предпросмотра STL...", move |ctx| {
             let t0 = Instant::now();
-            let res = build_smooth_model_ctx(&pts, &params, Some(ctx));
+            let res = build_smooth_model_ctx_colored(&pts, Some(cols.as_slice()), &params, Some(ctx));
             if res.tris.is_empty() {
                 return Err("Не удалось построить изоповерхность (попробуйте изменить сглаживание)".to_string());
             }
@@ -122,7 +142,7 @@ impl App {
             let msg = format!(
                 "Предпросмотр готов: {} треугольников, {:.1} × {:.1} × {:.1} мм, {:.1} с",
                 res.tris.len(), res.size_mm[0], res.size_mm[1], res.size_mm[2], dt);
-            Ok((res.tris, res.world_tris, res.size_mm, res.points_used, msg))
+            Ok((res.tris, res.world_tris, res.world_colors, res.size_mm, res.points_used, msg))
         }));
     }
 
