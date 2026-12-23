@@ -465,7 +465,7 @@ impl RenderState {
             verts.push(t.a);
             verts.push(t.b);
             verts.push(t.c);
-            let col = [0.35, 0.65, 0.95];
+            let col = [0.24, 0.23, 0.20];
             edges.push(LineVertex { start: t.a, end: t.b, color: col });
             edges.push(LineVertex { start: t.b, end: t.c, color: col });
             edges.push(LineVertex { start: t.c, end: t.a, color: col });

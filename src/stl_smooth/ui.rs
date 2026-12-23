@@ -36,7 +36,7 @@ impl App {
         let prev_mesh_visible = self.show_smooth_preview;
         let safe = crate::mobile_ui::window_safe_rect(ctx);
         let mobile = crate::mobile_ui::is_mobile(ctx);
-        let pos = if mobile { egui::pos2(safe.left() + 8.0, safe.top() + 8.0) } else { egui::pos2(360.0, 160.0) };
+        let pos = if mobile { egui::pos2(safe.left() + 8.0, safe.top() + 8.0) } else { egui::pos2(430.0, 120.0) };
         egui::Window::new("Гладкий STL (памятники / мосты)")
             .open(&mut open)
             .movable(true)

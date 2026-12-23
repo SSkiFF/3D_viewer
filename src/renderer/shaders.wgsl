@@ -124,9 +124,15 @@ fn vs_mesh(in: MeshIn) -> MeshOut {
 
 @fragment
 fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
-    // Подсветка граней по нормали, восстановленной из производных экрана.
+    // Нормаль грани из экранных производных и двухточечное освещение.
     let n = normalize(cross(dpdx(in.world), dpdy(in.world)));
-    let l = normalize(vec3<f32>(0.4, 0.65, 0.55));
-    let sh = 0.35 + 0.65 * clamp(abs(dot(n, l)), 0.0, 1.0);
-    return vec4<f32>(vec3<f32>(0.55, 0.74, 0.95) * sh, 1.0);
+    let key = normalize(vec3<f32>(0.5, 0.4, 0.8));
+    let fill = normalize(vec3<f32>(-0.4, -0.3, -0.5));
+    let ambient = 0.25;
+    let d1 = abs(dot(n, key));
+    let d2 = abs(dot(n, fill));
+    // Тёплый песочно-гипсовый базовый цвет модели.
+    let base = vec3<f32>(210.0, 205.0, 190.0) / 255.0;
+    let sh = ambient + 0.6 * d1 + 0.3 * d2;
+    return vec4<f32>(base * sh, 1.0);
 }

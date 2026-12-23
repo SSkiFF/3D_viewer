@@ -59,12 +59,11 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
     let total = nx * ny * nz;
     let plane = nx * ny;
 
-    // Этап А: тонкая оболочка. Радиус захвата минимальный, чтобы крылья,
-    // лапки и отверстия в них оставались ажурными.
-    let iso_radius = 1.1 + inflate_vox.clamp(0.0, 4.0);
+    // Чистое 3D-поле расстояний до видимых точек — без 2D-проекций,
+    // столбиков и агрессивного раздутия: так сохраняются ажурные крылья.
+    let iso_radius = 1.15 + inflate_vox.clamp(0.0, 4.0);
     let far = iso_radius * 3.0 + 2.0;
 
-    // Первичное поле: расстояние до ближайшей точки в локальном кубе R.
     let mut dist = vec![f32::INFINITY; total];
     const R: i32 = 3;
     for p in points {
@@ -113,111 +112,58 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
         }
     }
 
-    // Этап А: не более одного лёгкого прохода размытия поля, иначе тонкие
-    // крылья утолщаются и отверстия затягиваются. Гладкость даёт Taubin.
+    // Один лёгкий проход размытия: сохраняет тонкие крылья и отверстия.
     let smooth = smooth.clamp(1, 10);
-    let sigma = 0.55 + (smooth as f32 - 1.0) * 0.03;
+    let sigma = 0.55 + (smooth as f32 - 1.0) * 0.08;
     let kernel = gaussian_kernel(sigma);
-    for _ in 0..1 {
-        blur_axis(&mut dist, nx, ny, nz, 0, &kernel);
-        blur_axis(&mut dist, nx, ny, nz, 1, &kernel);
-        blur_axis(&mut dist, nx, ny, nz, 2, &kernel);
-    }
+    blur_axis(&mut dist, nx, ny, nz, 0, &kernel);
+    blur_axis(&mut dist, nx, ny, nz, 1, &kernel);
+    blur_axis(&mut dist, nx, ny, nz, 2, &kernel);
     for v in dist.iter_mut() {
         if *v > far {
             *v = far;
         }
     }
 
-    // Этап Б: 2D-контур постамента по нижней массивной части (55% высоты).
-    // Мелкие островки-камни на земле отбрасываются фильтром площади.
-    let ped_z = mn[2] + ext[2] * 0.55;
-    let mut ped = vec![0u8; nx * ny];
-    for p in points {
-        if p[2] > ped_z { continue; }
-        let fi = ((p[0] - origin[0]) / voxel).round();
-        let fj = ((p[1] - origin[1]) / voxel).round();
-        if fi < 0.0 || fj < 0.0 { continue; }
-        let i = fi as usize;
-        let j = fj as usize;
-        if i < nx && j < ny { ped[i + j * nx] = 1; }
-    }
-    let ped = remove_small_islands_2d(&ped, nx, ny, 15);
-    let pr = if smooth >= 5 { 4 } else { 3 };
-    let ped = erode_2d(&dilate_2d(&ped, nx, ny, pr), nx, ny, pr);
-    let ped = fill_holes_2d(&ped, nx, ny);
-
-    // Бинарная маска занятых вокселей.
+    // Заполняем только замкнутые внутренние полости (flood fill снаружи).
     let mut solid: Vec<u8> = dist.iter().map(|&v| if v <= iso_radius { 1 } else { 0 }).collect();
     clear_boundary(&mut solid, nx, ny, nz);
-
-    // Плоская подошва высотой 2 вокселя только внутри контура постамента.
-    let base_k = margin;
-    let foot_top_k = (base_k + 1).min(nz - 1);
-    for k in base_k..=foot_top_k {
-        for j in 0..ny {
-            for i in 0..nx {
-                if ped[i + j * nx] == 1 {
-                    solid[i + j * nx + k * plane] = 1;
-                }
-            }
+    fill_cavities(&mut solid, nx, ny, nz);
+    for idx in 0..total {
+        if solid[idx] == 1 && dist[idx] > iso_radius {
+            dist[idx] = 0.0;
         }
     }
 
-    // Монолит постамента: под очищенной крышкой тянем solid вниз до земли,
-    // но только внутри контура постамента (без столбиков из мелких камней).
-    fill_pedestal_plateau(&mut solid, &ped, nx, ny, nz, base_k);
-
-    // Замыкаем только внутренние полости, не трогая сквозные отверстия крыльев.
-    fill_cavities(&mut solid, nx, ny, nz);
-
-    // Пересчёт гладкого знакового поля расстояний от обновлённой маски.
-    let d_out = chamfer_distance(&solid, 1, nx, ny, nz);
-    let d_in = chamfer_distance(&solid, 0, nx, ny, nz);
-    let dclamp = iso_radius * 4.0 + 2.0;
-    let mut signed = vec![0.0f32; total];
-    for idx in 0..total {
-        let out = d_out[idx].min(dclamp);
-        let inn = d_in[idx].min(dclamp);
-        signed[idx] = out - inn;
-    }
-    let sigma2 = 0.5 + (smooth as f32 - 1.0) * 0.05;
-    let kernel2 = gaussian_kernel(sigma2);
-    let passes2 = if smooth >= 6 { 2 } else { 1 };
-    for _ in 0..passes2 {
-        blur_axis(&mut signed, nx, ny, nz, 0, &kernel2);
-        blur_axis(&mut signed, nx, ny, nz, 1, &kernel2);
-        blur_axis(&mut signed, nx, ny, nz, 2, &kernel2);
-    }
-
-    // Внешняя воздушная рамка: границы строго снаружи изоповерхности,
-    // поэтому Marching Cubes не упирается в край массива.
+    // Внешняя воздушная рамка: граничные слои строго снаружи изоповерхности,
+    // чтобы Marching Cubes гарантированно замкнул сетку.
     let air = iso_radius + 10.0;
     for k in 0..nz {
         for j in 0..ny {
-            signed[j * nx + k * plane] = air;
-            signed[(nx - 1) + j * nx + k * plane] = air;
+            dist[j * nx + k * plane] = air;
+            dist[(nx - 1) + j * nx + k * plane] = air;
         }
         for i in 0..nx {
-            signed[i + k * plane] = air;
-            signed[i + (ny - 1) * nx + k * plane] = air;
+            dist[i + k * plane] = air;
+            dist[i + (ny - 1) * nx + k * plane] = air;
         }
     }
     for j in 0..ny {
         for i in 0..nx {
-            signed[i + j * nx] = air;
-            signed[i + j * nx + (nz - 1) * plane] = air;
+            dist[i + j * nx] = air;
+            dist[i + j * nx + (nz - 1) * plane] = air;
         }
     }
 
     // Нормализация: 0.5 — изоповерхность, внутри > 0.5.
-    let inv = 0.5 / iso_radius.max(0.5);
-    for v in signed.iter_mut() {
-        *v = (0.5 - (*v * inv).clamp(-1.0, 1.0)).clamp(0.0, 1.0);
+    let scale = 0.5 / iso_radius.max(0.5);
+    for v in dist.iter_mut() {
+        *v = (0.5 + (iso_radius - *v) * scale).clamp(0.0, 1.0);
     }
 
-    Field3D { nx, ny, nz, data: signed, origin, voxel }
+    Field3D { nx, ny, nz, data: dist, origin, voxel }
 }
+
 
 fn clear_boundary(mask: &mut [u8], nx: usize, ny: usize, nz: usize) {
     let plane = nx * ny;

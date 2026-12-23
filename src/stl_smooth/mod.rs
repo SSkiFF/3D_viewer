@@ -71,6 +71,9 @@ pub fn build_smooth_model_ctx(points: &[[f32; 3]], params: &SmoothParams, ctx: O
     if tick(80) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
     tris = smoothing::taubin_smooth(&tris, params.smooth);
     if tick(95) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
+    // Кластеризация вершин ~0.7 вокселя + ремонт сетки: меньше треугольников,
+    // без вырожденных граней и оторванных осколков.
+    tris = smoothing::weld_and_optimize(&tris, field.voxel * 0.7);
     smoothing::ensure_outward_normals(&mut tris);
     if let Some(c) = &ctx { c.set(100); }
 
