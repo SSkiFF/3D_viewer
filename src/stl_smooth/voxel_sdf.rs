@@ -1,6 +1,6 @@
 /// Равномерная 3D-сетка. Значения нормализованы в 0..1, изоповерхность — 0.5:
-/// > 0.5 внутри оболочки, < 0.5 снаружи. Значение построено из физического
-/// расстояния до ближайшей точки облака (в вокселях).
+/// > 0.5 внутри, < 0.5 снаружи. Значение построено из знакового расстояния
+/// до границы маски (в вокселях).
 pub struct Field3D {
     pub nx: usize,
     pub ny: usize,
@@ -17,15 +17,11 @@ impl Field3D {
     }
 }
 
-/// Строит 3D-поле расстояний по видимым точкам облака.
+/// Строит поле расстояний по видимым точкам облака.
 ///
 /// `resolution` — число узлов по максимальной оси (128/192/256),
-/// `smooth` — степень сглаживания 1..10 (управляет числом проходов размытия),
+/// `smooth` — степень сглаживания 1..10,
 /// `inflate_vox` — добавка к радиусу оболочки в вокселях (0..4).
-///
-/// Ключевое отличие от старой версии: порог изоповерхности — это физический
-/// радиус оболочки, а не плотность точек. Поэтому разреженные верхние детали
-/// скульптуры обрастают замкнутой оболочкой так же, как плотный постамент.
 pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflate_vox: f32) -> Field3D {
     let res = resolution.clamp(32, 320);
     let margin = 4usize;
@@ -61,14 +57,14 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
         mn[2] - margin as f32 * voxel,
     ];
     let total = nx * ny * nz;
+    let plane = nx * ny;
 
     // Радиус оболочки в вокселях: одиночная точка обрастает замкнутым шаром
-    // диаметром ~2.3 вокселя (2 * 1.15) на любой детализации.
+    // диаметром ~2.3 вокселя на любой детализации.
     let iso_radius = 1.15 + inflate_vox.clamp(0.0, 4.0);
     let far = iso_radius * 3.0 + 2.0;
 
-    // Инициализируем бесконечностью и обновляем расстояния в локальном кубе
-    // вокруг каждой точки. O(N) независимо от локальной плотности точек.
+    // Первичное поле: расстояние до ближайшей точки в локальном кубе R.
     let mut dist = vec![f32::INFINITY; total];
     const R: i32 = 3;
     for p in points {
@@ -95,7 +91,7 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
                 }
                 let dy = jj as f32 - gy;
                 let dyz2 = dy * dy + dz2;
-                let row = (jj as usize) * nx + (kk as usize) * nx * ny;
+                let row = (jj as usize) * nx + (kk as usize) * plane;
                 for di in -R..=R {
                     let ii = ci + di;
                     if ii < 0 || ii >= nx as i32 {
@@ -111,16 +107,12 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
             }
         }
     }
-
-    // Насыщаем "бесконечность", чтобы размытие не тянуло шум из пустоты.
     for v in dist.iter_mut() {
         if *v > far {
             *v = far;
         }
     }
 
-    // Лёгкое размытие поля расстояний: 1 проход при малом сглаживании,
-    // 2 — при высоком. Сглаживает "шершавость" отдельных точек.
     let smooth = smooth.clamp(1, 10);
     let sigma = 0.55 + (smooth as f32 - 1.0) * 0.10;
     let kernel = gaussian_kernel(sigma);
@@ -136,8 +128,7 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
         }
     }
 
-    // 2D-контур подошвы: проекция всех точек на XY + морфологическое закрытие.
-    // Используется для аккуратного плоского низа только под объектом.
+    // 2D-контур подошвы: проекция точек на XY + морфологическое закрытие.
     let mut foot = vec![0u8; nx * ny];
     for p in points {
         let fi = ((p[0] - origin[0]) / voxel).round();
@@ -154,46 +145,365 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
     let foot_r = if smooth >= 4 { 3 } else { 2 };
     let foot = erode_2d(&dilate_2d(&foot, nx, ny, foot_r), nx, ny, foot_r);
 
-    // Плоская подошва: заливаем только воксели внутри контура подошвы,
-    // на нижней границе объекта, высотой 2 вокселя.
+    // Плоская подошва только внутри контура, высотой 2 вокселя.
     let base_k = margin;
-    let top_k = (base_k + 1).min(nz - 1);
-    for k in base_k..=top_k {
+    let foot_top_k = (base_k + 1).min(nz - 1);
+    for k in base_k..=foot_top_k {
         for j in 0..ny {
             for i in 0..nx {
                 if foot[i + j * nx] == 1 {
-                    dist[i + j * nx + k * nx * ny] = 0.0;
+                    dist[i + j * nx + k * plane] = 0.0;
                 }
             }
         }
     }
 
-    // Внешние границы сетки — всегда снаружи, чтобы Marching Cubes дал
-    // замкнутую (watertight) поверхность.
+    // Бинарная маска занятых вокселей.
+    let mut solid: Vec<u8> = dist.iter().map(|&v| if v <= iso_radius { 1 } else { 0 }).collect();
+    clear_boundary(&mut solid, nx, ny, nz);
+
+    // Шаг А: 3D-морфологическое закрытие — залечивает проломы в стенках
+    // постамента, но не заливает крупные отверстия в тонких крыльях.
+    let m_r = if smooth >= 4 { 3 } else { 2 };
+    let solid = erode_3d(&dilate_3d(&solid, nx, ny, nz, m_r), nx, ny, nz, m_r);
+    let mut solid = solid;
+    clear_boundary(&mut solid, nx, ny, nz);
+
+    // Шаг Б: заливка замкнутых полостей снаружи (flood fill).
+    fill_cavities(&mut solid, nx, ny, nz);
+
+    // Шаг Б (доп.): заполнение теневой зоны под козырьком постамента —
+    // в нижних 55% высоты, если в колонке есть крышка, тянем монолит вниз.
+    fill_pedestal_columns(&mut solid, nx, ny, nz, base_k);
+
+    // Пересчёт гладкого знакового поля расстояний от обновлённой маски.
+    let d_out = chamfer_distance(&solid, 1, nx, ny, nz);
+    let d_in = chamfer_distance(&solid, 0, nx, ny, nz);
+    let dclamp = iso_radius * 4.0 + 2.0;
+    let mut signed = vec![0.0f32; total];
+    for idx in 0..total {
+        let out = d_out[idx].min(dclamp);
+        let inn = d_in[idx].min(dclamp);
+        signed[idx] = out - inn;
+    }
+    let sigma2 = 0.5 + (smooth as f32 - 1.0) * 0.05;
+    let kernel2 = gaussian_kernel(sigma2);
+    let passes2 = if smooth >= 6 { 2 } else { 1 };
+    for _ in 0..passes2 {
+        blur_axis(&mut signed, nx, ny, nz, 0, &kernel2);
+        blur_axis(&mut signed, nx, ny, nz, 1, &kernel2);
+        blur_axis(&mut signed, nx, ny, nz, 2, &kernel2);
+    }
+
+    // Внешняя воздушная рамка: границы строго снаружи изоповерхности,
+    // поэтому Marching Cubes не упирается в край массива.
+    let air = iso_radius + 10.0;
     for k in 0..nz {
         for j in 0..ny {
-            dist[j * nx + k * nx * ny] = far;
-            dist[(nx - 1) + j * nx + k * nx * ny] = far;
+            signed[j * nx + k * plane] = air;
+            signed[(nx - 1) + j * nx + k * plane] = air;
         }
         for i in 0..nx {
-            dist[i + k * nx * ny] = far;
-            dist[i + (ny - 1) * nx + k * nx * ny] = far;
+            signed[i + k * plane] = air;
+            signed[i + (ny - 1) * nx + k * plane] = air;
         }
     }
     for j in 0..ny {
         for i in 0..nx {
-            dist[i + j * nx] = far;
-            dist[i + j * nx + (nz - 1) * nx * ny] = far;
+            signed[i + j * nx] = air;
+            signed[i + j * nx + (nz - 1) * plane] = air;
         }
     }
 
-    // Нормализация: 0.5 соответствует изоповерхности на расстоянии iso_radius.
-    let scale = 0.5 / iso_radius.max(0.5);
-    for v in dist.iter_mut() {
-        *v = (0.5 + (iso_radius - *v) * scale).clamp(0.0, 1.0);
+    // Нормализация: 0.5 — изоповерхность, внутри > 0.5.
+    let inv = 0.5 / iso_radius.max(0.5);
+    for v in signed.iter_mut() {
+        *v = (0.5 - (*v * inv).clamp(-1.0, 1.0)).clamp(0.0, 1.0);
     }
 
-    Field3D { nx, ny, nz, data: dist, origin, voxel }
+    Field3D { nx, ny, nz, data: signed, origin, voxel }
+}
+
+fn clear_boundary(mask: &mut [u8], nx: usize, ny: usize, nz: usize) {
+    let plane = nx * ny;
+    for k in 0..nz {
+        for j in 0..ny {
+            mask[j * nx + k * plane] = 0;
+            mask[(nx - 1) + j * nx + k * plane] = 0;
+        }
+        for i in 0..nx {
+            mask[i + k * plane] = 0;
+            mask[i + (ny - 1) * nx + k * plane] = 0;
+        }
+    }
+    for j in 0..ny {
+        for i in 0..nx {
+            mask[i + j * nx] = 0;
+            mask[i + j * nx + (nz - 1) * plane] = 0;
+        }
+    }
+}
+
+/// Заливает пустые воксели, недостижимые снаружи, — внутренние полости.
+fn fill_cavities(solid: &mut [u8], nx: usize, ny: usize, nz: usize) {
+    let total = nx * ny * nz;
+    let plane = nx * ny;
+    let mut outside = vec![0u8; total];
+    let mut stack: Vec<usize> = Vec::new();
+    let seed = |idx: usize, solid: &[u8], outside: &mut [u8], stack: &mut Vec<usize>| {
+        if solid[idx] == 0 && outside[idx] == 0 {
+            outside[idx] = 1;
+            stack.push(idx);
+        }
+    };
+    for k in 0..nz {
+        for j in 0..ny {
+            seed(j * nx + k * plane, &*solid, &mut outside, &mut stack);
+            seed((nx - 1) + j * nx + k * plane, &*solid, &mut outside, &mut stack);
+        }
+        for i in 0..nx {
+            seed(i + k * plane, &*solid, &mut outside, &mut stack);
+            seed(i + (ny - 1) * nx + k * plane, &*solid, &mut outside, &mut stack);
+        }
+    }
+    for j in 0..ny {
+        for i in 0..nx {
+            seed(i + j * nx, &*solid, &mut outside, &mut stack);
+            seed(i + j * nx + (nz - 1) * plane, &*solid, &mut outside, &mut stack);
+        }
+    }
+    while let Some(idx) = stack.pop() {
+        let i = idx % nx;
+        let j = (idx / nx) % ny;
+        let k = idx / plane;
+        let push = |ii: usize, jj: usize, kk: usize, outside: &mut [u8], stack: &mut Vec<usize>| {
+            let nidx = ii + jj * nx + kk * plane;
+            if solid[nidx] == 0 && outside[nidx] == 0 {
+                outside[nidx] = 1;
+                stack.push(nidx);
+            }
+        };
+        if i > 0 { push(i - 1, j, k, &mut outside, &mut stack); }
+        if i + 1 < nx { push(i + 1, j, k, &mut outside, &mut stack); }
+        if j > 0 { push(i, j - 1, k, &mut outside, &mut stack); }
+        if j + 1 < ny { push(i, j + 1, k, &mut outside, &mut stack); }
+        if k > 0 { push(i, j, k - 1, &mut outside, &mut stack); }
+        if k + 1 < nz { push(i, j, k + 1, &mut outside, &mut stack); }
+    }
+    for idx in 0..total {
+        if solid[idx] == 0 && outside[idx] == 0 {
+            solid[idx] = 1;
+        }
+    }
+}
+
+/// В нижних 55% высоты модели заполняет колонку от основания до верхней
+/// твёрдой «крышки», убирая теневую пустоту под козырьком постамента.
+fn fill_pedestal_columns(solid: &mut [u8], nx: usize, ny: usize, nz: usize, base_k: usize) {
+    let plane = nx * ny;
+    let top_limit = (base_k + ((nz - base_k) as f32 * 0.55) as usize).min(nz - 1);
+    for j in 0..ny {
+        for i in 0..nx {
+            let mut cap = None;
+            let mut k = top_limit;
+            loop {
+                if solid[i + j * nx + k * plane] == 1 {
+                    cap = Some(k);
+                    break;
+                }
+                if k == base_k {
+                    break;
+                }
+                k -= 1;
+            }
+            if let Some(kt) = cap {
+                for kk in base_k..kt {
+                    solid[i + j * nx + kk * plane] = 1;
+                }
+            }
+        }
+    }
+}
+
+fn dilate_3d(mask: &[u8], nx: usize, ny: usize, nz: usize, r: usize) -> Vec<u8> {
+    let mut a = mask.to_vec();
+    let mut b = vec![0u8; mask.len()];
+    for axis in 0..3 {
+        box_max_u8(&a, &mut b, nx, ny, nz, axis, r);
+        a.copy_from_slice(&b);
+    }
+    a
+}
+
+fn erode_3d(mask: &[u8], nx: usize, ny: usize, nz: usize, r: usize) -> Vec<u8> {
+    let mut a = mask.to_vec();
+    let mut b = vec![1u8; mask.len()];
+    for axis in 0..3 {
+        box_min_u8(&a, &mut b, nx, ny, nz, axis, r);
+        a.copy_from_slice(&b);
+    }
+    a
+}
+
+fn box_max_u8(src: &[u8], dst: &mut [u8], nx: usize, ny: usize, nz: usize, axis: usize, r: usize) {
+    let plane = nx * ny;
+    match axis {
+        0 => {
+            for k in 0..nz {
+                for j in 0..ny {
+                    let base = j * nx + k * plane;
+                    for i in 0..nx {
+                        let i0 = i.saturating_sub(r);
+                        let i1 = (i + r).min(nx - 1);
+                        let mut m = 0u8;
+                        for ii in i0..=i1 {
+                            m = m.max(src[base + ii]);
+                        }
+                        dst[base + i] = m;
+                    }
+                }
+            }
+        }
+        1 => {
+            for k in 0..nz {
+                for j in 0..ny {
+                    let j0 = j.saturating_sub(r);
+                    let j1 = (j + r).min(ny - 1);
+                    for i in 0..nx {
+                        let mut m = 0u8;
+                        for jj in j0..=j1 {
+                            m = m.max(src[i + jj * nx + k * plane]);
+                        }
+                        dst[i + j * nx + k * plane] = m;
+                    }
+                }
+            }
+        }
+        _ => {
+            for k in 0..nz {
+                let k0 = k.saturating_sub(r);
+                let k1 = (k + r).min(nz - 1);
+                for j in 0..ny {
+                    for i in 0..nx {
+                        let mut m = 0u8;
+                        for kk in k0..=k1 {
+                            m = m.max(src[i + j * nx + kk * plane]);
+                        }
+                        dst[i + j * nx + k * plane] = m;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn box_min_u8(src: &[u8], dst: &mut [u8], nx: usize, ny: usize, nz: usize, axis: usize, r: usize) {
+    let plane = nx * ny;
+    match axis {
+        0 => {
+            for k in 0..nz {
+                for j in 0..ny {
+                    let base = j * nx + k * plane;
+                    for i in 0..nx {
+                        let i0 = i.saturating_sub(r);
+                        let i1 = (i + r).min(nx - 1);
+                        let mut m = 1u8;
+                        for ii in i0..=i1 {
+                            m = m.min(src[base + ii]);
+                        }
+                        dst[base + i] = m;
+                    }
+                }
+            }
+        }
+        1 => {
+            for k in 0..nz {
+                for j in 0..ny {
+                    let j0 = j.saturating_sub(r);
+                    let j1 = (j + r).min(ny - 1);
+                    for i in 0..nx {
+                        let mut m = 1u8;
+                        for jj in j0..=j1 {
+                            m = m.min(src[i + jj * nx + k * plane]);
+                        }
+                        dst[i + j * nx + k * plane] = m;
+                    }
+                }
+            }
+        }
+        _ => {
+            for k in 0..nz {
+                let k0 = k.saturating_sub(r);
+                let k1 = (k + r).min(nz - 1);
+                for j in 0..ny {
+                    for i in 0..nx {
+                        let mut m = 1u8;
+                        for kk in k0..=k1 {
+                            m = m.min(src[i + j * nx + kk * plane]);
+                        }
+                        dst[i + j * nx + k * plane] = m;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Двухпроходный chamfer: расстояние от каждой ячейки до ближайшего вокселя,
+/// где mask == target. Веса 1, sqrt(2), sqrt(3).
+fn chamfer_distance(mask: &[u8], target: u8, nx: usize, ny: usize, nz: usize) -> Vec<f32> {
+    const INF: f32 = 1.0e20;
+    const NB: [(i32, i32, i32, f32); 13] = [
+        (-1, 0, 0, 1.0),
+        (-1, -1, 0, 1.41421356), (-1, 1, 0, 1.41421356),
+        (-1, 0, -1, 1.41421356), (-1, 0, 1, 1.41421356),
+        (-1, -1, -1, 1.73205081), (-1, -1, 1, 1.73205081),
+        (-1, 1, -1, 1.73205081), (-1, 1, 1, 1.73205081),
+        (0, -1, 0, 1.0),
+        (0, -1, -1, 1.41421356), (0, -1, 1, 1.41421356),
+        (0, 0, -1, 1.0),
+    ];
+    let plane = nx * ny;
+    let total = plane * nz;
+    let mut d = vec![INF; total];
+    for idx in 0..total {
+        if mask[idx] == target {
+            d[idx] = 0.0;
+        }
+    }
+    let relax = |d: &mut [f32], i: usize, j: usize, k: usize, dx: i32, dy: i32, dz: i32, w: f32| {
+        let ii = i as i32 + dx;
+        let jj = j as i32 + dy;
+        let kk = k as i32 + dz;
+        if ii < 0 || jj < 0 || kk < 0 || ii >= nx as i32 || jj >= ny as i32 || kk >= nz as i32 {
+            return;
+        }
+        let nidx = ii as usize + jj as usize * nx + kk as usize * plane;
+        let cand = d[nidx] + w;
+        let idx = i + j * nx + k * plane;
+        if cand < d[idx] {
+            d[idx] = cand;
+        }
+    };
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                for &(dx, dy, dz, w) in NB.iter() {
+                    relax(&mut d, i, j, k, dx, dy, dz, w);
+                }
+            }
+        }
+    }
+    for k in (0..nz).rev() {
+        for j in (0..ny).rev() {
+            for i in (0..nx).rev() {
+                for &(dx, dy, dz, w) in NB.iter() {
+                    relax(&mut d, i, j, k, -dx, -dy, -dz, w);
+                }
+            }
+        }
+    }
+    d
 }
 
 fn gaussian_kernel(sigma: f32) -> Vec<f32> {
@@ -214,12 +524,13 @@ fn gaussian_kernel(sigma: f32) -> Vec<f32> {
 
 fn blur_axis(field: &mut [f32], nx: usize, ny: usize, nz: usize, axis: usize, kernel: &[f32]) {
     let radius = (kernel.len() / 2) as i32;
+    let plane = nx * ny;
     let mut out = field.to_vec();
     match axis {
         0 => {
             for k in 0..nz {
                 for j in 0..ny {
-                    let base = j * nx + k * nx * ny;
+                    let base = j * nx + k * plane;
                     for i in 0..nx {
                         let mut acc = 0.0f32;
                         for (ki, &w) in kernel.iter().enumerate() {
@@ -244,9 +555,9 @@ fn blur_axis(field: &mut [f32], nx: usize, ny: usize, nz: usize, axis: usize, ke
                             if jj < 0 || jj >= ny as i32 {
                                 continue;
                             }
-                            acc += field[i + jj as usize * nx + k * nx * ny] * w;
+                            acc += field[i + jj as usize * nx + k * plane] * w;
                         }
-                        out[i + j * nx + k * nx * ny] = acc;
+                        out[i + j * nx + k * plane] = acc;
                     }
                 }
             }
@@ -261,9 +572,9 @@ fn blur_axis(field: &mut [f32], nx: usize, ny: usize, nz: usize, axis: usize, ke
                             if kk < 0 || kk >= nz as i32 {
                                 continue;
                             }
-                            acc += field[i + j * nx + kk as usize * nx * ny] * w;
+                            acc += field[i + j * nx + kk as usize * plane] * w;
                         }
-                        out[i + j * nx + k * nx * ny] = acc;
+                        out[i + j * nx + k * plane] = acc;
                     }
                 }
             }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use glam::Vec3;
 use super::mc_tables::{EDGE_TABLE, TRI_TABLE};
 use super::voxel_sdf::Field3D;
@@ -5,12 +6,16 @@ use crate::stl_walls::mesh::Tri;
 
 /// Классический Marching Cubes: извлекает замкнутую треугольную сетку
 /// по изоповерхности `iso` из поля `field`.
-/// Возвращает треугольники в координатах поля (локальные метры от origin).
+///
+/// Вершины свариваются через общую хэш-таблицу рёбер воксельной сетки,
+/// поэтому соседние треугольники используют одни и те же координаты и не
+/// образуют микро-щелей. Мелкие висячие островки отбрасываются.
 pub fn extract(field: &Field3D, iso: f32) -> Vec<Tri> {
     let (nx, ny, nz) = (field.nx, field.ny, field.nz);
-    let mut tris: Vec<Tri> = Vec::new();
-    // Кэш рёбер: ключ — узел + направление ребра (0=X,1=Y,2=Z).
-    let mut edge_cache: std::collections::HashMap<u64, Vec3> = std::collections::HashMap::new();
+    let mut verts: Vec<Vec3> = Vec::new();
+    // Ключ ребра: ((x, y, z), edge_axis) -> индекс вершины.
+    let mut edge_index: HashMap<u64, u32> = HashMap::new();
+    let mut faces: Vec<[u32; 3]> = Vec::new();
 
     let node_pos = |i: usize, j: usize, k: usize| -> Vec3 {
         Vec3::new(
@@ -20,19 +25,16 @@ pub fn extract(field: &Field3D, iso: f32) -> Vec<Tri> {
         )
     };
 
-    // Порядок углов куба (стандартная таблица MC):
     // 0:(0,0,0) 1:(1,0,0) 2:(1,1,0) 3:(0,1,0) 4:(0,0,1) 5:(1,0,1) 6:(1,1,1) 7:(0,1,1)
     const CORNERS: [(usize, usize, usize); 8] = [
         (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
         (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1),
     ];
-    // Рёбра куба: (угол A, угол B).
     const EDGES: [(usize, usize); 12] = [
         (0, 1), (1, 2), (2, 3), (3, 0),
         (4, 5), (5, 6), (6, 7), (7, 4),
         (0, 4), (1, 5), (2, 6), (3, 7),
     ];
-    // Направление ребра для кэширования: 0=X, 1=Y, 2=Z.
     const EDGE_DIR: [u8; 12] = [0, 1, 0, 1, 0, 1, 0, 1, 2, 2, 2, 2];
 
     let edge_key = |gi: usize, gj: usize, gk: usize, dir: u8| -> u64 {
@@ -65,60 +67,109 @@ pub fn extract(field: &Field3D, iso: f32) -> Vec<Tri> {
                 let edge_bits = EDGE_TABLE[cube_index];
                 if edge_bits == 0 { continue; }
 
-                let mut local_pos: [Vec3; 12] = [Vec3::ZERO; 12];
+                let mut local_idx: [u32; 12] = [u32::MAX; 12];
                 for e in 0..12 {
                     if edge_bits & (1 << e) == 0 { continue; }
                     let (a, b) = EDGES[e];
-                    // Глобальный ключ ребра — по минимальному из двух узлов.
                     let (gi, gj, gk) = if (ci[a], cj[a], ck[a]) <= (ci[b], cj[b], ck[b]) {
                         (ci[a], cj[a], ck[a])
                     } else {
                         (ci[b], cj[b], ck[b])
                     };
                     let key = edge_key(gi, gj, gk, EDGE_DIR[e]);
-                    let pos = if let Some(&p) = edge_cache.get(&key) {
-                        p
+                    let vi = if let Some(&vi) = edge_index.get(&key) {
+                        vi
                     } else {
                         let pa = node_pos(ci[a], cj[a], ck[a]);
                         let pb = node_pos(ci[b], cj[b], ck[b]);
                         let p = interp(pa, pb, vals[a], vals[b]);
-                        edge_cache.insert(key, p);
-                        p
+                        let vi = verts.len() as u32;
+                        verts.push(p);
+                        edge_index.insert(key, vi);
+                        vi
                     };
-                    local_pos[e] = pos;
+                    local_idx[e] = vi;
                 }
 
                 let row = &TRI_TABLE[cube_index];
                 let mut t = 0usize;
                 while t + 2 < row.len() && row[t] >= 0 && row[t + 1] >= 0 && row[t + 2] >= 0 {
-                    let e0 = row[t] as usize;
-                    let e1 = row[t + 1] as usize;
-                    let e2 = row[t + 2] as usize;
-                    let a = local_pos[e0];
-                    let b = local_pos[e1];
-                    let c = local_pos[e2];
-                    // Ориентация: нормаль должна указывать наружу (в сторону меньших значений поля,
-                    // т.к. внутри field > iso). Для конфигурации MC по умолчанию (внутри > iso)
-                    // грани ориентированы правильно; проверяем и при необходимости меняем порядок.
+                    let i0 = local_idx[row[t] as usize];
+                    let i1 = local_idx[row[t + 1] as usize];
+                    let i2 = local_idx[row[t + 2] as usize];
+                    let a = verts[i0 as usize];
+                    let b = verts[i1 as usize];
+                    let c = verts[i2 as usize];
                     let n = (b - a).cross(c - a);
                     if n.length_squared() > 1e-16 {
                         let center = (a + b + c) / 3.0;
-                        // Градиент поля = внутрь; внешняя нормаль противоположна градиенту.
+                        // Градиент поля = внутрь; внешняя нормаль противоположна.
                         let grad = field_gradient(field, center);
-                        let tri = if n.dot(grad) > 0.0 {
-                            // Нормаль совпадает с градиентом (внутрь) — разворачиваем.
-                            Tri { a: [a.x, a.y, a.z], b: [c.x, c.y, c.z], c: [b.x, b.y, b.z] }
+                        if n.dot(grad) > 0.0 {
+                            faces.push([i0, i2, i1]);
                         } else {
-                            Tri { a: [a.x, a.y, a.z], b: [b.x, b.y, b.z], c: [c.x, c.y, c.z] }
-                        };
-                        tris.push(tri);
+                            faces.push([i0, i1, i2]);
+                        }
                     }
                     t += 3;
                 }
             }
         }
     }
-    tris
+
+    keep_main_components(verts, faces)
+}
+
+/// Оставляет главную связную компоненту и крупные детали, отбрасывая
+/// висячие островки меньше 30 треугольников.
+fn keep_main_components(verts: Vec<Vec3>, faces: Vec<[u32; 3]>) -> Vec<Tri> {
+    if faces.is_empty() {
+        return Vec::new();
+    }
+    let nv = verts.len();
+    let mut parent: Vec<u32> = (0..nv as u32).collect();
+    for f in &faces {
+        uf_union(&mut parent, f[0], f[1]);
+        uf_union(&mut parent, f[1], f[2]);
+    }
+    let mut counts: HashMap<u32, usize> = HashMap::new();
+    let mut roots: Vec<u32> = Vec::with_capacity(faces.len());
+    for f in &faces {
+        let r = uf_find(&mut parent, f[0]);
+        *counts.entry(r).or_insert(0) += 1;
+        roots.push(r);
+    }
+    let largest = counts.iter().max_by_key(|(_, &c)| c).map(|(&r, _)| r).unwrap_or(0);
+
+    let mut out: Vec<Tri> = Vec::with_capacity(faces.len());
+    for (f, &r) in faces.iter().zip(roots.iter()) {
+        let c = counts.get(&r).copied().unwrap_or(0);
+        if c >= 30 || r == largest {
+            out.push(Tri {
+                a: [verts[f[0] as usize].x, verts[f[0] as usize].y, verts[f[0] as usize].z],
+                b: [verts[f[1] as usize].x, verts[f[1] as usize].y, verts[f[1] as usize].z],
+                c: [verts[f[2] as usize].x, verts[f[2] as usize].y, verts[f[2] as usize].z],
+            });
+        }
+    }
+    out
+}
+
+fn uf_find(parent: &mut [u32], mut x: u32) -> u32 {
+    while parent[x as usize] != x {
+        let p = parent[x as usize];
+        parent[x as usize] = parent[p as usize];
+        x = p;
+    }
+    x
+}
+
+fn uf_union(parent: &mut [u32], a: u32, b: u32) {
+    let ra = uf_find(parent, a);
+    let rb = uf_find(parent, b);
+    if ra != rb {
+        parent[ra as usize] = rb;
+    }
 }
 
 fn field_gradient(field: &Field3D, p: Vec3) -> Vec3 {
