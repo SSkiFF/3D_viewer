@@ -158,8 +158,8 @@ pub fn build_smooth_model_ctx_colored(
 }
 
 /// Многомасштабный перенос цвета из облака точек на все вершины сетки.
-/// 3D-хэш с шагом ~3 вокселя, расширяющийся поиск (1/2/4/8 ячеек),
-/// взвешивание 1/(dist+1e-4) и запасной ближайший цвет из прореженного списка.
+/// Хранит реальные точки в 3D-хэше и смешивает несколько ближайших цветов,
+/// поэтому мелкие цветовые пятна не размываются в однотонную «кашу».
 fn sample_triangle_colors(tris: &[Tri], points: &[[f32; 3]], colors: Option<&[[f32; 3]]>) -> Vec<[f32; 3]> {
     let default = [0.843f32, 0.824, 0.784];
     let mut out = vec![default; tris.len() * 3];
@@ -170,6 +170,14 @@ fn sample_triangle_colors(tris: &[Tri], points: &[[f32; 3]], colors: Option<&[[f
         if c[0].max(c[1]).max(c[2]) > 1.5 { for k in 0..3 { c[k] /= 255.0; } }
         c
     };
+    let vivid = |c: [f32; 3]| -> [f32; 3] {
+        let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let mut o = [0.0f32; 3];
+        for k in 0..3 {
+            o[k] = ((l + (c[k] - l) * 1.45) * 1.16).clamp(0.0, 1.0);
+        }
+        o
+    };
 
     let mut mn = [f32::MAX; 3];
     let mut mx = [f32::MIN; 3];
@@ -177,17 +185,17 @@ fn sample_triangle_colors(tris: &[Tri], points: &[[f32; 3]], colors: Option<&[[f
         for k in 0..3 { mn[k] = mn[k].min(p[k]); mx[k] = mx[k].max(p[k]); }
     }
     let max_ext = (mx[0] - mn[0]).max(mx[1] - mn[1]).max(mx[2] - mn[2]).max(1e-6);
-    let cell = (max_ext / 64.0).max(1e-6);
+    let cell = (max_ext / 96.0).max(1e-6);
     let key = |p: [f32; 3]| -> (i32, i32, i32) {
         (((p[0] - mn[0]) / cell).floor() as i32,
          ((p[1] - mn[1]) / cell).floor() as i32,
          ((p[2] - mn[2]) / cell).floor() as i32)
     };
-    let mut grid: HashMap<(i32, i32, i32), [f32; 4]> = HashMap::new();
+    const CAP: usize = 8;
+    let mut grid: HashMap<(i32, i32, i32), Vec<([f32; 3], [f32; 3])>> = HashMap::new();
     for (p, c) in points.iter().zip(cols.iter()) {
-        let e = grid.entry(key(*p)).or_insert([0.0; 4]);
-        let c = norm(*c);
-        e[0] += c[0]; e[1] += c[1]; e[2] += c[2]; e[3] += 1.0;
+        let e = grid.entry(key(*p)).or_default();
+        if e.len() < CAP { e.push((*p, norm(*c))); }
     }
     let step = (points.len() / 20_000).max(1);
     let fallback: Vec<([f32; 3], [f32; 3])> = points.iter().zip(cols.iter())
@@ -196,33 +204,48 @@ fn sample_triangle_colors(tris: &[Tri], points: &[[f32; 3]], colors: Option<&[[f
     let sample = |p: [f32; 3]| -> [f32; 3] {
         let (ki, kj, kk) = key(p);
         for &r in &[1i32, 2, 4, 8] {
-            let mut acc = [0.0f32; 3];
-            let mut wsum = 0.0f32;
+            let mut bd = [f32::MAX; 6];
+            let mut bc = [[0.0f32; 3]; 6];
+            let mut found = false;
             for dk in -r..=r {
                 for dj in -r..=r {
                     for di in -r..=r {
-                        if let Some(e) = grid.get(&(ki + di, kj + dj, kk + dk)) {
-                            let n = e[3].max(1.0);
-                            let col = norm([e[0] / n, e[1] / n, e[2] / n]);
-                            let w = 1.0 / ((di * di + dj * dj + dk * dk) as f32 + 1e-4);
-                            acc[0] += col[0] * w; acc[1] += col[1] * w; acc[2] += col[2] * w;
-                            wsum += w;
+                        if let Some(list) = grid.get(&(ki + di, kj + dj, kk + dk)) {
+                            for (q, c) in list {
+                                let d2 = (q[0] - p[0]).powi(2)
+                                    + (q[1] - p[1]).powi(2)
+                                    + (q[2] - p[2]).powi(2);
+                                let mut pos = 6;
+                                for i in 0..6 { if d2 < bd[i] { pos = i; break; } }
+                                if pos < 6 {
+                                    for j in (pos + 1..6).rev() { bd[j] = bd[j - 1]; bc[j] = bc[j - 1]; }
+                                    bd[pos] = d2; bc[pos] = *c;
+                                    found = true;
+                                }
+                            }
                         }
                     }
                 }
             }
-            if wsum > 1e-6 {
-                return [acc[0] / wsum, acc[1] / wsum, acc[2] / wsum];
+            if found {
+                let mut acc = [0.0f32; 3];
+                let mut ws = 0.0f32;
+                for i in 0..6 {
+                    if bd[i] == f32::MAX { break; }
+                    let w = 1.0 / (bd[i].sqrt() + 1e-4);
+                    acc[0] += bc[i][0] * w; acc[1] += bc[i][1] * w; acc[2] += bc[i][2] * w;
+                    ws += w;
+                }
+                return vivid([acc[0] / ws, acc[1] / ws, acc[2] / ws]);
             }
         }
-        // Гарантия цвета: ближайшая точка из прореженного облака.
         let mut best = default;
         let mut best_d = f32::MAX;
         for (q, c) in &fallback {
             let d = (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2);
             if d < best_d { best_d = d; best = *c; }
         }
-        best
+        vivid(best)
     };
     for (ti, t) in tris.iter().enumerate() {
         for (vi, p) in [t.a, t.b, t.c].iter().enumerate() {

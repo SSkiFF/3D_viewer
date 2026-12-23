@@ -1320,6 +1320,10 @@ impl App {
                             self.smooth_preview_ready = !self.smooth_preview_mesh.is_empty();
                             self.smooth_open_edges = open;
                             self.selected_triangles.clear();
+                            self.select_state = SelectState::None;
+                            self.select_preview = None;
+                            self.select_preview_dirty = true;
+                            self.select_line_dirty = true;
                             self.smooth_preview_dirty = true;
                             self.say(format!("Заплатка встроена, открытых рёбер: {}", open));
                         }

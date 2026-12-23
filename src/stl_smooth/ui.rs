@@ -1,7 +1,7 @@
 use std::time::Instant;
 use std::io::Write;
 use std::collections::HashSet;
-use crate::app::{App, SelectMode};
+use crate::app::{App, SelectMode, Tool};
 use crate::stl_walls::mesh::Tri;
 use super::{build_smooth_model_ctx_colored, scale_mm_per_meter, SmoothParams, repair, mesh_select};
 
@@ -156,6 +156,8 @@ impl App {
                 let auto_changed = ui.checkbox(&mut self.smooth_auto_stitch,
                     "🪡 Встраивать заплатку (выделите дыру рамкой или полилинией)").changed();
                 if auto_changed && self.smooth_auto_stitch {
+                    self.tool = Tool::Select;
+                    self.select_cancel();
                     self.set_select_mode(SelectMode::Polyline);
                 }
                 if auto_changed && self.smooth_auto_stitch && self.selection_region().is_some()
@@ -168,7 +170,10 @@ impl App {
                         let mut m = self.select_mode;
                         ui.radio_value(&mut m, SelectMode::Polyline, "Полилиния");
                         ui.radio_value(&mut m, SelectMode::Frame, "Рамка");
-                        if m != self.select_mode { self.set_select_mode(m); }
+                        if m != self.select_mode {
+                            self.tool = Tool::Select;
+                            self.set_select_mode(m);
+                        }
                     });
                     ui.label("Обведите дыру — заплатка встроится сразу.");
                 }
