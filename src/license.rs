@@ -277,6 +277,24 @@ mod imp {
 
 #[cfg(target_os = "windows")]
 impl LicenseState {
+    /// Состояние без проверки триала (ветка keygen — утилита не лицензируется).
+    pub fn unrestricted() -> Self {
+        Self {
+            phase: Phase::Licensed,
+            hwid: "KEYGEN".into(),
+            days_left: 0,
+            message: String::new(),
+            key_input: String::new(),
+            error: None,
+            show: false,
+            expires_at: 0,
+            first_run: 0,
+            last_seen: 0,
+            key: String::new(),
+            rollback: false,
+        }
+    }
+
     pub fn init() -> Self {
         let hwid = imp::hardware_id();
         let mut s = Self {
@@ -421,6 +439,10 @@ impl LicenseState {
             show: false,
             expires_at: 0,
         }
+    }
+
+    pub fn unrestricted() -> Self {
+        Self::init()
     }
 
     pub fn activate(&mut self) {

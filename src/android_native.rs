@@ -67,6 +67,50 @@ pub fn keep_screen_on() {
 #[cfg(not(target_os = "android"))]
 pub fn keep_screen_on() {}
 
+/// Чтение системного буфера обмена (для кнопки «Вставить из буфера»).
+#[cfg(target_os = "android")]
+pub fn read_clipboard() -> Option<String> {
+    use jni::objects::{JString, JValue};
+    let mut out: Option<String> = None;
+    with_env(|env, activity| {
+        if had_exception(env) { return; }
+        let Ok(name) = env.new_string("clipboard") else { return; };
+        let Ok(svc) = env.call_method(
+            activity,
+            "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            &[JValue::from(&name)],
+        ) else { let _ = env.exception_clear(); return; };
+        if had_exception(env) { return; }
+        let Ok(cm) = svc.l() else { return; };
+        let Ok(clip) = env.call_method(&cm, "getPrimaryClip", "()Landroid/content/ClipData;", &[]) else {
+            let _ = env.exception_clear(); return;
+        };
+        if had_exception(env) { return; }
+        let Ok(clip) = clip.l() else { return; };
+        let Ok(count) = env.call_method(&clip, "getItemCount", "()I", &[]) else { return; };
+        let Ok(count) = count.i() else { return; };
+        if count <= 0 { return; }
+        let Ok(item) = env.call_method(&clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", &[JValue::from(0i32)]) else { return; };
+        let Ok(item) = item.l() else { return; };
+        let Ok(text) = env.call_method(&item, "getText", "()Ljava/lang/CharSequence;", &[]) else { return; };
+        if had_exception(env) { return; }
+        let Ok(text) = text.l() else { return; };
+        let Ok(text) = env.call_method(&text, "toString", "()Ljava/lang/String;", &[]) else { return; };
+        let Ok(text) = text.l() else { return; };
+        let text = JString::from(text);
+        let value = match env.get_string(&text) {
+            Ok(rust) => Some(rust.to_string_lossy().into_owned()),
+            Err(_) => None,
+        };
+        if let Some(v) = value { out = Some(v); }
+    });
+    out
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn read_clipboard() -> Option<String> { None }
+
 /// Безопасный (с защитой от исключений) запрос доступа к файлам; вызывается
 /// спустя несколько секунд после первого кадра либо по кнопке в проводнике.
 #[cfg(target_os = "android")]

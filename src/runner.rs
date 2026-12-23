@@ -121,7 +121,7 @@ impl State {
         if self.window.is_some() { return; }
         let attrs = Window::default_attributes()
             .with_title(format!(
-                "3D Point Cloud Viewer v{} ({} от {})",
+                "Keygen — генератор ключей v{} ({} от {})",
                 env!("CARGO_PKG_VERSION"), env!("BUILD_NUMBER"), env!("BUILD_DATE")
             ))
             .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));

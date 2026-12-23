@@ -336,7 +336,7 @@ impl App {
             classify_params: crate::tools::classify::ClassifyParams::default(),
             show_classify_settings: false,
             view_yaw: 0.7, view_pitch: 0.5, pending_removals: Vec::new(),
-            show_splash: true, splash_start: Some(Instant::now()),
+            show_splash: false, splash_start: None,
             show_polyline_menu: false, polyline_menu_pos: None,
             seg_processing: false, seg_result: None, seg_rx: None,
             seg_tolerance: 0.03, seg_merge_gap: 3.0, seg_corner_gap: 1.5,
@@ -392,7 +392,7 @@ impl App {
             stl_rx: None,
             walls_rx: None,
             georef: georef::GeorefState::default(),
-            license: crate::license::LicenseState::init(),
+            license: crate::license::LicenseState::unrestricted(),
         }
     }
 
