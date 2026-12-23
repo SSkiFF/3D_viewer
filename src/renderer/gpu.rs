@@ -12,6 +12,16 @@ use std::sync::Arc;
 const GRID: usize = 24;
 const UPLOAD_CELLS_PER_FRAME: usize = 10;
 
+/// Жёсткий лимит одновременно нарисованных точек на Android: телефон
+/// не тянет больше, поэтому детализация растёт при приближении (ближние
+/// тайлы идут с полным шагом, дальние разрежаются), а суммарно не больше 1.5 млн.
+pub const ANDROID_DISPLAY_LIMIT: f32 = 1_500_000.0;
+
+/// Лимит показа точек для текущей платформы.
+fn display_limit() -> f32 {
+    if cfg!(target_os = "android") { ANDROID_DISPLAY_LIMIT } else { f32::INFINITY }
+}
+
 pub struct TilePlan { cells: Vec<Vec<u32>> }
 
 pub fn plan_tiles(points: &[Point], min: Vec3, max: Vec3) -> TilePlan {
@@ -297,7 +307,7 @@ impl RenderState {
             point_pipeline, line_pipeline,
             uniform_buffer, uniform_bind_group, depth_texture,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
-            budget: 6_000_000.0,
+            budget: 6_000_000.0f32.min(display_limit()),
             selection_chunks: Vec::new(),
             wall_line: None, measure_line: None,
             section_line: None, section_preview_line: None,
@@ -309,7 +319,9 @@ impl RenderState {
         }
     }
 
-    pub fn set_budget(&mut self, b: f32) { self.budget = b.clamp(4_000_000.0, 500_000_000.0); }
+    pub fn set_budget(&mut self, b: f32) {
+        self.budget = b.clamp(4_000_000.0, 500_000_000.0).min(display_limit());
+    }
 
     /// Пересоздаёт wgpu surface из актуального окна (после сворачивания/потери поверхности)
     /// и применяет текущий конфиг (формат/размер).
@@ -569,9 +581,13 @@ impl RenderState {
                 list.push((ci, ti, d0, t.count));
             }
         }
-        let m = if total0 < 4_000_000.0 { 4_000_000.0 / total0.max(1.0) }
-        else if total0 > self.budget { self.budget / total0 }
-        else { 1.0 };
+        // На Android self.budget уже ограничен 1.5 млн: ближние тайлы получают
+        // полный шаг, дальние разрежаются, суммарно не больше лимита.
+        let budget = self.budget.min(display_limit());
+        let target = 4_000_000.0f32.min(budget);
+        let m = if total0 <= 0.0 { 1.0 }
+        else if total0 > budget { budget / total0 }
+        else { (target / total0).max(1.0) };
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: Some("enc") });
         let mut shown: u64 = 0;
         {
@@ -591,9 +607,12 @@ impl RenderState {
             rp.set_pipeline(&self.point_pipeline);
             rp.set_bind_group(0, &self.uniform_bind_group, &[]);
             rp.set_vertex_buffer(0, self.quad_corner_buffer.slice(..));
+            let limit: u64 = budget.max(1.0) as u64;
             for (ci, ti, d0, count) in &list {
+                let remaining = limit.saturating_sub(shown).min(u32::MAX as u64) as u32;
+                if remaining == 0 { break; }
                 let d = (d0 * m).min(1.0);
-                let n = ((*count as f32 * d) as u32).min(*count).max(1);
+                let n = ((*count as f32 * d) as u32).min(*count).max(1).min(remaining);
                 rp.set_vertex_buffer(1, self.tiles[*ci][*ti].buffer.slice(..));
                 rp.draw(0..4, 0..n);
                 shown += n as u64;
