@@ -464,7 +464,7 @@ impl RenderState {
     }
 
     /// Загружает сетку предпросмотра (мировые координаты) для отрисовки.
-    pub fn set_preview_mesh(&mut self, tris: &[Tri], colors: &[[f32; 3]]) {
+    pub fn set_preview_mesh(&mut self, tris: &[Tri], colors: &[[f32; 3]], contour: &[[f32; 3]]) {
         if tris.is_empty() {
             self.preview_mesh = None;
             self.preview_edges = None;
@@ -482,6 +482,10 @@ impl RenderState {
             edges.push(LineVertex { start: t.a, end: t.b, color: col });
             edges.push(LineVertex { start: t.b, end: t.c, color: col });
             edges.push(LineVertex { start: t.c, end: t.a, color: col });
+        }
+        let bright = [1.0f32, 0.75, 0.08];
+        for w in contour.windows(2) {
+            edges.push(LineVertex { start: w[0], end: w[1], color: bright });
         }
         let mb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("preview_mesh"), contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::VERTEX,

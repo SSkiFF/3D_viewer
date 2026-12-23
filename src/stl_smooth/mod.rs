@@ -2,6 +2,7 @@ pub mod voxel_sdf;
 pub mod marching_cubes;
 pub mod smoothing;
 pub mod ui;
+pub mod wall_patch;
 mod mc_tables;
 
 use std::collections::HashMap;
@@ -42,6 +43,9 @@ pub struct SmoothResult {
     pub world_tris: Vec<Tri>,
     /// Цвет каждой грани в мировых координатах (RGB 0..1).
     pub world_colors: Vec<[f32; 3]>,
+    /// Коэффициент world -> мм и смещение локального нуля (мм).
+    pub world_to_mm: f32,
+    pub offset_mm: [f32; 3],
     pub size_mm: [f32; 3],
     pub points_used: usize,
 }
@@ -79,13 +83,13 @@ pub fn build_smooth_model_ctx_colored(
     let tick = |p: u8| -> bool {
         ctx.as_ref().map(|c| c.tick(p)).unwrap_or(false)
     };
-    if tick(5) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
+    if tick(5) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), world_to_mm: 1.0, offset_mm: [0.0; 3], size_mm: [0.0; 3], points_used: 0 }; }
     let field = voxel_sdf::build_field(points, params.resolution, params.smooth, inflate_vox, params.iso_radius);
-    if tick(55) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
+    if tick(55) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), world_to_mm: 1.0, offset_mm: [0.0; 3], size_mm: [0.0; 3], points_used: 0 }; }
     let mut tris = marching_cubes::extract(&field, 0.5);
-    if tick(80) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
+    if tick(80) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), world_to_mm: 1.0, offset_mm: [0.0; 3], size_mm: [0.0; 3], points_used: 0 }; }
     tris = smoothing::taubin_smooth(&tris, params.smooth);
-    if tick(95) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
+    if tick(95) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), world_to_mm: 1.0, offset_mm: [0.0; 3], size_mm: [0.0; 3], points_used: 0 }; }
     // Кластеризация вершин ~0.7 вокселя + ремонт сетки: меньше треугольников,
     // без вырожденных граней и оторванных осколков.
     tris = smoothing::weld_and_optimize(&tris, field.voxel * 0.7);
@@ -98,6 +102,7 @@ pub fn build_smooth_model_ctx_colored(
 
     // Перевод в мм выбранным масштабом.
     let mut s = params.mm_per_meter.max(1e-6);
+    let mut s_total = s;
     if s != 1.0 {
         for t in tris.iter_mut() {
             for p in [&mut t.a, &mut t.b, &mut t.c] {
@@ -119,6 +124,7 @@ pub fn build_smooth_model_ctx_colored(
         };
         if cur_max > 1e-6 {
             let k = params.target_mm / cur_max;
+            s_total *= k;
             for t in tris.iter_mut() {
                 for p in [&mut t.a, &mut t.b, &mut t.c] {
                     p[0] *= k; p[1] *= k; p[2] *= k;
@@ -142,7 +148,7 @@ pub fn build_smooth_model_ctx_colored(
     }
     let size_mm = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     let _ = max_ext;
-    SmoothResult { tris, world_tris, world_colors, size_mm, points_used: points.len() }
+    SmoothResult { tris, world_tris, world_colors, world_to_mm: s_total, offset_mm: lo, size_mm, points_used: points.len() }
 }
 
 /// Цвет грани: средний RGB ближайших точек из разреженной воксельной сетки.

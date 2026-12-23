@@ -183,10 +183,18 @@ pub struct App {
     /// Цвет каждой грани предпросмотра (RGB 0..1).
     pub smooth_preview_colors: Vec<[f32; 3]>,
     pub smooth_preview_ready: bool,
+    /// world -> мм и смещение локального нуля из последнего расчёта.
+    pub smooth_world_to_mm: f32,
+    pub smooth_offset_mm: [f32; 3],
+    /// Ручные заплатки стен по 4 точкам.
+    pub wall_patch_mode: bool,
+    pub wall_patch_thickness_mm: f32,
+    pub wall_patch_points: Vec<[f32; 3]>,
+    pub wall_patches: Vec<crate::stl_smooth::wall_patch::WallPatch>,
     pub show_smooth_preview: bool,
     pub show_smooth_points: bool,
     pub smooth_preview_dirty: bool,
-    pub smooth_preview_rx: Option<mpsc::Receiver<Result<(Vec<crate::stl_walls::mesh::Tri>, Vec<crate::stl_walls::mesh::Tri>, Vec<[f32; 3]>, [f32; 3], usize, String), String>>>,
+    pub smooth_preview_rx: Option<mpsc::Receiver<Result<(Vec<crate::stl_walls::mesh::Tri>, Vec<crate::stl_walls::mesh::Tri>, Vec<[f32; 3]>, f32, [f32; 3], [f32; 3], usize, String), String>>>,
     pub show_segment_panel: bool,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
     pub temp_status_ref: Option<Arc<Mutex<String>>>,
@@ -315,6 +323,9 @@ impl App {
             smooth_inflate_mm: 0.0, smooth_target_mm: 0.0, smooth_scale_denom: 100.0,
             smooth_stl_mesh: Vec::new(), smooth_preview_mesh: Vec::new(),
             smooth_preview_colors: Vec::new(), smooth_preview_ready: false,
+            smooth_world_to_mm: 1.0, smooth_offset_mm: [0.0; 3],
+            wall_patch_mode: false, wall_patch_thickness_mm: 3.0,
+            wall_patch_points: Vec::new(), wall_patches: Vec::new(),
             show_smooth_preview: true, show_smooth_points: true, smooth_preview_dirty: false,
             smooth_preview_rx: None,
             classify_rx: None, load_rx: None, egui_ctx: None, temp_walls_ref: None, temp_status_ref: None,
@@ -1266,11 +1277,13 @@ impl App {
         }
         if let Some(rx) = self.smooth_preview_rx.take() {
             match rx.try_recv() {
-                Ok(Ok((stl, world, colors, _size, _pts, msg))) => {
+                Ok(Ok((stl, world, colors, w2mm, off, _size, _pts, msg))) => {
                     self.task.finish();
                     self.smooth_stl_mesh = stl;
                     self.smooth_preview_mesh = world;
                     self.smooth_preview_colors = colors;
+                    self.smooth_world_to_mm = w2mm;
+                    self.smooth_offset_mm = off;
                     self.smooth_preview_ready = !self.smooth_preview_mesh.is_empty();
                     self.smooth_preview_dirty = true;
                     self.say(msg);

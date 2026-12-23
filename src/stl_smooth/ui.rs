@@ -1,4 +1,5 @@
 use std::time::Instant;
+use std::io::Write;
 use crate::app::App;
 use super::{build_smooth_model_ctx_colored, scale_mm_per_meter, SmoothParams};
 
@@ -112,6 +113,33 @@ impl App {
                 if ui.add_enabled(can_save, egui::Button::new("💾 Сохранить в STL")).clicked() {
                     self.save_smooth_preview();
                 }
+                if ui.add_enabled(can_save, egui::Button::new("💾 Сохранить Меш (OBJ)")).clicked() {
+                    self.save_smooth_obj();
+                }
+                ui.separator();
+                ui.label(egui::RichText::new("Ручные заплатки стен").strong());
+                let prev_mode = self.wall_patch_mode;
+                ui.checkbox(&mut self.wall_patch_mode, "🧱 Дорисовать стенку (4 точки)");
+                if self.wall_patch_mode != prev_mode {
+                    self.wall_patch_points.clear();
+                    self.smooth_preview_dirty = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Толщина, мм:");
+                    ui.add(egui::DragValue::new(&mut self.wall_patch_thickness_mm).speed(0.2).clamp_range(0.2..=50.0));
+                });
+                ui.label(format!("Точки текущей заплатки: {}/4", self.wall_patch_points.len()));
+                if self.wall_patch_mode {
+                    ui.label("Кликайте 4 угла пролома на сцене");
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Удалить последнюю").clicked() { self.remove_last_wall_patch(); }
+                    if ui.button("Очистить заплатки").clicked() { self.clear_wall_patches(); }
+                });
+                ui.label(format!("Заплаток: {}", self.wall_patches.len()));
+                for (i, p) in self.wall_patches.iter().enumerate() {
+                    ui.label(format!("#{} — {:.1} мм", i + 1, p.thickness_mm));
+                }
                 if self.smooth_preview_ready {
                     ui.label(format!("Предпросмотр: {} треугольников", self.smooth_preview_mesh.len()));
                 }
@@ -142,7 +170,7 @@ impl App {
             let msg = format!(
                 "Предпросмотр готов: {} треугольников, {:.1} × {:.1} × {:.1} мм, {:.1} с",
                 res.tris.len(), res.size_mm[0], res.size_mm[1], res.size_mm[2], dt);
-            Ok((res.tris, res.world_tris, res.world_colors, res.size_mm, res.points_used, msg))
+            Ok((res.tris, res.world_tris, res.world_colors, res.world_to_mm, res.offset_mm, res.size_mm, res.points_used, msg))
         }));
     }
 
@@ -152,15 +180,48 @@ impl App {
             self.say("Сначала постройте предпросмотр");
             return;
         }
+        let mut tris = self.smooth_stl_mesh.clone();
+        tris.extend(self.wall_patch_mm_tris());
         let Some(path) = crate::platform_io::FileDialog::new()
             .set_file_name("smooth_model.stl")
             .add_filter("STL (binary)", &["stl"])
             .save_file() else { return; };
-        match super::save_smooth_stl(&path, &self.smooth_stl_mesh) {
+        match super::save_smooth_stl(&path, &tris) {
             Ok(()) => self.say(format!(
                 "Гладкий STL сохранён: {} треугольников — {}",
-                self.smooth_stl_mesh.len(), path.display())),
+                tris.len(), path.display())),
             Err(e) => self.say(format!("Ошибка записи STL: {}", e)),
+        }
+    }
+
+    /// Сохранение объединённой сетки (модель + заплатки) в OBJ.
+    pub fn save_smooth_obj(&mut self) {
+        let mut tris = self.smooth_stl_mesh.clone();
+        tris.extend(self.wall_patch_mm_tris());
+        if tris.is_empty() {
+            self.say("Сначала постройте предпросмотр");
+            return;
+        }
+        let Some(path) = crate::platform_io::FileDialog::new()
+            .set_file_name("smooth_model.obj")
+            .add_filter("OBJ", &["obj"])
+            .save_file() else { return; };
+        let res = (|| -> std::io::Result<()> {
+            let f = std::fs::File::create(&path)?;
+            let mut w = std::io::BufWriter::new(f);
+            for t in &tris {
+                writeln!(w, "v {} {} {}", t.a[0], t.a[1], t.a[2])?;
+                writeln!(w, "v {} {} {}", t.b[0], t.b[1], t.b[2])?;
+                writeln!(w, "v {} {} {}", t.c[0], t.c[1], t.c[2])?;
+            }
+            for i in 0..tris.len() {
+                writeln!(w, "f {} {} {}", i * 3 + 1, i * 3 + 2, i * 3 + 3)?;
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => self.say(format!("Меш OBJ сохранён: {} треугольников — {}", tris.len(), path.display())),
+            Err(e) => self.say(format!("Ошибка записи OBJ: {}", e)),
         }
     }
 }

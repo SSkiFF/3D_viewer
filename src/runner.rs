@@ -432,7 +432,8 @@ impl State {
 
     fn collect_markers(&self) -> Vec<Vec3> {
         let mut v: Vec<Vec3> = Vec::new();
-        if !self.markers_wanted() { return v; }
+        if !self.markers_wanted() && !self.app.wall_patch_mode && self.app.wall_patch_points.is_empty() { return v; }
+        for p in &self.app.wall_patch_points { v.push(Vec3::from(*p)); }
         for p in &self.app.picks { v.push(*p); }
         for (a, b) in &self.app.measurements { v.push(*a); v.push(*b); }
         if self.app.select_mode != SelectMode::Frame {
@@ -650,6 +651,12 @@ impl ApplicationHandler for State {
                             && button == MouseButton::Left
                             && crate::auto_plan::edit::on_click(&mut self.app, pos.0 as f32, pos.1 as f32);
                         if edit_captured { self.win().request_redraw(); }
+                        else if self.app.wall_patch_mode && button == MouseButton::Left {
+                            let p = self.pick_tool(pos.0, pos.1, ww, wh);
+                            self.app.add_wall_patch_point(p);
+                            self.app.snap_marker = None;
+                            self.win().request_redraw();
+                        }
                         else { match self.app.tool {
                             Tool::Navigate => {
                                 if button == MouseButton::Left {
@@ -939,8 +946,15 @@ impl ApplicationHandler for State {
 
                 if self.app.smooth_preview_dirty {
                     if let Some(rs) = &mut self.render_state {
-                        if self.app.show_smooth_preview && self.app.smooth_preview_ready {
-                            rs.set_preview_mesh(&self.app.smooth_preview_mesh, &self.app.smooth_preview_colors);
+                        let patch = self.app.wall_patch_world_tris();
+                        let mut mesh = self.app.smooth_preview_mesh.clone();
+                        let mut colors = self.app.smooth_preview_colors.clone();
+                        let patch_col = [0.92f32, 0.55, 0.18];
+                        mesh.extend(patch.iter().copied());
+                        colors.extend(std::iter::repeat(patch_col).take(patch.len()));
+                        let contour = self.app.wall_patch_points.clone();
+                        if self.app.show_smooth_preview && !mesh.is_empty() {
+                            rs.set_preview_mesh(&mesh, &colors, &contour);
                         } else {
                             rs.clear_preview_mesh();
                         }
