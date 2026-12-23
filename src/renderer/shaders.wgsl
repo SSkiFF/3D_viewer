@@ -135,8 +135,9 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let light1 = normalize(vec3<f32>(0.45, 0.35, 0.82));
     let light2 = normalize(vec3<f32>(-0.5, -0.4, -0.3));
     let ambient = 0.22;
-    let shade = (ambient
+    let base = ambient
         + max(dot(n, light1), 0.0) * 0.75
-        + max(dot(n, light2), 0.0) * 0.25).clamp(0.18, 1.15);
+        + max(dot(n, light2), 0.0) * 0.25;
+    let shade = clamp(base, 0.18, 1.15);
     return vec4<f32>(in.color * shade, 1.0);
 }
