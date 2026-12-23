@@ -1,7 +1,7 @@
 use std::time::Instant;
 use std::io::Write;
 use std::collections::HashSet;
-use crate::app::App;
+use crate::app::{App, SelectMode};
 use crate::stl_walls::mesh::Tri;
 use super::{build_smooth_model_ctx_colored, scale_mm_per_meter, SmoothParams, repair, mesh_select};
 
@@ -153,11 +153,24 @@ impl App {
                 ui.colored_label(egui::Color32::from_rgb(255, 160, 40),
                     format!("Выделено треугольников: {}", self.selected_triangles.len()));
                 ui.checkbox(&mut self.smooth_heal_after_delete, "🩹 Заживлять срез после удаления");
-                if ui.checkbox(&mut self.smooth_auto_stitch,
-                    "🪡 Встраивать заплатку (выделите дыру рамкой или полилинией)").changed()
-                    && self.smooth_auto_stitch && self.selection_region().is_some()
+                let auto_changed = ui.checkbox(&mut self.smooth_auto_stitch,
+                    "🪡 Встраивать заплатку (выделите дыру рамкой или полилинией)").changed();
+                if auto_changed && self.smooth_auto_stitch {
+                    self.set_select_mode(SelectMode::Polyline);
+                }
+                if auto_changed && self.smooth_auto_stitch && self.selection_region().is_some()
                     && !self.smooth_preview_mesh.is_empty() {
                     self.stitch_selected_patch();
+                }
+                if self.smooth_auto_stitch {
+                    ui.horizontal(|ui| {
+                        ui.label("Выделение:");
+                        let mut m = self.select_mode;
+                        ui.radio_value(&mut m, SelectMode::Polyline, "Полилиния");
+                        ui.radio_value(&mut m, SelectMode::Frame, "Рамка");
+                        if m != self.select_mode { self.set_select_mode(m); }
+                    });
+                    ui.label("Обведите дыру — заплатка встроится сразу.");
                 }
                 if ui.add_enabled(!self.selected_triangles.is_empty(),
                     egui::Button::new("🗑 Удалить выделенные треугольники (Del)")).clicked() {
@@ -216,6 +229,7 @@ impl App {
             return;
         }
         let sel: HashSet<usize> = self.selected_triangles.iter().copied().collect();
+        self.push_smooth_undo();
         remove_tri_indices(&mut self.smooth_preview_mesh, &mut self.smooth_preview_colors, &sel);
         let mut no_colors: Vec<[f32; 3]> = Vec::new();
         remove_tri_indices(&mut self.smooth_stl_mesh, &mut no_colors, &sel);

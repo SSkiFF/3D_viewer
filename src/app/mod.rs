@@ -48,6 +48,16 @@ pub enum LogLevel { Info, Ok, Warn }
 #[derive(Clone)]
 pub struct LogEntry { pub time: String, pub level: LogLevel, pub msg: String }
 
+/// Снимок состояния сетки для отмены (Ctrl+Z).
+#[derive(Clone)]
+pub struct SmoothSnapshot {
+    pub stl: Vec<crate::stl_walls::mesh::Tri>,
+    pub world: Vec<crate::stl_walls::mesh::Tri>,
+    pub colors: Vec<[f32; 3]>,
+    pub open_edges: usize,
+    pub ready: bool,
+}
+
 pub struct App {
     pub clouds: Vec<PointCloud>,
     pub(crate) full: Vec<PointCloud>,
@@ -181,6 +191,8 @@ pub struct App {
     pub selected_triangles: Vec<usize>,
     pub smooth_heal_after_delete: bool,
     pub smooth_auto_stitch: bool,
+    /// История правок сетки (до 30 шагов).
+    pub smooth_undo: Vec<SmoothSnapshot>,
     pub stitch_rx: Option<mpsc::Receiver<Result<(Vec<crate::stl_walls::mesh::Tri>, Vec<crate::stl_walls::mesh::Tri>, Vec<[f32; 3]>, usize), String>>>,
     pub repair_rx: Option<mpsc::Receiver<Result<(Vec<crate::stl_walls::mesh::Tri>, Vec<crate::stl_walls::mesh::Tri>, Vec<[f32; 3]>, usize), String>>>,
     pub smooth_inflate_mm: f32,
@@ -331,7 +343,7 @@ impl App {
             stl_base_plate: true, stl_base_thickness: 1.6,
             show_smooth_panel: false, smooth_resolution: 192, smooth_level: 5, smooth_iso_radius: 0.95, smooth_fill_inside: true, smooth_fill_radius: 6,
             smooth_open_edges: 0, repair_rx: None,
-            selected_triangles: Vec::new(), smooth_heal_after_delete: true, smooth_auto_stitch: false, stitch_rx: None,
+            selected_triangles: Vec::new(), smooth_heal_after_delete: true, smooth_auto_stitch: false, smooth_undo: Vec::new(), stitch_rx: None,
             smooth_inflate_mm: 0.0, smooth_target_mm: 0.0, smooth_scale_denom: 100.0,
             smooth_stl_mesh: Vec::new(), smooth_preview_mesh: Vec::new(),
             smooth_preview_colors: Vec::new(), smooth_preview_ready: false,
@@ -380,6 +392,36 @@ impl App {
     }
 
     pub fn say(&mut self, m: impl Into<String>) { self.status_message = m.into(); }
+
+    /// Сохраняет текущую сетку в историю (не более 30 шагов).
+    pub fn push_smooth_undo(&mut self) {
+        if self.smooth_preview_mesh.is_empty() && self.smooth_stl_mesh.is_empty() { return; }
+        self.smooth_undo.push(SmoothSnapshot {
+            stl: self.smooth_stl_mesh.clone(),
+            world: self.smooth_preview_mesh.clone(),
+            colors: self.smooth_preview_colors.clone(),
+            open_edges: self.smooth_open_edges,
+            ready: self.smooth_preview_ready,
+        });
+        while self.smooth_undo.len() > 30 { self.smooth_undo.remove(0); }
+    }
+
+    /// Откат на один шаг назад (Ctrl+Z).
+    pub fn undo_smooth(&mut self) -> bool {
+        let Some(s) = self.smooth_undo.pop() else {
+            self.say("История отмены пуста");
+            return false;
+        };
+        self.smooth_stl_mesh = s.stl;
+        self.smooth_preview_mesh = s.world;
+        self.smooth_preview_colors = s.colors;
+        self.smooth_open_edges = s.open_edges;
+        self.smooth_preview_ready = s.ready;
+        self.selected_triangles.clear();
+        self.smooth_preview_dirty = true;
+        self.say(format!("Отменено. Осталось шагов: {}", self.smooth_undo.len()));
+        true
+    }
     
     pub(crate) fn sync_log(&mut self) {
         if self.status_message == self.last_status { return; }
@@ -1260,13 +1302,19 @@ impl App {
 
     /// Опрашивает фоновые задачи (STL, очистка) и завершает прогресс при готовности.
     pub fn poll_tasks(&mut self, ctx: &egui::Context) {
+        if !ctx.wants_keyboard_input()
+            && ctx.input(|i| i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::Z))
+        {
+            self.undo_smooth();
+        }
         if let Some(rx) = self.stitch_rx.take() {
             match rx.try_recv() {
                 Ok(res) => {
                     self.task.finish();
                     match res {
                         Ok((stl, world, colors, open)) => {
-                            self.smooth_stl_mesh = stl;
+                            self.push_smooth_undo();
+                    self.smooth_stl_mesh = stl;
                             self.smooth_preview_mesh = world;
                             self.smooth_preview_colors = colors;
                             self.smooth_preview_ready = !self.smooth_preview_mesh.is_empty();
@@ -1294,7 +1342,8 @@ impl App {
                     self.task.finish();
                     match res {
                         Ok((stl, world, colors, open)) => {
-                            self.smooth_stl_mesh = stl;
+                            self.push_smooth_undo();
+                    self.smooth_stl_mesh = stl;
                             self.smooth_preview_mesh = world;
                             self.smooth_preview_colors = colors;
                             self.smooth_preview_ready = !self.smooth_preview_mesh.is_empty();
@@ -1354,6 +1403,7 @@ impl App {
             match rx.try_recv() {
                 Ok(Ok((stl, world, colors, w2mm, off, _size, _pts, msg))) => {
                     self.task.finish();
+                    self.push_smooth_undo();
                     self.smooth_stl_mesh = stl;
                     self.smooth_preview_mesh = world;
                     self.smooth_preview_colors = colors;
