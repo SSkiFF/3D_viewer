@@ -22,7 +22,7 @@ impl Field3D {
 /// `resolution` — число узлов по максимальной оси (128/192/256),
 /// `smooth` — степень сглаживания 1..10,
 /// `inflate_vox` — добавка к радиусу оболочки в вокселях (0..4).
-pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflate_vox: f32, iso_base: f32, fill_inside: bool) -> Field3D {
+pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflate_vox: f32, iso_base: f32, fill_inside: bool, fill_radius: usize) -> Field3D {
     let res = resolution.clamp(32, 320);
     let margin = 4usize;
     let usable = (res as f32 - 2.0 * margin as f32).max(8.0);
@@ -137,10 +137,20 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
         }
     }
     if fill_inside {
+        let r = fill_radius.min(16);
+        if r > 0 {
+            solid = spherical_dilate(&solid, nx, ny, nz, r);
+        }
         fill_cavities(&mut solid, nx, ny, nz);
+        if r > 0 {
+            solid = spherical_erode(&solid, nx, ny, nz, r);
+            clear_boundary(&mut solid, nx, ny, nz);
+        }
         for idx in 0..total {
-            if solid[idx] == 1 && dist[idx] > iso_radius {
-                dist[idx] = 0.0;
+            if solid[idx] == 1 {
+                if dist[idx] > iso_radius { dist[idx] = 0.0; }
+            } else if dist[idx] <= iso_radius {
+                dist[idx] = far;
             }
         }
     }
@@ -297,6 +307,143 @@ fn fill_cavities(solid: &mut [u8], nx: usize, ny: usize, nz: usize) {
             solid[idx] = 1;
         }
     }
+}
+
+const EDT_FAR: f32 = 1.0e12;
+
+fn thread_count(limit: usize) -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
+        .min(limit.max(1)).max(1)
+}
+
+/// Точное одномерное преобразование расстояния (Felzenszwalb) в квадратах.
+fn edt1d(f: &[f32], d: &mut [f32], v: &mut [usize], zz: &mut [f32]) {
+    let n = f.len();
+    if n == 0 { return; }
+    let mut k = 0usize;
+    v[0] = 0;
+    zz[0] = -1.0e30;
+    zz[1] = 1.0e30;
+    for q in 1..n {
+        let fq = f[q] + (q * q) as f32;
+        let mut s = 0.0f32;
+        loop {
+            let p = v[k];
+            let fp = f[p] + (p * p) as f32;
+            s = (fq - fp) / (2.0 * (q as f32 - p as f32));
+            if k > 0 && s <= zz[k] { k -= 1; } else { break; }
+        }
+        k += 1;
+        v[k] = q;
+        zz[k] = s;
+        zz[k + 1] = 1.0e30;
+    }
+    k = 0;
+    for q in 0..n {
+        while zz[k + 1] < q as f32 { k += 1; }
+        let p = v[k];
+        let dq = q as f32 - p as f32;
+        d[q] = dq * dq + f[p];
+    }
+}
+
+/// Евклидово расстояние (в вокселях) до ближайшего вокселя `target`.
+/// Три сепарабельных прохода EDT, распараллеленных по слоям/столбцам.
+fn edt_distance(mask: &[u8], nx: usize, ny: usize, nz: usize, target: u8) -> Vec<f32> {
+    let total = nx * ny * nz;
+    let plane = nx * ny;
+    let mut f = vec![EDT_FAR; total];
+    for i in 0..total {
+        if mask[i] == target { f[i] = 0.0; }
+    }
+
+    // X: независимые строки, параллельно по слоям Z.
+    let nt = thread_count(nz);
+    let zchunk = (nz + nt - 1) / nt;
+    std::thread::scope(|sc| {
+        for block in f.chunks_mut(zchunk * plane) {
+            sc.spawn(move || {
+                let kk = block.len() / plane;
+                let mut line = vec![0.0f32; nx];
+                let mut out = vec![0.0f32; nx];
+                let mut v = vec![0usize; nx];
+                let mut zz = vec![0.0f32; nx + 1];
+                for k in 0..kk {
+                    for j in 0..ny {
+                        let off = (k * ny + j) * nx;
+                        line.copy_from_slice(&block[off..off + nx]);
+                        edt1d(&line, &mut out, &mut v, &mut zz);
+                        block[off..off + nx].copy_from_slice(&out);
+                    }
+                }
+            });
+        }
+    });
+
+    // Y: параллельно по слоям Z.
+    let nt = thread_count(nz);
+    let zchunk = (nz + nt - 1) / nt;
+    std::thread::scope(|sc| {
+        for block in f.chunks_mut(zchunk * plane) {
+            sc.spawn(move || {
+                let kk = block.len() / plane;
+                let mut line = vec![0.0f32; ny];
+                let mut out = vec![0.0f32; ny];
+                let mut v = vec![0usize; ny];
+                let mut zz = vec![0.0f32; ny + 1];
+                for k in 0..kk {
+                    for i in 0..nx {
+                        for j in 0..ny { line[j] = block[i + j * nx + k * plane]; }
+                        edt1d(&line, &mut out, &mut v, &mut zz);
+                        for j in 0..ny { block[i + j * nx + k * plane] = out[j]; }
+                    }
+                }
+            });
+        }
+    });
+
+    // Z: параллельно по непересекающимся диапазонам столбцов X.
+    let total_len = f.len();
+    let ptr = f.as_mut_ptr() as usize;
+    let nt = thread_count(nx);
+    let per = (nx + nt - 1) / nt;
+    std::thread::scope(|sc| {
+        for t in 0..nt {
+            let i0 = t * per;
+            let i1 = (i0 + per).min(nx);
+            if i0 >= i1 { continue; }
+            sc.spawn(move || {
+                // Каждый поток пишет только в свои столбцы i ∈ [i0, i1) — индексы не пересекаются.
+                let f = unsafe { std::slice::from_raw_parts_mut(ptr as *mut f32, total_len) };
+                let mut line = vec![0.0f32; nz];
+                let mut out = vec![0.0f32; nz];
+                let mut v = vec![0usize; nz];
+                let mut zz = vec![0.0f32; nz + 1];
+                for j in 0..ny {
+                    for i in i0..i1 {
+                        for k in 0..nz { line[k] = f[i + j * nx + k * plane]; }
+                        edt1d(&line, &mut out, &mut v, &mut zz);
+                        for k in 0..nz { f[i + j * nx + k * plane] = out[k]; }
+                    }
+                }
+            });
+        }
+    });
+
+    for v in f.iter_mut() { *v = v.sqrt(); }
+    f
+}
+
+fn spherical_dilate(solid: &[u8], nx: usize, ny: usize, nz: usize, r: usize) -> Vec<u8> {
+    let d = edt_distance(solid, nx, ny, nz, 1);
+    let rr = r as f32 + 0.5;
+    solid.iter().zip(d).map(|(&s, &v)| if s == 1 || v <= rr { 1 } else { 0 }).collect()
+}
+
+fn spherical_erode(solid: &[u8], nx: usize, ny: usize, nz: usize, r: usize) -> Vec<u8> {
+    let d = edt_distance(solid, nx, ny, nz, 0);
+    let rr = r as f32 + 0.5;
+    solid.iter().zip(d).map(|(&s, &v)| if s == 1 && v > rr { 1 } else { 0 }).collect()
 }
 
 /// В нижних 55% высоты модели заполняет колонку от основания до верхней

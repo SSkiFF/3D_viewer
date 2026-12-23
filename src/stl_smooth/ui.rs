@@ -1,7 +1,7 @@
 use std::time::Instant;
 use std::io::Write;
 use crate::app::App;
-use super::{build_smooth_model_ctx_colored, scale_mm_per_meter, SmoothParams};
+use super::{build_smooth_model_ctx_colored, scale_mm_per_meter, SmoothParams, repair};
 
 impl App {
     pub fn smooth_params(&self) -> SmoothParams {
@@ -13,6 +13,7 @@ impl App {
             mm_per_meter: scale_mm_per_meter(self.smooth_scale_denom),
             iso_radius: self.smooth_iso_radius.clamp(0.75, 1.60),
             fill_inside: self.smooth_fill_inside,
+            fill_radius: self.smooth_fill_radius.clamp(2, 10),
         }
     }
 
@@ -76,10 +77,12 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.smooth_level, 1..=10).text("1..10"));
                 ui.label("Порог оболочки / отверстий (воксели):");
                 ui.add(egui::Slider::new(&mut self.smooth_iso_radius, 0.75..=1.60).text("0.75..1.60"));
-                if ui.add_enabled(self.smooth_preview_rx.is_none(), egui::Button::new("🧱 Залить внутри (убрать пустоты)")).clicked() {
+                if ui.add_enabled(self.smooth_preview_rx.is_none(), egui::Button::new("🧱 Залить внутри (сфера с ограничением)")).clicked() {
                     self.smooth_fill_inside = true;
                     self.build_smooth_preview();
                 }
+                ui.label("Макс. радиус перекрытия проломов (воксели):");
+                ui.add(egui::Slider::new(&mut self.smooth_fill_radius, 2..=10).text("2..10"));
                 ui.label("Толщина оболочки / заполнение (мм):");
                 ui.add(egui::DragValue::new(&mut self.smooth_inflate_mm).speed(0.2).clamp_range(0.0..=10.0));
                 ui.separator();
@@ -120,6 +123,13 @@ impl App {
                 }
                 if ui.add_enabled(can_save, egui::Button::new("💾 Сохранить Меш (OBJ)")).clicked() {
                     self.save_smooth_obj();
+                }
+                let oe = self.smooth_open_edges;
+                let oc = if oe == 0 { egui::Color32::from_rgb(80, 220, 120) } else { egui::Color32::from_rgb(240, 90, 80) };
+                ui.colored_label(oc, format!("Открытых рёбер: {}", oe));
+                if ui.add_enabled(self.repair_rx.is_none() && !self.smooth_stl_mesh.is_empty(),
+                    egui::Button::new("🔧 Восстановить сетку (исправить открытые рёбра)")).clicked() {
+                    self.repair_smooth_mesh();
                 }
                 ui.separator();
                 ui.label(egui::RichText::new("Ручные заплатки стен").strong());
@@ -164,6 +174,9 @@ impl App {
         }
         let (pts, cols) = self.smooth_visible_points_colored();
         if pts.len() < 50 { self.say("Слишком мало видимых точек для построения модели"); return; }
+        // Прячем облако точек, чтобы цветная сетка читалась чисто.
+        if let Some(v) = self.visible.get_mut(self.active) { *v = false; }
+        self.smooth_preview_dirty = true;
         let params = self.smooth_params();
         self.smooth_preview_rx = Some(self.spawn_bg_task("Построение предпросмотра STL...", move |ctx| {
             let t0 = Instant::now();
@@ -176,6 +189,37 @@ impl App {
                 "Предпросмотр готов: {} треугольников, {:.1} × {:.1} × {:.1} мм, {:.1} с",
                 res.tris.len(), res.size_mm[0], res.size_mm[1], res.size_mm[2], dt);
             Ok((res.tris, res.world_tris, res.world_colors, res.world_to_mm, res.offset_mm, res.size_mm, res.points_used, msg))
+        }));
+    }
+
+    /// Фоновое восстановление сетки: сварка, чистка, закрытие открытых рёбер.
+    pub fn repair_smooth_mesh(&mut self) {
+        if self.smooth_stl_mesh.is_empty() {
+            self.say("Сначала постройте предпросмотр");
+            return;
+        }
+        if self.repair_rx.is_some() {
+            self.say("Восстановление уже выполняется...");
+            return;
+        }
+        let stl = self.smooth_stl_mesh.clone();
+        let world = self.smooth_preview_mesh.clone();
+        let colors = self.smooth_preview_colors.clone();
+        let before = self.smooth_open_edges;
+        self.repair_rx = Some(self.spawn_bg_task("Восстановление сетки...", move |ctx| {
+            ctx.set(5);
+            let (stl2, _, open1) = repair::repair_mesh(&stl, &[]);
+            ctx.set(60);
+            let (world2, colors2, open2) = if world.is_empty() {
+                (Vec::new(), Vec::new(), open1)
+            } else {
+                repair::repair_mesh(&world, &colors)
+            };
+            ctx.set(98);
+            let msg = format!(
+                "Восстановлено: открытых рёбер {} → {} (превью {}), треугольников {}",
+                before, open1, open2, stl2.len());
+            Ok((stl2, world2, colors2, open1))
         }));
     }
 

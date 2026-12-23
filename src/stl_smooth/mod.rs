@@ -3,6 +3,7 @@ pub mod marching_cubes;
 pub mod smoothing;
 pub mod ui;
 pub mod wall_patch;
+pub mod repair;
 mod mc_tables;
 
 use std::collections::HashMap;
@@ -26,11 +27,13 @@ pub struct SmoothParams {
     pub iso_radius: f32,
     /// Заливать внутренние полости (flood fill снаружи) — монолит.
     pub fill_inside: bool,
+    /// Радиус сферической заливки (воксели) для перекрытия проломов.
+    pub fill_radius: u32,
 }
 
 impl Default for SmoothParams {
     fn default() -> Self {
-        Self { resolution: 192, smooth: 5, inflate_mm: 0.0, target_mm: 0.0, mm_per_meter: 10.0, iso_radius: 0.95, fill_inside: true }
+        Self { resolution: 192, smooth: 5, inflate_mm: 0.0, target_mm: 0.0, mm_per_meter: 10.0, iso_radius: 0.95, fill_inside: true, fill_radius: 6 }
     }
 }
 
@@ -86,7 +89,7 @@ pub fn build_smooth_model_ctx_colored(
         ctx.as_ref().map(|c| c.tick(p)).unwrap_or(false)
     };
     if tick(5) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), world_to_mm: 1.0, offset_mm: [0.0; 3], size_mm: [0.0; 3], points_used: 0 }; }
-    let field = voxel_sdf::build_field(points, params.resolution, params.smooth, inflate_vox, params.iso_radius, params.fill_inside);
+    let field = voxel_sdf::build_field(points, params.resolution, params.smooth, inflate_vox, params.iso_radius, params.fill_inside, params.fill_radius as usize);
     if tick(55) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), world_to_mm: 1.0, offset_mm: [0.0; 3], size_mm: [0.0; 3], points_used: 0 }; }
     let mut tris = marching_cubes::extract(&field, 0.5);
     if tick(80) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), world_to_mm: 1.0, offset_mm: [0.0; 3], size_mm: [0.0; 3], points_used: 0 }; }
@@ -243,7 +246,7 @@ mod tests {
                 pts.push([r * th.sin() * ph.cos(), r * th.sin() * ph.sin(), r * th.cos()]);
             }
         }
-        let params = SmoothParams { resolution: 64, smooth: 3, inflate_mm: 0.0, target_mm: 100.0, mm_per_meter: 10.0, iso_radius: 0.95, fill_inside: true };
+        let params = SmoothParams { resolution: 64, smooth: 3, inflate_mm: 0.0, target_mm: 100.0, mm_per_meter: 10.0, iso_radius: 0.95, fill_inside: true, fill_radius: 6 };
         let res = build_smooth_model(&pts, &params);
         assert!(res.tris.len() > 100, "tris {}", res.tris.len());
         assert!((res.size_mm[0] - 100.0).abs() < 5.0, "size {:?}", res.size_mm);

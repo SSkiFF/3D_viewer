@@ -174,6 +174,10 @@ pub struct App {
     pub smooth_level: u32,
     pub smooth_iso_radius: f32,
     pub smooth_fill_inside: bool,
+    pub smooth_fill_radius: u32,
+    /// Счётчик открытых рёбер текущей STL-сетки.
+    pub smooth_open_edges: usize,
+    pub repair_rx: Option<mpsc::Receiver<Result<(Vec<crate::stl_walls::mesh::Tri>, Vec<crate::stl_walls::mesh::Tri>, Vec<[f32; 3]>, usize), String>>>,
     pub smooth_inflate_mm: f32,
     pub smooth_target_mm: f32,
     pub smooth_scale_denom: f32,
@@ -320,7 +324,8 @@ impl App {
             seg_walls_dirty: false, seg_lines: Vec::new(), show_segment_panel: false,
             stl_scale_denom: 100.0, stl_wall_thickness: 2.4,
             stl_base_plate: true, stl_base_thickness: 1.6,
-            show_smooth_panel: false, smooth_resolution: 192, smooth_level: 5, smooth_iso_radius: 0.95, smooth_fill_inside: true,
+            show_smooth_panel: false, smooth_resolution: 192, smooth_level: 5, smooth_iso_radius: 0.95, smooth_fill_inside: true, smooth_fill_radius: 6,
+            smooth_open_edges: 0, repair_rx: None,
             smooth_inflate_mm: 0.0, smooth_target_mm: 0.0, smooth_scale_denom: 100.0,
             smooth_stl_mesh: Vec::new(), smooth_preview_mesh: Vec::new(),
             smooth_preview_colors: Vec::new(), smooth_preview_ready: false,
@@ -1249,6 +1254,41 @@ impl App {
 
     /// Опрашивает фоновые задачи (STL, очистка) и завершает прогресс при готовности.
     pub fn poll_tasks(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = self.repair_rx.take() {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.task.finish();
+                    match res {
+                        Ok((stl, world, colors, open)) => {
+                            self.smooth_stl_mesh = stl;
+                            self.smooth_preview_mesh = world;
+                            self.smooth_preview_colors = colors;
+                            self.smooth_preview_ready = !self.smooth_preview_mesh.is_empty();
+                            self.smooth_open_edges = open;
+                            self.smooth_preview_dirty = true;
+                            self.say(format!("Сетка восстановлена, открытых рёбер: {}", open));
+                        }
+                        Err(e) => {
+                            if e.contains("__CANCELLED__") { self.say("Операция отменена пользователем"); }
+                            else { self.say(e); }
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    if self.task.active && self.task.is_cancelled() {
+                        self.task.finish();
+                        self.say("Операция отменена пользователем");
+                    } else {
+                        self.repair_rx = Some(rx);
+                        if let Some(ctx) = &self.egui_ctx { ctx.request_repaint(); }
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.task.finish();
+                    self.say("Операция завершена");
+                }
+            }
+        }
         if let Some(rx) = self.stl_rx.take() {
             match rx.try_recv() {
                 Ok(res) => {
@@ -1287,6 +1327,7 @@ impl App {
                     self.smooth_offset_mm = off;
                     self.smooth_preview_ready = !self.smooth_preview_mesh.is_empty();
                     self.smooth_preview_dirty = true;
+                    self.smooth_open_edges = crate::stl_smooth::repair::count_open_edges(&self.smooth_stl_mesh);
                     self.say(msg);
                 }
                 Ok(Err(e)) => {
