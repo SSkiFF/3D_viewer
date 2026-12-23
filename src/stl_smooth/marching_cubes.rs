@@ -64,12 +64,13 @@ pub fn extract(field: &Field3D, iso: f32) -> Vec<Tri> {
                     if v > iso { cube_index |= 1 << c; }
                 }
                 if cube_index == 0 || cube_index == 255 { continue; }
-                let edge_bits = EDGE_TABLE[cube_index];
-                if edge_bits == 0 { continue; }
+                if cube_index >= EDGE_TABLE.len() || cube_index >= TRI_TABLE.len() { continue; }
+                if EDGE_TABLE[cube_index] == 0 { continue; }
 
+                // Заполняем вершины для всех 12 рёбер куба, чтобы индексы из
+                // TRI_TABLE никогда не оставались маркером u32::MAX.
                 let mut local_idx: [u32; 12] = [u32::MAX; 12];
                 for e in 0..12 {
-                    if edge_bits & (1 << e) == 0 { continue; }
                     let (a, b) = EDGES[e];
                     let (gi, gj, gk) = if (ci[a], cj[a], ck[a]) <= (ci[b], cj[b], ck[b]) {
                         (ci[a], cj[a], ck[a])
@@ -94,9 +95,24 @@ pub fn extract(field: &Field3D, iso: f32) -> Vec<Tri> {
                 let row = &TRI_TABLE[cube_index];
                 let mut t = 0usize;
                 while t + 2 < row.len() && row[t] >= 0 && row[t + 1] >= 0 && row[t + 2] >= 0 {
-                    let i0 = local_idx[row[t] as usize];
-                    let i1 = local_idx[row[t + 1] as usize];
-                    let i2 = local_idx[row[t + 2] as usize];
+                    let e0 = row[t] as usize;
+                    let e1 = row[t + 1] as usize;
+                    let e2 = row[t + 2] as usize;
+                    if e0 >= 12 || e1 >= 12 || e2 >= 12 {
+                        t += 3;
+                        continue;
+                    }
+                    let i0 = local_idx[e0];
+                    let i1 = local_idx[e1];
+                    let i2 = local_idx[e2];
+                    if i0 == u32::MAX || i1 == u32::MAX || i2 == u32::MAX
+                        || i0 as usize >= verts.len()
+                        || i1 as usize >= verts.len()
+                        || i2 as usize >= verts.len()
+                    {
+                        t += 3;
+                        continue;
+                    }
                     let a = verts[i0 as usize];
                     let b = verts[i1 as usize];
                     let c = verts[i2 as usize];
