@@ -144,6 +144,65 @@ pub fn repair_mesh(tris: &[Tri], colors: &[[f32; 3]]) -> (Vec<Tri>, Vec<[f32; 3]
     (out, out_colors, open)
 }
 
+/// Зашивает открытые граничные рёбра, попавшие в выделенную область,
+/// тонкой однослойной веерной триангуляцией (без толщины).
+pub fn stitch_boundary_inside<F: Fn([f32; 3]) -> bool>(
+    tris: &[Tri], colors: &[[f32; 3]], inside: F,
+) -> (Vec<Tri>, Vec<[f32; 3]>, usize) {
+    let (mut verts, mut faces) = weld(tris);
+    let mut dir: HashMap<(u32, u32), usize> = HashMap::new();
+    for f in faces.iter() {
+        for e in [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])] {
+            *dir.entry(e).or_insert(0) += 1;
+        }
+    }
+    let mut succ: HashMap<u32, u32> = HashMap::new();
+    for (&(a, b), &c) in dir.iter() {
+        if c == 1 && !dir.contains_key(&(b, a))
+            && inside(verts[a as usize]) && inside(verts[b as usize]) {
+            succ.entry(a).or_insert(b);
+        }
+    }
+    let mut visited: HashSet<u32> = HashSet::new();
+    let mut loops: Vec<Vec<u32>> = Vec::new();
+    let starts: Vec<u32> = succ.keys().copied().collect();
+    for start in starts {
+        if visited.contains(&start) { continue; }
+        let mut lp = Vec::new();
+        let mut cur = start;
+        let mut closed = false;
+        for _ in 0..200_000 {
+            if !visited.insert(cur) { break; }
+            lp.push(cur);
+            match succ.get(&cur).copied() {
+                Some(n) => { cur = n; if cur == start { closed = true; break; } }
+                None => break,
+            }
+        }
+        if closed && lp.len() >= 3 { loops.push(lp); }
+    }
+    for lp in loops {
+        let mut c = [0.0f32; 3];
+        for &vi in &lp {
+            let p = verts[vi as usize];
+            c[0] += p[0]; c[1] += p[1]; c[2] += p[2];
+        }
+        let n = lp.len() as f32;
+        c[0] /= n; c[1] /= n; c[2] /= n;
+        let ci = verts.len() as u32;
+        verts.push(c);
+        for w in lp.windows(2) { faces.push([w[0], w[1], ci]); }
+        faces.push([*lp.last().unwrap(), lp[0], ci]);
+    }
+    let mut out = Vec::with_capacity(faces.len());
+    for f in &faces {
+        out.push(Tri { a: verts[f[0] as usize], b: verts[f[1] as usize], c: verts[f[2] as usize] });
+    }
+    let open = undirected_edge_counts(&faces).values().filter(|&&c| c == 1).count();
+    let out_colors = resample_colors(tris, colors, &out);
+    (out, out_colors, open)
+}
+
 /// Переносит цвета на новую сетку: средний цвет ближайшей исходной грани.
 fn resample_colors(old: &[Tri], colors: &[[f32; 3]], new: &[Tri]) -> Vec<[f32; 3]> {
     let default = [0.843f32, 0.824, 0.784];

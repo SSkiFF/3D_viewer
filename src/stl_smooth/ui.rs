@@ -1,7 +1,27 @@
 use std::time::Instant;
 use std::io::Write;
+use std::collections::HashSet;
 use crate::app::App;
-use super::{build_smooth_model_ctx_colored, scale_mm_per_meter, SmoothParams, repair};
+use crate::stl_walls::mesh::Tri;
+use super::{build_smooth_model_ctx_colored, scale_mm_per_meter, SmoothParams, repair, mesh_select};
+
+/// Удаляет треугольники по индексам; цвета хранятся по 3 на треугольник.
+fn remove_tri_indices(tris: &mut Vec<Tri>, colors: &mut Vec<[f32; 3]>, sel: &HashSet<usize>) {
+    let per_vertex = colors.len() == tris.len() * 3;
+    let mut nt: Vec<Tri> = Vec::with_capacity(tris.len());
+    let mut nc: Vec<[f32; 3]> = Vec::with_capacity(colors.len());
+    for (i, t) in tris.iter().enumerate() {
+        if sel.contains(&i) { continue; }
+        nt.push(*t);
+        if per_vertex {
+            nc.push(colors[i * 3]);
+            nc.push(colors[i * 3 + 1]);
+            nc.push(colors[i * 3 + 2]);
+        }
+    }
+    *tris = nt;
+    if per_vertex { *colors = nc; }
+}
 
 impl App {
     pub fn smooth_params(&self) -> SmoothParams {
@@ -124,9 +144,23 @@ impl App {
                 if ui.add_enabled(can_save, egui::Button::new("💾 Сохранить Меш (OBJ)")).clicked() {
                     self.save_smooth_obj();
                 }
+                if ui.ctx().input(|i| i.key_pressed(egui::Key::Delete)) && !self.selected_triangles.is_empty() {
+                    self.delete_selected_triangles();
+                }
                 let oe = self.smooth_open_edges;
                 let oc = if oe == 0 { egui::Color32::from_rgb(80, 220, 120) } else { egui::Color32::from_rgb(240, 90, 80) };
                 ui.colored_label(oc, format!("Открытых рёбер: {}", oe));
+                ui.colored_label(egui::Color32::from_rgb(255, 160, 40),
+                    format!("Выделено треугольников: {}", self.selected_triangles.len()));
+                ui.checkbox(&mut self.smooth_heal_after_delete, "🩹 Заживлять срез после удаления");
+                if ui.add_enabled(!self.selected_triangles.is_empty(),
+                    egui::Button::new("🗑 Удалить выделенные треугольники (Del)")).clicked() {
+                    self.delete_selected_triangles();
+                }
+                if ui.add_enabled(!self.selected_triangles.is_empty() && self.stitch_rx.is_none(),
+                    egui::Button::new("🪡 Встроить заплатку в выделенную область")).clicked() {
+                    self.stitch_selected_patch();
+                }
                 if ui.add_enabled(self.repair_rx.is_none() && !self.smooth_stl_mesh.is_empty(),
                     egui::Button::new("🔧 Восстановить сетку (исправить открытые рёбра)")).clicked() {
                     self.repair_smooth_mesh();
@@ -189,6 +223,62 @@ impl App {
                 "Предпросмотр готов: {} треугольников, {:.1} × {:.1} × {:.1} мм, {:.1} с",
                 res.tris.len(), res.size_mm[0], res.size_mm[1], res.size_mm[2], dt);
             Ok((res.tris, res.world_tris, res.world_colors, res.world_to_mm, res.offset_mm, res.size_mm, res.points_used, msg))
+        }));
+    }
+
+    /// Удаляет выделенные треугольники из preview/STL и при необходимости заживляет срез.
+    pub fn delete_selected_triangles(&mut self) {
+        if self.selected_triangles.is_empty() {
+            self.say("Нет выделенных треугольников");
+            return;
+        }
+        let sel: HashSet<usize> = self.selected_triangles.iter().copied().collect();
+        remove_tri_indices(&mut self.smooth_preview_mesh, &mut self.smooth_preview_colors, &sel);
+        let mut no_colors: Vec<[f32; 3]> = Vec::new();
+        remove_tri_indices(&mut self.smooth_stl_mesh, &mut no_colors, &sel);
+        if self.smooth_heal_after_delete {
+            let (w, c, _) = repair::repair_mesh(&self.smooth_preview_mesh, &self.smooth_preview_colors);
+            self.smooth_preview_mesh = w;
+            self.smooth_preview_colors = c;
+            let (s, _, _) = repair::repair_mesh(&self.smooth_stl_mesh, &[]);
+            self.smooth_stl_mesh = s;
+        }
+        self.selected_triangles.clear();
+        self.smooth_open_edges = repair::count_open_edges(&self.smooth_stl_mesh);
+        self.smooth_preview_ready = !self.smooth_preview_mesh.is_empty();
+        self.smooth_preview_dirty = true;
+        self.say(format!("Удалено треугольников: {}, открытых рёбер: {}", sel.len(), self.smooth_open_edges));
+    }
+
+    /// Фоновая тонкая заплатка по открытым граничным рёбрам внутри выделения.
+    pub fn stitch_selected_patch(&mut self) {
+        let Some(region) = self.selection_region() else {
+            self.say("Сначала выделите область рамкой или полилинией");
+            return;
+        };
+        if self.smooth_preview_mesh.is_empty() {
+            self.say("Сначала постройте предпросмотр");
+            return;
+        }
+        if self.stitch_rx.is_some() { self.say("Заплатка уже строится..."); return; }
+        let world = self.smooth_preview_mesh.clone();
+        let colors = self.smooth_preview_colors.clone();
+        let stl = self.smooth_stl_mesh.clone();
+        let vp = self.view_proj;
+        let (sw, sh) = (self.screen_size[0], self.screen_size[1]);
+        self.stitch_rx = Some(self.spawn_bg_task("Встраивание заплатки...", move |ctx| {
+            ctx.set(5);
+            let (w, c, open_w) = repair::stitch_boundary_inside(&world, &colors,
+                |p| mesh_select::inside_region_world(&region, &vp, sw, sh, p));
+            ctx.set(60);
+            let (s, open_s) = if stl.is_empty() {
+                (Vec::new(), open_w)
+            } else {
+                let (s2, _, o2) = repair::repair_mesh(&stl, &[]);
+                (s2, o2)
+            };
+            ctx.set(98);
+            Ok((s, w, c, open_s))
         }));
     }
 

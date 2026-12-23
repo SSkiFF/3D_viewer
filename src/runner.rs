@@ -946,12 +946,15 @@ impl ApplicationHandler for State {
 
                 if self.app.smooth_preview_dirty {
                     if let Some(rs) = &mut self.render_state {
-                        let patch = self.app.wall_patch_world_tris();
                         let mut mesh = self.app.smooth_preview_mesh.clone();
                         let mut colors = self.app.smooth_preview_colors.clone();
-                        let patch_col = [0.92f32, 0.55, 0.18];
-                        mesh.extend(patch.iter().copied());
-                        colors.extend(std::iter::repeat(patch_col).take(patch.len() * 3));
+                        if colors.len() == mesh.len() * 3 {
+                            for &ti in &self.app.selected_triangles {
+                                if ti * 3 + 2 < colors.len() {
+                                    for k in 0..3 { colors[ti * 3 + k] = [1.0, 0.45, 0.05]; }
+                                }
+                            }
+                        }
                         let contour = self.app.wall_patch_points.clone();
                         if self.app.show_smooth_preview && !mesh.is_empty() {
                             rs.set_preview_mesh(&mesh, &colors, &contour);

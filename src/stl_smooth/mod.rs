@@ -4,6 +4,7 @@ pub mod smoothing;
 pub mod ui;
 pub mod wall_patch;
 pub mod repair;
+pub mod mesh_select;
 mod mc_tables;
 
 use std::collections::HashMap;

@@ -238,6 +238,8 @@ impl App {
 
     pub fn select_cancel(&mut self) {
         self.reset_select();
+        self.selected_triangles.clear();
+        self.smooth_preview_dirty = true;
         self.say("Выделение отменено");
     }
 
@@ -287,6 +289,7 @@ impl App {
     }
 
        pub fn compute_select(&mut self) {
+        self.compute_selected_triangles();
         self.select_points.clear();
         let idx = self.active;
         let Some(c) = self.clouds.get(idx) else { return; };
