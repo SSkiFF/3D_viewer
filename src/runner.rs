@@ -951,7 +951,7 @@ impl ApplicationHandler for State {
                         let mut colors = self.app.smooth_preview_colors.clone();
                         let patch_col = [0.92f32, 0.55, 0.18];
                         mesh.extend(patch.iter().copied());
-                        colors.extend(std::iter::repeat(patch_col).take(patch.len()));
+                        colors.extend(std::iter::repeat(patch_col).take(patch.len() * 3));
                         let contour = self.app.wall_patch_points.clone();
                         if self.app.show_smooth_preview && !mesh.is_empty() {
                             rs.set_preview_mesh(&mesh, &colors, &contour);

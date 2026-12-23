@@ -22,7 +22,7 @@ impl Field3D {
 /// `resolution` — число узлов по максимальной оси (128/192/256),
 /// `smooth` — степень сглаживания 1..10,
 /// `inflate_vox` — добавка к радиусу оболочки в вокселях (0..4).
-pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflate_vox: f32, iso_base: f32) -> Field3D {
+pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflate_vox: f32, iso_base: f32, fill_inside: bool) -> Field3D {
     let res = resolution.clamp(32, 320);
     let margin = 4usize;
     let usable = (res as f32 - 2.0 * margin as f32).max(8.0);
@@ -136,10 +136,12 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
             dist[idx] = far;
         }
     }
-    fill_cavities(&mut solid, nx, ny, nz);
-    for idx in 0..total {
-        if solid[idx] == 1 && dist[idx] > iso_radius {
-            dist[idx] = 0.0;
+    if fill_inside {
+        fill_cavities(&mut solid, nx, ny, nz);
+        for idx in 0..total {
+            if solid[idx] == 1 && dist[idx] > iso_radius {
+                dist[idx] = 0.0;
+            }
         }
     }
 

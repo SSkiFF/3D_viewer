@@ -107,12 +107,14 @@ fn fs_lines(in: LineOut) -> @location(0) vec4<f32> {
 struct MeshIn {
     @location(0) position: vec3<f32>,
     @location(1) color: vec3<f32>,
+    @location(2) normal: vec3<f32>,
 };
 
 struct MeshOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) color: vec3<f32>,
+    @location(2) normal: vec3<f32>,
 };
 
 @vertex
@@ -121,19 +123,20 @@ fn vs_mesh(in: MeshIn) -> MeshOut {
     let wp = u.model * vec4<f32>(in.position, 1.0);
     o.world = wp.xyz;
     o.color = in.color;
+    o.normal = normalize((u.model * vec4<f32>(in.normal, 0.0)).xyz);
     o.clip = u.view_proj * wp;
     return o;
 }
 
 @fragment
 fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
-    // Нормаль грани из экранных производных и двухточечное освещение.
-    let n = normalize(cross(dpdx(in.world), dpdy(in.world)));
-    let key = normalize(vec3<f32>(0.5, 0.4, 0.8));
-    let fill = normalize(vec3<f32>(-0.4, -0.3, -0.5));
-    let ambient = 0.28;
-    let d1 = abs(dot(n, key));
-    let d2 = abs(dot(n, fill));
-    let sh = ambient + 0.6 * d1 + 0.3 * d2;
-    return vec4<f32>(in.color * sh, 1.0);
+    // Направленный свет по нормали грани: ключевой + контровой.
+    let n = normalize(in.normal);
+    let light1 = normalize(vec3<f32>(0.45, 0.35, 0.82));
+    let light2 = normalize(vec3<f32>(-0.5, -0.4, -0.3));
+    let ambient = 0.22;
+    let shade = (ambient
+        + max(dot(n, light1), 0.0) * 0.75
+        + max(dot(n, light2), 0.0) * 0.25).clamp(0.18, 1.15);
+    return vec4<f32>(in.color * shade, 1.0);
 }

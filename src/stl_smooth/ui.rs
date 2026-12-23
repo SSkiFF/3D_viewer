@@ -12,6 +12,7 @@ impl App {
             target_mm: self.smooth_target_mm,
             mm_per_meter: scale_mm_per_meter(self.smooth_scale_denom),
             iso_radius: self.smooth_iso_radius.clamp(0.75, 1.60),
+            fill_inside: self.smooth_fill_inside,
         }
     }
 
@@ -75,6 +76,10 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.smooth_level, 1..=10).text("1..10"));
                 ui.label("Порог оболочки / отверстий (воксели):");
                 ui.add(egui::Slider::new(&mut self.smooth_iso_radius, 0.75..=1.60).text("0.75..1.60"));
+                if ui.add_enabled(self.smooth_preview_rx.is_none(), egui::Button::new("🧱 Залить внутри (убрать пустоты)")).clicked() {
+                    self.smooth_fill_inside = true;
+                    self.build_smooth_preview();
+                }
                 ui.label("Толщина оболочки / заполнение (мм):");
                 ui.add(egui::DragValue::new(&mut self.smooth_inflate_mm).speed(0.2).clamp_range(0.0..=10.0));
                 ui.separator();

@@ -1,7 +1,7 @@
 use wgpu::*;
 use wgpu::util::DeviceExt;
 use crate::data::point_cloud::{Point, PointCloud};
-use crate::stl_walls::mesh::Tri;
+use crate::stl_walls::mesh::{tri_normal, Tri};
 use crate::data::wall::WallPolyline;
 use crate::renderer::camera::Camera;
 use crate::app::SelectState;
@@ -303,11 +303,12 @@ impl RenderState {
                 module: &shader, entry_point: "vs_mesh",
                 compilation_options: PipelineCompilationOptions::default(),
                 buffers: &[VertexBufferLayout {
-                    array_stride: 24,
+                    array_stride: 36,
                     step_mode: VertexStepMode::Vertex,
                     attributes: &[
                         VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 },
                         VertexAttribute { offset: 12, shader_location: 1, format: VertexFormat::Float32x3 },
+                        VertexAttribute { offset: 24, shader_location: 2, format: VertexFormat::Float32x3 },
                     ],
                 }],
             },
@@ -470,13 +471,19 @@ impl RenderState {
             self.preview_edges = None;
             return;
         }
-        let fallback = [0.824f32, 0.804, 0.765];
-        let mut verts: Vec<[f32; 6]> = Vec::with_capacity(tris.len() * 3);
+        let fallback = [0.843f32, 0.824, 0.784];
+        let per_vertex = colors.len() == tris.len() * 3;
+        let mut verts: Vec<[f32; 9]> = Vec::with_capacity(tris.len() * 3);
         let mut edges: Vec<LineVertex> = Vec::with_capacity(tris.len() * 3);
         for (ti, t) in tris.iter().enumerate() {
-            let c = colors.get(ti).copied().unwrap_or(fallback);
-            for p in [t.a, t.b, t.c] {
-                verts.push([p[0], p[1], p[2], c[0], c[1], c[2]]);
+            let n = tri_normal(t);
+            for (vi, p) in [t.a, t.b, t.c].iter().enumerate() {
+                let c = if per_vertex {
+                    colors.get(ti * 3 + vi).copied().unwrap_or(fallback)
+                } else {
+                    colors.get(ti).copied().unwrap_or(fallback)
+                };
+                verts.push([p[0], p[1], p[2], n[0], n[1], n[2], c[0], c[1], c[2]]);
             }
             let col = [0.24, 0.23, 0.20];
             edges.push(LineVertex { start: t.a, end: t.b, color: col });

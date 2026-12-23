@@ -24,11 +24,13 @@ pub struct SmoothParams {
     pub mm_per_meter: f32,
     /// Базовый радиус изоповерхности в вокселях (порог оболочки/отверстий).
     pub iso_radius: f32,
+    /// Заливать внутренние полости (flood fill снаружи) — монолит.
+    pub fill_inside: bool,
 }
 
 impl Default for SmoothParams {
     fn default() -> Self {
-        Self { resolution: 192, smooth: 5, inflate_mm: 0.0, target_mm: 0.0, mm_per_meter: 10.0, iso_radius: 0.95 }
+        Self { resolution: 192, smooth: 5, inflate_mm: 0.0, target_mm: 0.0, mm_per_meter: 10.0, iso_radius: 0.95, fill_inside: true }
     }
 }
 
@@ -84,7 +86,7 @@ pub fn build_smooth_model_ctx_colored(
         ctx.as_ref().map(|c| c.tick(p)).unwrap_or(false)
     };
     if tick(5) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), world_to_mm: 1.0, offset_mm: [0.0; 3], size_mm: [0.0; 3], points_used: 0 }; }
-    let field = voxel_sdf::build_field(points, params.resolution, params.smooth, inflate_vox, params.iso_radius);
+    let field = voxel_sdf::build_field(points, params.resolution, params.smooth, inflate_vox, params.iso_radius, params.fill_inside);
     if tick(55) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), world_to_mm: 1.0, offset_mm: [0.0; 3], size_mm: [0.0; 3], points_used: 0 }; }
     let mut tris = marching_cubes::extract(&field, 0.5);
     if tick(80) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), world_colors: Vec::new(), world_to_mm: 1.0, offset_mm: [0.0; 3], size_mm: [0.0; 3], points_used: 0 }; }
@@ -151,17 +153,13 @@ pub fn build_smooth_model_ctx_colored(
     SmoothResult { tris, world_tris, world_colors, world_to_mm: s_total, offset_mm: lo, size_mm, points_used: points.len() }
 }
 
-/// Цвет грани: средний RGB ближайших точек из разреженной воксельной сетки.
+/// Цвета вершин: RGB ближайшей точки облака из разреженной воксельной сетки.
+/// Возвращает 3 цвета на каждый треугольник; без цветов — светло-серый гипс.
 fn sample_triangle_colors(tris: &[Tri], points: &[[f32; 3]], colors: Option<&[[f32; 3]]>) -> Vec<[f32; 3]> {
-    let default = [0.824f32, 0.804, 0.765];
-    let mut out = vec![default; tris.len()];
+    let default = [0.843f32, 0.824, 0.784];
+    let mut out = vec![default; tris.len() * 3];
     let Some(cols) = colors else { return out; };
     if cols.len() != points.len() || points.is_empty() { return out; }
-    // Если у облака нет реальных цветов (серый/белый по умолчанию) — гипс.
-    let has_color = cols.iter().any(|c| {
-        (c[0] - c[1]).abs() > 0.03 || (c[1] - c[2]).abs() > 0.03 || (c[0] - c[2]).abs() > 0.03
-    });
-    if !has_color { return out; }
 
     let mut mn = [f32::MAX; 3];
     let mut mx = [f32::MIN; 3];
@@ -180,30 +178,34 @@ fn sample_triangle_colors(tris: &[Tri], points: &[[f32; 3]], colors: Option<&[[f
         let e = grid.entry(key(*p)).or_insert([0.0; 4]);
         e[0] += c[0]; e[1] += c[1]; e[2] += c[2]; e[3] += 1.0;
     }
-    for (ti, t) in tris.iter().enumerate() {
-        let centroid = [
-            (t.a[0] + t.b[0] + t.c[0]) / 3.0,
-            (t.a[1] + t.b[1] + t.c[1]) / 3.0,
-            (t.a[2] + t.b[2] + t.c[2]) / 3.0,
-        ];
-        let (ki, kj, kk) = key(centroid);
-        let mut best: Option<([f32; 3], f32)> = None;
+    let sample = |p: [f32; 3]| -> Option<[f32; 3]> {
+        let (ki, kj, kk) = key(p);
         for r in 1..=3i32 {
+            let mut best: Option<([f32; 3], f32)> = None;
             for dk in -r..=r {
                 for dj in -r..=r {
                     for di in -r..=r {
                         if let Some(e) = grid.get(&(ki + di, kj + dj, kk + dk)) {
                             let n = e[3].max(1.0);
-                            let col = [e[0] / n, e[1] / n, e[2] / n];
+                            let mut col = [e[0] / n, e[1] / n, e[2] / n];
+                            // Некоторые источники хранят 0..255 — нормализуем.
+                            if col[0].max(col[1]).max(col[2]) > 1.5 {
+                                for k in 0..3 { col[k] /= 255.0; }
+                            }
                             let d2 = (di * di + dj * dj + dk * dk) as f32;
                             if best.map(|(_, bd)| d2 < bd).unwrap_or(true) { best = Some((col, d2)); }
                         }
                     }
                 }
             }
-            if best.is_some() { break; }
+            if let Some((col, _)) = best { return Some(col); }
         }
-        if let Some((col, _)) = best { out[ti] = col; }
+        None
+    };
+    for (ti, t) in tris.iter().enumerate() {
+        for (vi, p) in [t.a, t.b, t.c].iter().enumerate() {
+            if let Some(col) = sample(*p) { out[ti * 3 + vi] = col; }
+        }
     }
     out
 }
@@ -241,7 +243,7 @@ mod tests {
                 pts.push([r * th.sin() * ph.cos(), r * th.sin() * ph.sin(), r * th.cos()]);
             }
         }
-        let params = SmoothParams { resolution: 64, smooth: 3, inflate_mm: 0.0, target_mm: 100.0, mm_per_meter: 10.0, iso_radius: 0.95 };
+        let params = SmoothParams { resolution: 64, smooth: 3, inflate_mm: 0.0, target_mm: 100.0, mm_per_meter: 10.0, iso_radius: 0.95, fill_inside: true };
         let res = build_smooth_model(&pts, &params);
         assert!(res.tris.len() > 100, "tris {}", res.tris.len());
         assert!((res.size_mm[0] - 100.0).abs() < 5.0, "size {:?}", res.size_mm);
