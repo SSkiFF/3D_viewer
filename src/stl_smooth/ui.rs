@@ -153,6 +153,12 @@ impl App {
                 ui.colored_label(egui::Color32::from_rgb(255, 160, 40),
                     format!("Выделено треугольников: {}", self.selected_triangles.len()));
                 ui.checkbox(&mut self.smooth_heal_after_delete, "🩹 Заживлять срез после удаления");
+                if ui.checkbox(&mut self.smooth_auto_stitch,
+                    "🪡 Встраивать заплатку (выделите дыру рамкой или полилинией)").changed()
+                    && self.smooth_auto_stitch && self.selection_region().is_some()
+                    && !self.smooth_preview_mesh.is_empty() {
+                    self.stitch_selected_patch();
+                }
                 if ui.add_enabled(!self.selected_triangles.is_empty(),
                     egui::Button::new("🗑 Удалить выделенные треугольники (Del)")).clicked() {
                     self.delete_selected_triangles();
@@ -166,29 +172,6 @@ impl App {
                     self.repair_smooth_mesh();
                 }
                 ui.separator();
-                ui.label(egui::RichText::new("Ручные заплатки стен").strong());
-                let prev_mode = self.wall_patch_mode;
-                ui.checkbox(&mut self.wall_patch_mode, "🧱 Дорисовать стенку (4 точки)");
-                if self.wall_patch_mode != prev_mode {
-                    self.wall_patch_points.clear();
-                    self.smooth_preview_dirty = true;
-                }
-                ui.horizontal(|ui| {
-                    ui.label("Толщина, мм:");
-                    ui.add(egui::DragValue::new(&mut self.wall_patch_thickness_mm).speed(0.2).clamp_range(0.2..=50.0));
-                });
-                ui.label(format!("Точки текущей заплатки: {}/4", self.wall_patch_points.len()));
-                if self.wall_patch_mode {
-                    ui.label("Кликайте 4 угла пролома на сцене");
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Удалить последнюю").clicked() { self.remove_last_wall_patch(); }
-                    if ui.button("Очистить заплатки").clicked() { self.clear_wall_patches(); }
-                });
-                ui.label(format!("Заплаток: {}", self.wall_patches.len()));
-                for (i, p) in self.wall_patches.iter().enumerate() {
-                    ui.label(format!("#{} — {:.1} мм", i + 1, p.thickness_mm));
-                }
                 if self.smooth_preview_ready {
                     ui.label(format!("Предпросмотр: {} треугольников", self.smooth_preview_mesh.len()));
                 }
@@ -252,7 +235,7 @@ impl App {
 
     /// Фоновая тонкая заплатка по открытым граничным рёбрам внутри выделения.
     pub fn stitch_selected_patch(&mut self) {
-        let Some(region) = self.selection_region() else {
+        let Some(region) = self.selection_region_padded(10.0) else {
             self.say("Сначала выделите область рамкой или полилинией");
             return;
         };

@@ -180,6 +180,7 @@ pub struct App {
     /// Индексы выделенных треугольников preview_mesh.
     pub selected_triangles: Vec<usize>,
     pub smooth_heal_after_delete: bool,
+    pub smooth_auto_stitch: bool,
     pub stitch_rx: Option<mpsc::Receiver<Result<(Vec<crate::stl_walls::mesh::Tri>, Vec<crate::stl_walls::mesh::Tri>, Vec<[f32; 3]>, usize), String>>>,
     pub repair_rx: Option<mpsc::Receiver<Result<(Vec<crate::stl_walls::mesh::Tri>, Vec<crate::stl_walls::mesh::Tri>, Vec<[f32; 3]>, usize), String>>>,
     pub smooth_inflate_mm: f32,
@@ -330,7 +331,7 @@ impl App {
             stl_base_plate: true, stl_base_thickness: 1.6,
             show_smooth_panel: false, smooth_resolution: 192, smooth_level: 5, smooth_iso_radius: 0.95, smooth_fill_inside: true, smooth_fill_radius: 6,
             smooth_open_edges: 0, repair_rx: None,
-            selected_triangles: Vec::new(), smooth_heal_after_delete: true, stitch_rx: None,
+            selected_triangles: Vec::new(), smooth_heal_after_delete: true, smooth_auto_stitch: false, stitch_rx: None,
             smooth_inflate_mm: 0.0, smooth_target_mm: 0.0, smooth_scale_denom: 100.0,
             smooth_stl_mesh: Vec::new(), smooth_preview_mesh: Vec::new(),
             smooth_preview_colors: Vec::new(), smooth_preview_ready: false,

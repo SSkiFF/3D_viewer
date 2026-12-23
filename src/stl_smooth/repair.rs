@@ -190,31 +190,76 @@ pub fn stitch_boundary_inside<F: Fn([f32; 3]) -> bool>(
             *dir.entry(e).or_insert(0) += 1;
         }
     }
-    let mut succ: HashMap<u32, u32> = HashMap::new();
+    let mut out: HashMap<u32, Vec<u32>> = HashMap::new();
     for (&(a, b), &c) in dir.iter() {
         if c == 1 && !dir.contains_key(&(b, a))
-            && inside(verts[a as usize]) && inside(verts[b as usize]) {
-            succ.entry(a).or_insert(b);
+            && (inside(verts[a as usize]) || inside(verts[b as usize])) {
+            out.entry(a).or_default().push(b);
         }
     }
-    let mut visited: HashSet<u32> = HashSet::new();
+    let mut used: HashSet<(u32, u32)> = HashSet::new();
     let mut loops: Vec<Vec<u32>> = Vec::new();
-    let starts: Vec<u32> = succ.keys().copied().collect();
-    for start in starts {
-        if visited.contains(&start) { continue; }
-        let mut lp = Vec::new();
-        let mut cur = start;
+    let mut open: Vec<Vec<u32>> = Vec::new();
+    let starts: Vec<(u32, u32)> = out.iter()
+        .flat_map(|(&a, bs)| bs.iter().map(move |&b| (a, b)))
+        .collect();
+    for (start, first) in starts {
+        if used.contains(&(start, first)) { continue; }
+        used.insert((start, first));
+        let mut lp: Vec<u32> = vec![start, first];
+        let mut prev = start;
+        let mut cur = first;
         let mut closed = false;
-        for _ in 0..200_000 {
-            if !visited.insert(cur) { break; }
-            lp.push(cur);
-            match succ.get(&cur).copied() {
-                Some(n) => { cur = n; if cur == start { closed = true; break; } }
-                None => break,
+        for _ in 0..50_000 {
+            if cur == start { closed = true; break; }
+            let a = verts[prev as usize];
+            let b = verts[cur as usize];
+            let ix = b[0] - a[0]; let iy = b[1] - a[1]; let iz = b[2] - a[2];
+            let ilen = (ix * ix + iy * iy + iz * iz).sqrt().max(1e-9);
+            let mut best: Option<u32> = None;
+            let mut best_dot = -2.0f32;
+            if let Some(cands) = out.get(&cur) {
+                for &cand in cands {
+                    if used.contains(&(cur, cand)) { continue; }
+                    let c = verts[cand as usize];
+                    let nx = c[0] - b[0]; let ny = c[1] - b[1]; let nz = c[2] - b[2];
+                    let nlen = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-9);
+                    let dot = (ix * nx + iy * ny + iz * nz) / (ilen * nlen);
+                    if dot > best_dot { best_dot = dot; best = Some(cand); }
+                }
+            }
+            let Some(nxt) = best else { break; };
+            used.insert((cur, nxt));
+            if nxt == start { closed = true; break; }
+            lp.push(nxt);
+            prev = cur;
+            cur = nxt;
+        }
+        if lp.len() >= 3 {
+            if closed { loops.push(lp); } else { open.push(lp); }
+        }
+    }
+    // Соединяем ближайшие концы разорванных цепочек в один контур.
+    while open.len() > 1 {
+        let mut base = open.remove(0);
+        let end = *base.last().unwrap();
+        let pe = verts[end as usize];
+        let mut bi = 0usize;
+        let mut bd = f32::MAX;
+        let mut brev = false;
+        for (i, ch) in open.iter().enumerate() {
+            for (rev, vi) in [(false, ch[0]), (true, *ch.last().unwrap())] {
+                let p = verts[vi as usize];
+                let d = (p[0] - pe[0]).powi(2) + (p[1] - pe[1]).powi(2) + (p[2] - pe[2]).powi(2);
+                if d < bd { bd = d; bi = i; brev = rev; }
             }
         }
-        if closed && lp.len() >= 3 { loops.push(lp); }
+        let mut other = open.remove(bi);
+        if brev { other.reverse(); }
+        base.extend(other);
+        open.push(base);
     }
+    if let Some(lp) = open.pop() { if lp.len() >= 3 { loops.push(lp); } }
     for lp in loops {
         let mut c = [0.0f32; 3];
         for &vi in &lp {

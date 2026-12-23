@@ -290,6 +290,14 @@ impl App {
 
        pub fn compute_select(&mut self) {
         self.compute_selected_triangles();
+        if self.smooth_auto_stitch {
+            if self.selection_region().is_some() && !self.smooth_preview_mesh.is_empty() && self.stitch_rx.is_none() {
+                self.stitch_selected_patch();
+            }
+            // В режиме заплатки выделение служит только зоной ремонта сетки.
+            self.select_points.clear();
+            return;
+        }
         self.select_points.clear();
         let idx = self.active;
         let Some(c) = self.clouds.get(idx) else { return; };

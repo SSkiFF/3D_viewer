@@ -70,6 +70,28 @@ impl App {
         }
     }
 
+    /// Экранная область выделения с запасом по краям (пиксели).
+    pub fn selection_region_padded(&self, pad: f32) -> Option<ScreenRegion> {
+        Some(match self.selection_region()? {
+            ScreenRegion::Frame { x0, x1, y0, y1 } => ScreenRegion::Frame {
+                x0: x0 - pad, x1: x1 + pad, y0: y0 - pad, y1: y1 + pad,
+            },
+            ScreenRegion::Poly(poly) => {
+                let n = poly.len().max(1) as f32;
+                let cx = poly.iter().map(|p| p.0).sum::<f32>() / n;
+                let cy = poly.iter().map(|p| p.1).sum::<f32>() / n;
+                ScreenRegion::Poly(poly.into_iter().map(|(x, y)| {
+                    let dx = x - cx; let dy = y - cy;
+                    let len = (dx * dx + dy * dy).sqrt();
+                    if len < 1e-3 { (x, y) } else {
+                        let k = (len + pad) / len;
+                        (cx + dx * k, cy + dy * k)
+                    }
+                }).collect())
+            }
+        })
+    }
+
     /// Помечает треугольники preview_mesh, попавшие в текущее выделение.
     pub fn compute_selected_triangles(&mut self) {
         self.selected_triangles.clear();
