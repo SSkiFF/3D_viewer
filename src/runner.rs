@@ -50,6 +50,7 @@ pub struct State {
     mk_count: usize,
     mk_size: f32,
     mk_tail: Option<Vec3>,
+    mk_sig: f32,
     snap_last: Option<Vec3>,
     snap_size: f32,
     ov_key: (usize, bool, bool, usize),
@@ -58,6 +59,7 @@ pub struct State {
     select_orbit_started: bool,
     select_lmb_frame_drag: bool,
     last_select_redraw: Instant,
+    georef_press: Option<(f64, f64)>,
     #[cfg(target_os = "android")]
     touch: TouchTracker,
 }
@@ -87,6 +89,7 @@ impl State {
             mk_count: 0,
             mk_size: 0.0,
             mk_tail: None,
+            mk_sig: 0.0,
             snap_last: None,
             snap_size: 0.0,
             ov_key: (usize::MAX, false, false, 0),
@@ -95,6 +98,7 @@ impl State {
             select_orbit_started: false,
             select_lmb_frame_drag: false,
             last_select_redraw: Instant::now(),
+            georef_press: None,
             #[cfg(target_os = "android")]
             touch: TouchTracker::default(),
         }
@@ -404,6 +408,13 @@ impl State {
     best.map(|(d2, p)| (Vec3::from(p), d2))
 }
 
+    fn pick_georef_point(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Vec3 {
+        if let Some((p, _)) = self.pick_point_d(sx, sy, ww, wh) {
+            return p;
+        }
+        self.pick_tool(sx, sy, ww, wh)
+    }
+
     fn pick_tool(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Vec3 {
         if self.app.snap_enabled {
             if let Some((p, d2)) = self.pick_point_d(sx, sy, ww, wh) {
@@ -432,7 +443,11 @@ impl State {
 
     fn collect_markers(&self) -> Vec<Vec3> {
         let mut v: Vec<Vec3> = Vec::new();
-        if !self.markers_wanted() && !self.app.wall_patch_mode && self.app.wall_patch_points.is_empty() { return v; }
+        if !self.markers_wanted() && !self.app.wall_patch_mode && self.app.wall_patch_points.is_empty()
+            && !self.app.georef.open
+        {
+            return v;
+        }
         for p in &self.app.wall_patch_points { v.push(Vec3::from(*p)); }
         for p in &self.app.picks { v.push(*p); }
         for (a, b) in &self.app.measurements { v.push(*a); v.push(*b); }
@@ -443,7 +458,19 @@ impl State {
             }
         }
         if let SectionState::Drawing(pts) = &self.app.section_state { v.extend(pts.iter().copied()); }
-        if v.len() > 64 { v.truncate(64); }
+        if self.app.georef.open {
+            let o = self.app.real_offset();
+            for p in &self.app.georef.points {
+                if p.has_cloud {
+                    v.push(Vec3::new(
+                        (p.cloud[0] - o[0]) as f32,
+                        (p.cloud[1] - o[1]) as f32,
+                        (p.cloud[2] - o[2]) as f32,
+                    ));
+                }
+            }
+        }
+        if v.len() > 128 { v.truncate(128); }
         v
     }
 }
@@ -543,8 +570,8 @@ impl ApplicationHandler for State {
                     if let PhysicalKey::Code(code) = event.physical_key {
                         if event.state == ElementState::Pressed {
                             let ctrl = self.keys.contains(&KeyCode::ControlLeft) || self.keys.contains(&KeyCode::ControlRight);
-                            if ctrl && code == KeyCode::KeyZ { self.app.undo(); }
-                            else if code == KeyCode::Delete {
+                            if ctrl && code == KeyCode::KeyZ && !self.app.license.is_locked() { self.app.undo(); }
+                            else if code == KeyCode::Delete && !self.app.license.is_locked() {
                                 let wants_kb = self.egui_context.wants_keyboard_input();
                                 if !wants_kb || self.app.auto_plan.edit_mode {
                                     if self.app.auto_plan.edit_mode {
@@ -629,6 +656,26 @@ impl ApplicationHandler for State {
             WindowEvent::MouseInput { state, button, .. } => {
                 let pos = self.last_cursor;
                 if state == ElementState::Released {
+                    if button == MouseButton::Left {
+                        if let Some(start) = self.georef_press.take() {
+                            let dx = pos.0 - start.0;
+                            let dy = pos.1 - start.1;
+                            if dx * dx + dy * dy < 25.0 {
+                                let p = self.pick_georef_point(pos.0, pos.1, ww, wh);
+                                let o = self.app.real_offset();
+                                let world = [
+                                    p.x as f64 + o[0],
+                                    p.y as f64 + o[1],
+                                    p.z as f64 + o[2],
+                                ];
+                                let row = self.app.georef.active + 1;
+                                self.app.georef.set_cloud_point(world);
+                                self.app.say(format!("Точка {} привязана к облаку", row));
+                            }
+                            self.win().request_redraw();
+                            return;
+                        }
+                    }
                     if button == MouseButton::Left { self.app.auto_plan.drag_vertex = None; }
                     self.camera.handle_button(button, ElementState::Released, pos);
                     self.select_lmb_press_time = None;
@@ -638,6 +685,15 @@ impl ApplicationHandler for State {
                     self.win().request_redraw();
                 }
                 if state == ElementState::Pressed {
+                    if button == MouseButton::Left
+                        && !egui_wants
+                        && self.app.georef.open
+                        && self.app.georef.picking
+                    {
+                        self.georef_press = Some(pos);
+                        self.win().request_redraw();
+                        return;
+                    }
                     if button == MouseButton::Middle {
                         let now = Instant::now();
                         let dbl = self.last_middle.map(|p| now.duration_since(p).as_millis() < 450).unwrap_or(false);
@@ -924,10 +980,16 @@ impl ApplicationHandler for State {
 				let msize = (self.camera.distance * 0.003 * self.app.point_size).clamp(0.05, 2.0);
                 let marks = self.collect_markers();
                 let tail = marks.last().copied();
-                if marks.len() != self.mk_count || tail != self.mk_tail || (msize - self.mk_size).abs() > self.mk_size * 0.08 {
+                let sig = marks.iter().fold(0.0f32, |a, v| a + v.x + v.y * 2.0 + v.z * 3.0);
+                if marks.len() != self.mk_count
+                    || tail != self.mk_tail
+                    || (sig - self.mk_sig).abs() > 1e-3
+                    || (msize - self.mk_size).abs() > self.mk_size * 0.08
+                {
                     if let Some(rs) = &mut self.render_state { rs.update_markers(&marks, msize); }
                     self.mk_count = marks.len();
                     self.mk_tail = tail;
+                    self.mk_sig = sig;
                     self.mk_size = msize;
                 }
                 

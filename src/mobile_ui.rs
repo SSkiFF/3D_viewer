@@ -162,6 +162,8 @@ pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
                     ui.close_menu();
                     crate::file_browser::open();
                 }
+                let locked = app.license.is_locked();
+                ui.add_enabled_ui(!locked, |ui| {
                 if ui.button("💾 Сохранить (LAS/TXT)").clicked() {
                     ui.close_menu();
                     app.export_active();
@@ -194,6 +196,7 @@ pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
                     ui.close_menu();
                     app.auto_plan.open = true;
                 }
+                }).response.on_disabled_hover_text("Доступно после активации");
             });
 
             ui.menu_button("Вид ▾", |ui| {
@@ -225,6 +228,7 @@ pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
                 if ui.button("🗿 Гладкий STL").clicked() { app.show_smooth_panel = !app.show_smooth_panel; ui.close_menu(); }
                 if ui.button("🧹 Очистка облака").clicked() { app.auto_plan.open = true; ui.close_menu(); }
                 if ui.button("🏞 План (DTM)").clicked() { app.show_plan_window = !app.show_plan_window; ui.close_menu(); }
+                if ui.button("📍 Привязать по точкам").clicked() { ui.close_menu(); app.open_georef(); }
                 ui.separator();
                 ui.label(egui::RichText::new("Инструмент:").weak().small());
                 ui.selectable_value(&mut app.tool, Tool::Navigate, "🖱 Навигация");
@@ -247,6 +251,9 @@ pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
             });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("🔑").on_hover_text("Лицензия").clicked() {
+                    app.license.show = true;
+                }
                 if ui.small_button("❔").on_hover_text("Справка").clicked() {
                     app.show_help = !app.show_help;
                 }

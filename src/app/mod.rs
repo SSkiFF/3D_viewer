@@ -9,6 +9,8 @@ pub mod poly_markers;
 pub mod help;
 pub mod ui_overlays;
 pub mod hcut;
+pub mod georef;
+pub mod license_ui;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc::{self, Receiver}};
 use std::io::{BufWriter, Write};
@@ -264,6 +266,8 @@ pub struct App {
     /// Текущая раскладка: мобильный экран или десктоп.
     pub is_mobile: bool,
     /// Открыта ли панель «Проект / Слои» на мобильном (по умолчанию скрыта).
+    pub georef: georef::GeorefState,
+    pub license: crate::license::LicenseState,
     pub mobile_layers_open: bool,
     /// Открыта ли панель «Свойства» на мобильном (по умолчанию скрыта).
     pub mobile_props_open: bool,
@@ -387,7 +391,8 @@ impl App {
             cleanup_rx: None,
             stl_rx: None,
             walls_rx: None,
-
+            georef: georef::GeorefState::default(),
+            license: crate::license::LicenseState::init(),
         }
     }
 

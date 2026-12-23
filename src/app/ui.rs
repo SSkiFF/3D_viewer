@@ -38,6 +38,9 @@ return;
 self.show_splash = false;
 }
 if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { self.esc_action(); }
+if self.license.is_locked() && self.tool != Tool::Navigate {
+    self.tool = Tool::Navigate;
+}
 self.sync_log();
 self.poll_tasks(ctx);
 if self.is_processing {
@@ -109,6 +112,8 @@ crate::auto_plan::cleanup::apply_requests(self);
 crate::auto_plan::apply_requests(self);
 crate::app::help::show(self, ctx);
 crate::app::help::show_full(self, ctx);
+crate::app::georef::show(self, ctx);
+self.license_show(ctx);
 self.exit_prompt_modal(ctx);
 crate::file_browser::show(ctx, self);
 return;
@@ -118,6 +123,8 @@ ui.horizontal_wrapped(|ui| {
 if ui.button("📂 Открыть").on_hover_text("Загрузить облако точек или CAD").clicked() {
 crate::file_browser::open();
 }
+let license_locked = self.license.is_locked();
+ui.add_enabled_ui(!license_locked, |ui| {
 ui.add_enabled_ui(!self.is_processing && !self.clouds.is_empty(), |ui| {
 if ui.button("🧱 Стены").on_hover_text("Классификация стен/пола/потолка по плоскостям и сшивка стен").clicked() {
     self.show_segment_panel = true;
@@ -154,6 +161,10 @@ ui.add_enabled_ui(self.has_cut_region(), |ui| {
 if ui.button("🟢 Вырезать внутри").clicked() { self.cut_inside(); }
 if ui.button("🔴 Вырезать снаружи").clicked() { self.cut_outside(); }
 });
+if ui.button("📍 Привязать по точкам")
+    .on_hover_text("Геопривязка облака по опорным точкам (XML Росреестра / TXT)")
+    .clicked() { self.open_georef(); }
+}).response.on_disabled_hover_text("Доступно после активации");
 ui.separator();
 if ui.button("Вписать").clicked() { self.view_cmd = Some(ViewCmd::Fit); }
 if ui.button("Сверху").clicked() { self.view_cmd = Some(ViewCmd::Top); }
@@ -168,6 +179,7 @@ if ui.button("📋 Свойства").clicked() { self.show_props = !self.show_p
 if ui.button("🗺 План").clicked() { self.show_plan_window = !self.show_plan_window; }
 if ui.button("🗿 Гладкий STL").on_hover_text("Гладкий STL для памятников/мостов").clicked() { self.show_smooth_panel = !self.show_smooth_panel; }
 if ui.button("🗺 Авто-план").clicked() { self.auto_plan.open = !self.auto_plan.open; }
+if ui.button("🔑 Лицензия").on_hover_text("Статус лицензии и активация").clicked() { self.license.show = true; }
 if ui.button("📖 Справка").clicked() { self.show_help = !self.show_help; }
 if ui.button("📗 Полная справка").clicked() { self.show_full_help = !self.show_full_help; }
 });
@@ -812,6 +824,8 @@ crate::auto_plan::cleanup::apply_requests(self);
         crate::auto_plan::apply_requests(self);
 crate::app::help::show(self, ctx);
 crate::app::help::show_full(self, ctx);
+crate::app::georef::show(self, ctx);
+self.license_show(ctx);
 self.exit_prompt_modal(ctx);
 crate::file_browser::show(ctx, self);
 }
