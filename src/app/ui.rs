@@ -181,8 +181,13 @@ if ui.button("📊 Состояние").clicked() { self.show_state = !self.show
 if ui.button("🗂 Легенда").clicked() { self.show_legend = !self.show_legend; }
 if ui.button("📋 Свойства").clicked() { self.show_props = !self.show_props; }
 if ui.button("🗺 План").clicked() { self.show_plan_window = !self.show_plan_window; }
-if ui.button("🗿 Гладкий STL").on_hover_text("Гладкий STL для памятников/мостов").clicked() { self.show_smooth_panel = !self.show_smooth_panel; }
-if ui.button("🗺 Авто-план").clicked() { self.auto_plan.open = !self.auto_plan.open; }
+if ui.add_enabled(!license_locked, egui::Button::new("🗿 Гладкий STL"))
+    .on_hover_text("Гладкий STL для памятников/мостов")
+    .on_disabled_hover_text("Доступно после активации")
+    .clicked() { self.show_smooth_panel = !self.show_smooth_panel; }
+if ui.add_enabled(!license_locked, egui::Button::new("🗺 Авто-план"))
+    .on_disabled_hover_text("Доступно после активации")
+    .clicked() { self.auto_plan.open = !self.auto_plan.open; }
 if ui.button("🔑 Лицензия").on_hover_text("Статус лицензии и активация").clicked() { self.license.show = true; }
 if ui.button("📖 Справка").clicked() { self.show_help = !self.show_help; }
 if ui.button("📗 Полная справка").clicked() { self.show_full_help = !self.show_full_help; }
