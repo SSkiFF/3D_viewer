@@ -109,11 +109,24 @@ jobs:
         PY
         grep -o 'requestLegacyExternalStorage[^ ]*' "$MANIFEST" || true
         "$BUILD_TOOLS/aapt" package -f -F "$APK" -M "$MANIFEST" -I "$ANDROID_JAR29" -S resources
-        SO_FILE=$(find target/aarch64-linux-android -name 'libviewer_3d.so' | head -1)
-        if [ -z "$SO_FILE" ]; then
-          echo "ERROR: libviewer_3d.so not found" >&2
+        # .so берём строго из профиля android-release (opt-level="z" + thin LTO).
+        # Раньше find искал по всему target/aarch64-linux-android и мог подхватить
+        # библиотеку другого профиля из кэша target/ — APK плавал от 10 до 13 МБ.
+        SO_DIR="target/aarch64-linux-android/android-release"
+        SO_FILE="$SO_DIR/libviewer_3d.so"
+        if [ ! -f "$SO_FILE" ]; then
+          SO_FILE=$(find "$SO_DIR" -name 'libviewer_3d.so' -print -quit)
+        fi
+        if [ -z "$SO_FILE" ] || [ ! -f "$SO_FILE" ]; then
+          echo "ERROR: libviewer_3d.so not found in $SO_DIR" >&2
           exit 1
         fi
+        NDK_FOR_STRIP="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}"
+        if [ -n "$NDK_FOR_STRIP" ]; then
+          STRIP_BIN=$(find "$NDK_FOR_STRIP" -name 'llvm-strip' 2>/dev/null | head -1 || true)
+          if [ -n "$STRIP_BIN" ]; then "$STRIP_BIN" --strip-unneeded "$SO_FILE" || true; fi
+        fi
+        ls -lh "$SO_FILE"
         rm -rf build/apklibs && mkdir -p build/apklibs/lib/arm64-v8a
         cp "$SO_FILE" build/apklibs/lib/arm64-v8a/
         APK_ABS="$(pwd)/$APK"
