@@ -219,6 +219,8 @@ pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
 
             ui.menu_button("Инструменты ▾", |ui| {
                 ui.set_min_width(200.0);
+                let locked = app.license.is_locked();
+                ui.add_enabled_ui(!locked, |ui| {
                 if ui.button("🧱 Стены (сегментация)").clicked() {
                     ui.close_menu();
                     app.show_segment_panel = true;
@@ -231,10 +233,11 @@ pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
                 if ui.button("📍 Привязать по точкам").clicked() { ui.close_menu(); app.open_georef(); }
                 ui.separator();
                 ui.label(egui::RichText::new("Инструмент:").weak().small());
-                ui.selectable_value(&mut app.tool, Tool::Navigate, "🖱 Навигация");
                 ui.selectable_value(&mut app.tool, Tool::Measure, "📏 Измерить");
                 ui.selectable_value(&mut app.tool, Tool::Select, "⬚ Выделить");
                 ui.selectable_value(&mut app.tool, Tool::Section, "📐 Сечение");
+                }).response.on_disabled_hover_text("Доступно после активации");
+                ui.selectable_value(&mut app.tool, Tool::Navigate, "🖱 Навигация");
                 ui.checkbox(&mut app.snap_enabled, "🧲 Привязка");
                 ui.separator();
                 if ui.button("🤖 Авто-поворот / вид").clicked() { ui.close_menu(); }
