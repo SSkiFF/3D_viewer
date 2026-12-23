@@ -158,7 +158,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
         if !is_mobile { win = win.default_size(egui::vec2(722.0, 494.0)); }
         win.show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("📂 Открыть файл").strong());
+                // Заголовок уже есть в титлбаре окна — второй раз не дублируем.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("✕ Закрыть").clicked() {
                         close_clicked = true;

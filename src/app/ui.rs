@@ -85,17 +85,22 @@ self.prev_tool = self.tool;
 }
 let mobile = crate::mobile_ui::is_mobile(ctx);
 self.is_mobile = mobile;
+// Выход из узкого окна: возвращаем обычный масштаб, иначе десктопный
+// интерфейс остаётся на мобильном зуме (0.82) и выглядит «двоящимся».
+if !mobile && (ctx.zoom_factor() - 1.0).abs() > 0.001 {
+    ctx.set_zoom_factor(1.0);
+}
 if mobile {
-crate::mobile_ui::apply_mobile_scale(ctx);
 // По умолчанию все окна закрыты — 3D-сцена занимает весь экран.
 if !self.mobile_layers_open && !self.mobile_props_open {
     self.show_props = false;
 }
-crate::mobile_ui::top_menu_bar(self, ctx);
-self.mobile_panels(ctx);
-self.mobile_status_panel(ctx);
+// Мобильная раскладка собирается РОВНО в одном месте (mobile_ui):
+// масштаб + верхняя полоса + нижняя панель + всплывающие панели + курсор.
+// Раньше эти же вызовы дублировались здесь, из-за чего интерфейс
+// отрисовывался дважды и «двоился».
+self.mobile_ui(ctx);
 crate::app::ui_overlays::draw_overlays(self, ctx);
-crate::virtual_cursor::show(ctx, true);
 crate::auto_plan::edit::draw_overlay(self, ctx);
 self.seg_panel(ctx);
 self.smooth_panel(ctx);

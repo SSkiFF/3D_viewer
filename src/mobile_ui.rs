@@ -115,14 +115,16 @@ pub fn is_mobile(ctx: &egui::Context) -> bool {
 /// Компактный масштаб/отступы для касания и ограниченного экрана.
 pub fn apply_mobile_scale(ctx: &egui::Context) {
     let screen = ctx.screen_rect();
-    let short = screen.width().min(screen.height()).max(120.0);
+    // screen_rect уже поделён на текущий зум, поэтому возвращаем «незумленный»
+    // размер, иначе зум считается от собственного результата и интерфейс
+    // пересчитывается каждый кадр (масштаб скачет, картинка «двоится»).
+    let zoom_now = ctx.zoom_factor().max(0.01);
+    let short = (screen.width().min(screen.height()) * zoom_now).max(120.0);
     // На Android подгоняем масштаб по короткой стороне (примерно 400 dp),
     // на десктопе с узким окном — компактный масштаб 0.82, чтобы кнопки
     // не наползали друг на друга и не вылезали за края экрана.
     let zoom = if cfg!(target_os = "android") {
         // Держим логическую ширину в портрете ~360–420 dp, без раздувания.
-        let native_ppp = ctx.native_pixels_per_point().unwrap_or(1.0).max(0.5);
-        let _ = native_ppp;
         (short / 390.0).clamp(0.55, 1.25)
     } else {
         0.82

@@ -71,7 +71,6 @@ impl App {
                 }
 
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.label(egui::RichText::new("Свойства").strong());
                     ui.horizontal(|ui| {
                         ui.label("Имя");
                         ui.text_edit_singleline(&mut self.clouds[idx].name);
