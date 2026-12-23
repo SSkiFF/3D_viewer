@@ -437,13 +437,13 @@ fn edt_distance(mask: &[u8], nx: usize, ny: usize, nz: usize, target: u8) -> Vec
 fn spherical_dilate(solid: &[u8], nx: usize, ny: usize, nz: usize, r: usize) -> Vec<u8> {
     let d = edt_distance(solid, nx, ny, nz, 1);
     let rr = r as f32 + 0.5;
-    solid.iter().zip(d).map(|(&s, &v)| if s == 1 || v <= rr { 1 } else { 0 }).collect()
+    solid.iter().zip(d).map(|(&s, v)| if s == 1 || v <= rr { 1 } else { 0 }).collect()
 }
 
 fn spherical_erode(solid: &[u8], nx: usize, ny: usize, nz: usize, r: usize) -> Vec<u8> {
     let d = edt_distance(solid, nx, ny, nz, 0);
     let rr = r as f32 + 0.5;
-    solid.iter().zip(d).map(|(&s, &v)| if s == 1 && v > rr { 1 } else { 0 }).collect()
+    solid.iter().zip(d).map(|(&s, v)| if s == 1 && v > rr { 1 } else { 0 }).collect()
 }
 
 /// В нижних 55% высоты модели заполняет колонку от основания до верхней
