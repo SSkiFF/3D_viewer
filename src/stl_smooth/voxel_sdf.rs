@@ -59,9 +59,9 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
     let total = nx * ny * nz;
     let plane = nx * ny;
 
-    // Радиус оболочки в вокселях: одиночная точка обрастает замкнутым шаром
-    // диаметром ~2.3 вокселя на любой детализации.
-    let iso_radius = 1.15 + inflate_vox.clamp(0.0, 4.0);
+    // Этап А: тонкая оболочка. Радиус захвата минимальный, чтобы крылья,
+    // лапки и отверстия в них оставались ажурными.
+    let iso_radius = 1.1 + inflate_vox.clamp(0.0, 4.0);
     let far = iso_radius * 3.0 + 2.0;
 
     // Первичное поле: расстояние до ближайшей точки в локальном кубе R.
@@ -113,11 +113,12 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
         }
     }
 
+    // Этап А: не более одного лёгкого прохода размытия поля, иначе тонкие
+    // крылья утолщаются и отверстия затягиваются. Гладкость даёт Taubin.
     let smooth = smooth.clamp(1, 10);
-    let sigma = 0.55 + (smooth as f32 - 1.0) * 0.10;
+    let sigma = 0.55 + (smooth as f32 - 1.0) * 0.03;
     let kernel = gaussian_kernel(sigma);
-    let passes = if smooth >= 5 { 2 } else { 1 };
-    for _ in 0..passes {
+    for _ in 0..1 {
         blur_axis(&mut dist, nx, ny, nz, 0, &kernel);
         blur_axis(&mut dist, nx, ny, nz, 1, &kernel);
         blur_axis(&mut dist, nx, ny, nz, 2, &kernel);
@@ -128,53 +129,47 @@ pub fn build_field(points: &[[f32; 3]], resolution: usize, smooth: usize, inflat
         }
     }
 
-    // 2D-контур подошвы: проекция точек на XY + морфологическое закрытие.
-    let mut foot = vec![0u8; nx * ny];
+    // Этап Б: 2D-контур постамента по нижней массивной части (55% высоты).
+    // Мелкие островки-камни на земле отбрасываются фильтром площади.
+    let ped_z = mn[2] + ext[2] * 0.55;
+    let mut ped = vec![0u8; nx * ny];
     for p in points {
+        if p[2] > ped_z { continue; }
         let fi = ((p[0] - origin[0]) / voxel).round();
         let fj = ((p[1] - origin[1]) / voxel).round();
-        if fi < 0.0 || fj < 0.0 {
-            continue;
-        }
+        if fi < 0.0 || fj < 0.0 { continue; }
         let i = fi as usize;
         let j = fj as usize;
-        if i < nx && j < ny {
-            foot[i + j * nx] = 1;
-        }
+        if i < nx && j < ny { ped[i + j * nx] = 1; }
     }
-    let foot_r = if smooth >= 4 { 3 } else { 2 };
-    let foot = erode_2d(&dilate_2d(&foot, nx, ny, foot_r), nx, ny, foot_r);
-
-    // Плоская подошва только внутри контура, высотой 2 вокселя.
-    let base_k = margin;
-    let foot_top_k = (base_k + 1).min(nz - 1);
-    for k in base_k..=foot_top_k {
-        for j in 0..ny {
-            for i in 0..nx {
-                if foot[i + j * nx] == 1 {
-                    dist[i + j * nx + k * plane] = 0.0;
-                }
-            }
-        }
-    }
+    let ped = remove_small_islands_2d(&ped, nx, ny, 15);
+    let pr = if smooth >= 5 { 4 } else { 3 };
+    let ped = erode_2d(&dilate_2d(&ped, nx, ny, pr), nx, ny, pr);
+    let ped = fill_holes_2d(&ped, nx, ny);
 
     // Бинарная маска занятых вокселей.
     let mut solid: Vec<u8> = dist.iter().map(|&v| if v <= iso_radius { 1 } else { 0 }).collect();
     clear_boundary(&mut solid, nx, ny, nz);
 
-    // Шаг А: 3D-морфологическое закрытие — залечивает проломы в стенках
-    // постамента, но не заливает крупные отверстия в тонких крыльях.
-    let m_r = if smooth >= 4 { 3 } else { 2 };
-    let solid = erode_3d(&dilate_3d(&solid, nx, ny, nz, m_r), nx, ny, nz, m_r);
-    let mut solid = solid;
-    clear_boundary(&mut solid, nx, ny, nz);
+    // Плоская подошва высотой 2 вокселя только внутри контура постамента.
+    let base_k = margin;
+    let foot_top_k = (base_k + 1).min(nz - 1);
+    for k in base_k..=foot_top_k {
+        for j in 0..ny {
+            for i in 0..nx {
+                if ped[i + j * nx] == 1 {
+                    solid[i + j * nx + k * plane] = 1;
+                }
+            }
+        }
+    }
 
-    // Шаг Б: заливка замкнутых полостей снаружи (flood fill).
+    // Монолит постамента: под очищенной крышкой тянем solid вниз до земли,
+    // но только внутри контура постамента (без столбиков из мелких камней).
+    fill_pedestal_plateau(&mut solid, &ped, nx, ny, nz, base_k);
+
+    // Замыкаем только внутренние полости, не трогая сквозные отверстия крыльев.
     fill_cavities(&mut solid, nx, ny, nz);
-
-    // Шаг Б (доп.): заполнение теневой зоны под козырьком постамента —
-    // в нижних 55% высоты, если в колонке есть крышка, тянем монолит вниз.
-    fill_pedestal_columns(&mut solid, nx, ny, nz, base_k);
 
     // Пересчёт гладкого знакового поля расстояний от обновлённой маски.
     let d_out = chamfer_distance(&solid, 1, nx, ny, nz);
@@ -320,6 +315,115 @@ fn fill_pedestal_columns(solid: &mut [u8], nx: usize, ny: usize, nz: usize, base
                 for kk in base_k..kt {
                     solid[i + j * nx + kk * plane] = 1;
                 }
+            }
+        }
+    }
+}
+
+/// Убирает мелкие изолированные островки 2D-маски (площадь < min_area),
+/// чтобы отдельные камни на земле не превращались в столбики.
+fn remove_small_islands_2d(mask: &[u8], nx: usize, ny: usize, min_area: usize) -> Vec<u8> {
+    let total = nx * ny;
+    let mut seen = vec![0u8; total];
+    let mut out = vec![0u8; total];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut comp: Vec<usize> = Vec::new();
+    for start in 0..total {
+        if mask[start] == 0 || seen[start] == 1 { continue; }
+        comp.clear();
+        stack.clear();
+        stack.push(start);
+        seen[start] = 1;
+        while let Some(idx) = stack.pop() {
+            comp.push(idx);
+            let i = idx % nx;
+            let j = idx / nx;
+            let mut push = |ii: usize, jj: usize, seen: &mut [u8], stack: &mut Vec<usize>| {
+                let nidx = ii + jj * nx;
+                if mask[nidx] == 1 && seen[nidx] == 0 {
+                    seen[nidx] = 1;
+                    stack.push(nidx);
+                }
+            };
+            if i > 0 { push(i - 1, j, &mut seen, &mut stack); }
+            if i + 1 < nx { push(i + 1, j, &mut seen, &mut stack); }
+            if j > 0 { push(i, j - 1, &mut seen, &mut stack); }
+            if j + 1 < ny { push(i, j + 1, &mut seen, &mut stack); }
+        }
+        if comp.len() >= min_area {
+            for &idx in &comp { out[idx] = 1; }
+        }
+    }
+    out
+}
+
+/// 2D flood fill: заливает внутренние дыры замкнутого контура.
+fn fill_holes_2d(mask: &[u8], nx: usize, ny: usize) -> Vec<u8> {
+    let total = nx * ny;
+    let mut outside = vec![0u8; total];
+    let mut stack: Vec<usize> = Vec::new();
+    let seed = |idx: usize, outside: &mut [u8], stack: &mut Vec<usize>| {
+        if mask[idx] == 0 && outside[idx] == 0 {
+            outside[idx] = 1;
+            stack.push(idx);
+        }
+    };
+    for i in 0..nx {
+        seed(i, &mut outside, &mut stack);
+        seed(i + (ny - 1) * nx, &mut outside, &mut stack);
+    }
+    for j in 0..ny {
+        seed(j * nx, &mut outside, &mut stack);
+        seed((nx - 1) + j * nx, &mut outside, &mut stack);
+    }
+    while let Some(idx) = stack.pop() {
+        let i = idx % nx;
+        let j = idx / nx;
+        let push = |ii: usize, jj: usize, outside: &mut [u8], stack: &mut Vec<usize>| {
+            let nidx = ii + jj * nx;
+            if mask[nidx] == 0 && outside[nidx] == 0 {
+                outside[nidx] = 1;
+                stack.push(nidx);
+            }
+        };
+        if i > 0 { push(i - 1, j, &mut outside, &mut stack); }
+        if i + 1 < nx { push(i + 1, j, &mut outside, &mut stack); }
+        if j > 0 { push(i, j - 1, &mut outside, &mut stack); }
+        if j + 1 < ny { push(i, j + 1, &mut outside, &mut stack); }
+    }
+    let mut out = mask.to_vec();
+    for idx in 0..total {
+        if out[idx] == 0 && outside[idx] == 0 { out[idx] = 1; }
+    }
+    out
+}
+
+/// Заполняет монолит постамента: находит верхнюю крышку очищенного контура
+/// в нижних 55% высоты и заливает solid от земли ровно до этого уровня.
+fn fill_pedestal_plateau(solid: &mut [u8], ped: &[u8], nx: usize, ny: usize, nz: usize, base_k: usize) {
+    let plane = nx * ny;
+    let cap_limit = (base_k + ((nz - base_k) as f32 * 0.55) as usize).min(nz - 1);
+    let mut level = base_k;
+    for j in 0..ny {
+        for i in 0..nx {
+            if ped[i + j * nx] == 0 { continue; }
+            let mut k = cap_limit;
+            loop {
+                if solid[i + j * nx + k * plane] == 1 {
+                    if k > level { level = k; }
+                    break;
+                }
+                if k == base_k { break; }
+                k -= 1;
+            }
+        }
+    }
+    if level <= base_k { return; }
+    for j in 0..ny {
+        for i in 0..nx {
+            if ped[i + j * nx] == 0 { continue; }
+            for kk in base_k..level {
+                solid[i + j * nx + kk * plane] = 1;
             }
         }
     }

@@ -104,3 +104,29 @@ fn vs_lines(in: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
 fn fs_lines(in: LineOut) -> @location(0) vec4<f32> {
     return vec4<f32>(in.color, 1.0);
 }
+struct MeshIn {
+    @location(0) position: vec3<f32>,
+};
+
+struct MeshOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+};
+
+@vertex
+fn vs_mesh(in: MeshIn) -> MeshOut {
+    var o: MeshOut;
+    let wp = u.model * vec4<f32>(in.position, 1.0);
+    o.world = wp.xyz;
+    o.clip = u.view_proj * wp;
+    return o;
+}
+
+@fragment
+fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
+    // Подсветка граней по нормали, восстановленной из производных экрана.
+    let n = normalize(cross(dpdx(in.world), dpdy(in.world)));
+    let l = normalize(vec3<f32>(0.4, 0.65, 0.55));
+    let sh = 0.35 + 0.65 * clamp(abs(dot(n, l)), 0.0, 1.0);
+    return vec4<f32>(vec3<f32>(0.55, 0.74, 0.95) * sh, 1.0);
+}

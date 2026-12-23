@@ -35,6 +35,8 @@ pub fn scale_mm_per_meter(denom: f32) -> f32 {
 pub struct SmoothResult {
     /// Треугольники в миллиметрах, сдвинутые в локальный ноль.
     pub tris: Vec<Tri>,
+    /// Та же сетка в мировых координатах облака (для 3D-предпросмотра).
+    pub world_tris: Vec<Tri>,
     pub size_mm: [f32; 3],
     pub points_used: usize,
 }
@@ -62,15 +64,18 @@ pub fn build_smooth_model_ctx(points: &[[f32; 3]], params: &SmoothParams, ctx: O
     let tick = |p: u8| -> bool {
         ctx.as_ref().map(|c| c.tick(p)).unwrap_or(false)
     };
-    if tick(5) { return SmoothResult { tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
+    if tick(5) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
     let field = voxel_sdf::build_field(points, params.resolution, params.smooth, inflate_vox);
-    if tick(55) { return SmoothResult { tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
+    if tick(55) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
     let mut tris = marching_cubes::extract(&field, 0.5);
-    if tick(80) { return SmoothResult { tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
+    if tick(80) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
     tris = smoothing::taubin_smooth(&tris, params.smooth);
-    if tick(95) { return SmoothResult { tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
+    if tick(95) { return SmoothResult { tris: Vec::new(), world_tris: Vec::new(), size_mm: [0.0; 3], points_used: 0 }; }
     smoothing::ensure_outward_normals(&mut tris);
     if let Some(c) = &ctx { c.set(100); }
+
+    // Копия в мировых координатах — для отрисовки предпросмотра поверх облака.
+    let world_tris = tris.clone();
 
     // Перевод в мм выбранным масштабом.
     let mut s = params.mm_per_meter.max(1e-6);
@@ -118,7 +123,7 @@ pub fn build_smooth_model_ctx(points: &[[f32; 3]], params: &SmoothParams, ctx: O
     }
     let size_mm = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     let _ = max_ext;
-    SmoothResult { tris, size_mm, points_used: points.len() }
+    SmoothResult { tris, world_tris, size_mm, points_used: points.len() }
 }
 
 /// Запись результата через общий бинарный STL-экспортёр (без дублирования кода).

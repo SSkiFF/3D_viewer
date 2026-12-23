@@ -24,7 +24,6 @@ impl App {
         if hidden_ok {
             for p in &src.points { pts.push(p.position); }
         } else {
-            // cleanup_hidden относится к индексам full[cloud]; берём только не скрытые.
             for (i, p) in src.points.iter().enumerate() {
                 if !hidden.contains(&i) { pts.push(p.position); }
             }
@@ -34,6 +33,7 @@ impl App {
 
     pub fn smooth_panel(&mut self, ctx: &egui::Context) {
         let mut open = self.show_smooth_panel;
+        let prev_mesh_visible = self.show_smooth_preview;
         let safe = crate::mobile_ui::window_safe_rect(ctx);
         let mobile = crate::mobile_ui::is_mobile(ctx);
         let pos = if mobile { egui::pos2(safe.left() + 8.0, safe.top() + 8.0) } else { egui::pos2(360.0, 160.0) };
@@ -43,7 +43,7 @@ impl App {
             .collapsible(true)
             .constrain_to(safe)
             .default_pos(pos)
-            .default_size(egui::vec2(340.0, 340.0))
+            .default_size(egui::vec2(340.0, 380.0))
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new("Детализация сетки").strong());
                 ui.horizontal(|ui| {
@@ -52,7 +52,7 @@ impl App {
                     ui.selectable_value(&mut self.smooth_resolution, 256, "Высокая (256)");
                 });
                 ui.separator();
-                ui.label("Степень сглаживания (усреднение точек):");
+                ui.label("Степень сглаживания (Taubin, 1..10):");
                 ui.add(egui::Slider::new(&mut self.smooth_level, 1..=10).text("1..10"));
                 ui.label("Толщина оболочки / заполнение (мм):");
                 ui.add(egui::DragValue::new(&mut self.smooth_inflate_mm).speed(0.2).clamp_range(0.0..=10.0));
@@ -81,35 +81,66 @@ impl App {
                     ui.add(egui::DragValue::new(&mut self.smooth_target_mm).speed(5.0).clamp_range(0.0..=1000.0));
                 });
                 ui.separator();
-                ui.label(format!("Точек к обработке: {}", self.smooth_visible_points().len()));
-                if ui.button("Экспортировать гладкий STL").clicked() {
-                    self.export_smooth_stl();
+                ui.checkbox(&mut self.show_smooth_preview, "Показывать 3D-предпросмотр STL");
+                ui.checkbox(&mut self.show_smooth_points, "Показывать облако точек");
+                ui.separator();
+                if ui.button("👁 Построить / Обновить предпросмотр").clicked() {
+                    self.build_smooth_preview();
                 }
+                let can_save = self.smooth_preview_ready && !self.smooth_stl_mesh.is_empty()
+                    && self.stl_rx.is_none() && self.smooth_preview_rx.is_none();
+                if ui.add_enabled(can_save, egui::Button::new("💾 Сохранить в STL")).clicked() {
+                    self.save_smooth_preview();
+                }
+                if self.smooth_preview_ready {
+                    ui.label(format!("Предпросмотр: {} треугольников", self.smooth_preview_mesh.len()));
+                }
+                ui.label(format!("Точек к обработке: {}", self.smooth_visible_points().len()));
             });
+        if self.show_smooth_preview != prev_mesh_visible {
+            self.smooth_preview_dirty = true;
+        }
         self.show_smooth_panel = open;
     }
 
-    pub fn export_smooth_stl(&mut self) {
-        if self.clouds.is_empty() { self.say("Сначала загрузите облако!"); return; }
-        if self.stl_rx.is_some() { self.say("Построение STL уже выполняется..."); return; }
+    /// Строит сетку в фоне; результат сохраняется и сразу показывается в 3D-сцене.
+    pub fn build_smooth_preview(&mut self) {
+        if self.stl_rx.is_some() || self.smooth_preview_rx.is_some() {
+            self.say("Построение уже выполняется...");
+            return;
+        }
         let pts = self.smooth_visible_points();
         if pts.len() < 50 { self.say("Слишком мало видимых точек для построения модели"); return; }
-        let Some(path) = crate::platform_io::FileDialog::new()
-            .set_file_name("smooth_model.stl")
-            .add_filter("STL (binary)", &["stl"])
-            .save_file() else { return; };
         let params = self.smooth_params();
-        self.stl_rx = Some(self.spawn_stl_task("Построение сетки STL...", path.clone(), move |ctx| {
+        self.smooth_preview_rx = Some(self.spawn_bg_task("Построение предпросмотра STL...", move |ctx| {
             let t0 = Instant::now();
             let res = build_smooth_model_ctx(&pts, &params, Some(ctx));
             if res.tris.is_empty() {
                 return Err("Не удалось построить изоповерхность (попробуйте изменить сглаживание)".to_string());
             }
             let dt = t0.elapsed().as_secs_f32();
-            super::save_smooth_stl(&path, &res.tris).map_err(|e| format!("Ошибка записи STL: {}", e))?;
-            Ok(format!(
-                "Гладкий STL сохранён: {} треугольников, {:.1} × {:.1} × {:.1} мм, {:.1} с — {}",
-                res.tris.len(), res.size_mm[0], res.size_mm[1], res.size_mm[2], dt, path.display()))
+            let msg = format!(
+                "Предпросмотр готов: {} треугольников, {:.1} × {:.1} × {:.1} мм, {:.1} с",
+                res.tris.len(), res.size_mm[0], res.size_mm[1], res.size_mm[2], dt);
+            Ok((res.tris, res.world_tris, res.size_mm, res.points_used, msg))
         }));
+    }
+
+    /// Мгновенно пишет уже построенную сетку на диск.
+    pub fn save_smooth_preview(&mut self) {
+        if self.smooth_stl_mesh.is_empty() {
+            self.say("Сначала постройте предпросмотр");
+            return;
+        }
+        let Some(path) = crate::platform_io::FileDialog::new()
+            .set_file_name("smooth_model.stl")
+            .add_filter("STL (binary)", &["stl"])
+            .save_file() else { return; };
+        match super::save_smooth_stl(&path, &self.smooth_stl_mesh) {
+            Ok(()) => self.say(format!(
+                "Гладкий STL сохранён: {} треугольников — {}",
+                self.smooth_stl_mesh.len(), path.display())),
+            Err(e) => self.say(format!("Ошибка записи STL: {}", e)),
+        }
     }
 }

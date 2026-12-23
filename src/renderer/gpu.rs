@@ -1,6 +1,7 @@
 use wgpu::*;
 use wgpu::util::DeviceExt;
 use crate::data::point_cloud::{Point, PointCloud};
+use crate::stl_walls::mesh::Tri;
 use crate::data::wall::WallPolyline;
 use crate::renderer::camera::Camera;
 use crate::app::SelectState;
@@ -127,6 +128,7 @@ pub struct RenderState {
     pub hardware: bool,
     point_pipeline: RenderPipeline,
     line_pipeline: RenderPipeline,
+    mesh_pipeline: RenderPipeline,
     uniform_buffer: Buffer,
     uniform_bind_group: BindGroup,
     depth_texture: Texture,
@@ -144,6 +146,8 @@ pub struct RenderState {
     marker_line: Option<(Buffer, u32)>,
     snap_line: Option<(Buffer, u32)>,
     overlay_line: Option<(Buffer, u32)>,
+    preview_mesh: Option<(Buffer, u32)>,
+    preview_edges: Option<(Buffer, u32)>,
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
     quad_corner_buffer: Buffer,
@@ -293,6 +297,33 @@ impl RenderState {
             multisample: MultisampleState::default(), multiview: None, cache: None,
         });
 
+        let mesh_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("mesh"), layout: Some(&pl),
+            vertex: VertexState {
+                module: &shader, entry_point: "vs_mesh",
+                compilation_options: PipelineCompilationOptions::default(),
+                buffers: &[VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &[VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 }],
+                }],
+            },
+            fragment: Some(FragmentState {
+                module: &shader, entry_point: "fs_mesh",
+                compilation_options: PipelineCompilationOptions::default(),
+                targets: &[Some(ColorTargetState { format: config.format, blend: Some(BlendState::REPLACE), write_mask: ColorWrites::ALL })],
+            }),
+            primitive: PrimitiveState { topology: PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: true.into(),
+                depth_compare: CompareFunction::LessEqual,
+                stencil: StencilState::default(),
+                bias: DepthBiasState::default(),
+            }),
+            multisample: MultisampleState::default(), multiview: None, cache: None,
+        });
+
         // 4 угла квада для TriangleStrip: (-1,-1),(1,-1),(-1,1),(1,1)
         let corners: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
         let quad_corner_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -305,6 +336,7 @@ impl RenderState {
         Self {
             instance, surface, device, queue, config, hardware,
             point_pipeline, line_pipeline,
+            mesh_pipeline,
             uniform_buffer, uniform_bind_group, depth_texture,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
             budget: 6_000_000.0f32.min(display_limit()),
@@ -313,6 +345,7 @@ impl RenderState {
             section_line: None, section_preview_line: None,
             select_line: None, select_preview_line: None,
             marker_line: None, snap_line: None, overlay_line: None,
+            preview_mesh: None, preview_edges: None,
             cloud_lines: Vec::new(),
             last_shown: 0, egui_renderer,
             quad_corner_buffer,
@@ -417,6 +450,36 @@ impl RenderState {
             label: Some("lines"), contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::VERTEX,
         });
         Some((b, v.len() as u32))
+    }
+
+    /// Загружает сетку предпросмотра (мировые координаты) для отрисовки.
+    pub fn set_preview_mesh(&mut self, tris: &[Tri]) {
+        if tris.is_empty() {
+            self.preview_mesh = None;
+            self.preview_edges = None;
+            return;
+        }
+        let mut verts: Vec<[f32; 3]> = Vec::with_capacity(tris.len() * 3);
+        let mut edges: Vec<LineVertex> = Vec::with_capacity(tris.len() * 3);
+        for t in tris {
+            verts.push(t.a);
+            verts.push(t.b);
+            verts.push(t.c);
+            let col = [0.35, 0.65, 0.95];
+            edges.push(LineVertex { start: t.a, end: t.b, color: col });
+            edges.push(LineVertex { start: t.b, end: t.c, color: col });
+            edges.push(LineVertex { start: t.c, end: t.a, color: col });
+        }
+        let mb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("preview_mesh"), contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::VERTEX,
+        });
+        self.preview_mesh = Some((mb, verts.len() as u32));
+        self.preview_edges = self.lines_buf(&edges);
+    }
+
+    pub fn clear_preview_mesh(&mut self) {
+        self.preview_mesh = None;
+        self.preview_edges = None;
     }
 
     pub fn update_walls(&mut self, walls: &[WallPolyline]) {
@@ -621,8 +684,14 @@ impl RenderState {
                 rp.set_vertex_buffer(1, b.slice(..));
                 rp.draw(0..4, 0..*c);
             }
+            if let Some((b, c)) = &self.preview_mesh {
+                rp.set_pipeline(&self.mesh_pipeline);
+                rp.set_vertex_buffer(0, b.slice(..));
+                rp.draw(0..*c, 0..1);
+            }
             rp.set_pipeline(&self.line_pipeline);
             if show_walls { if let Some((b, c)) = &self.wall_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); } }
+            if let Some((b, c)) = &self.preview_edges { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.overlay_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
                         for (ci, cl) in self.cloud_lines.iter().enumerate() {
                 if !visible.get(ci).copied().unwrap_or(true) { continue; }

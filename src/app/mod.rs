@@ -175,6 +175,15 @@ pub struct App {
     pub smooth_inflate_mm: f32,
     pub smooth_target_mm: f32,
     pub smooth_scale_denom: f32,
+    /// Готовая сетка в мм для сохранения в STL.
+    pub smooth_stl_mesh: Vec<crate::stl_walls::mesh::Tri>,
+    /// Та же сетка в мировых координатах для 3D-предпросмотра.
+    pub smooth_preview_mesh: Vec<crate::stl_walls::mesh::Tri>,
+    pub smooth_preview_ready: bool,
+    pub show_smooth_preview: bool,
+    pub show_smooth_points: bool,
+    pub smooth_preview_dirty: bool,
+    pub smooth_preview_rx: Option<mpsc::Receiver<Result<(Vec<crate::stl_walls::mesh::Tri>, Vec<crate::stl_walls::mesh::Tri>, [f32; 3], usize, String), String>>>,
     pub show_segment_panel: bool,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
     pub temp_status_ref: Option<Arc<Mutex<String>>>,
@@ -301,6 +310,9 @@ impl App {
             stl_base_plate: true, stl_base_thickness: 1.6,
             show_smooth_panel: false, smooth_resolution: 192, smooth_level: 5,
             smooth_inflate_mm: 0.0, smooth_target_mm: 0.0, smooth_scale_denom: 100.0,
+            smooth_stl_mesh: Vec::new(), smooth_preview_mesh: Vec::new(), smooth_preview_ready: false,
+            show_smooth_preview: true, show_smooth_points: true, smooth_preview_dirty: false,
+            smooth_preview_rx: None,
             classify_rx: None, load_rx: None, egui_ctx: None, temp_walls_ref: None, temp_status_ref: None,
             magnifier: magnifier::MagnifierState::default(),
             cursor_screen: None,
@@ -1203,6 +1215,22 @@ impl App {
         rx
     }
 
+    /// Запускает произвольную фоновую задачу с общим прогрессом/отменой.
+    pub fn spawn_bg_task<T, F>(&mut self, label: &str, f: F) -> Receiver<Result<T, String>>
+    where
+        T: Send + 'static,
+        F: FnOnce(crate::task_guard::TaskCtx) -> Result<T, String> + Send + 'static,
+    {
+        let ctx = self.task.begin(label);
+        self.task_seq = self.task_seq.wrapping_add(1);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let res = f(ctx);
+            let _ = tx.send(res);
+        });
+        rx
+    }
+
     /// Опрашивает фоновые задачи (STL, очистка) и завершает прогресс при готовности.
     pub fn poll_tasks(&mut self, ctx: &egui::Context) {
         if let Some(rx) = self.stl_rx.take() {
@@ -1223,6 +1251,36 @@ impl App {
                         self.say("Операция отменена пользователем");
                     } else {
                         self.stl_rx = Some(rx);
+                        ctx.request_repaint();
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.task.finish();
+                    self.say("Операция завершена");
+                }
+            }
+        }
+        if let Some(rx) = self.smooth_preview_rx.take() {
+            match rx.try_recv() {
+                Ok(Ok((stl, world, _size, _pts, msg))) => {
+                    self.task.finish();
+                    self.smooth_stl_mesh = stl;
+                    self.smooth_preview_mesh = world;
+                    self.smooth_preview_ready = !self.smooth_preview_mesh.is_empty();
+                    self.smooth_preview_dirty = true;
+                    self.say(msg);
+                }
+                Ok(Err(e)) => {
+                    self.task.finish();
+                    if e.contains("__CANCELLED__") { self.say("Операция отменена пользователем"); }
+                    else { self.say(e); }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    if self.task.active && self.task.is_cancelled() {
+                        self.task.finish();
+                        self.say("Операция отменена пользователем");
+                    } else {
+                        self.smooth_preview_rx = Some(rx);
                         ctx.request_repaint();
                     }
                 }

@@ -936,6 +936,17 @@ impl ApplicationHandler for State {
                     rs.tick_uploads(&self.app.clouds);
                     if rs.pending() > 0 { self.win().request_redraw(); }
                 }
+
+                if self.app.smooth_preview_dirty {
+                    if let Some(rs) = &mut self.render_state {
+                        if self.app.show_smooth_preview && self.app.smooth_preview_ready {
+                            rs.set_preview_mesh(&self.app.smooth_preview_mesh);
+                        } else {
+                            rs.clear_preview_mesh();
+                        }
+                    }
+                    self.app.smooth_preview_dirty = false;
+                }
                 
                 self.camera.ortho = self.app.ortho;
                 self.app.view_yaw = self.camera.yaw;
@@ -1027,12 +1038,16 @@ impl ApplicationHandler for State {
                 self.egui_state.as_mut().unwrap().handle_platform_output(&win, po);
                 let jobs = self.egui_context.tessellate(shapes, ppp);
                 let ws = self.win().inner_size();
+                let mut vis = self.app.visible.clone();
+                if self.app.smooth_preview_ready && !self.app.show_smooth_points {
+                    for v in vis.iter_mut() { *v = false; }
+                }
                 
                 let win_for_surface = self.win().clone();
                 let mut surface_lost = false;
                 if let Some(rs) = &mut self.render_state {
                     if let Err(e) = rs.render(&self.camera, td, ppp, &jobs,
-                        &self.app.visible, self.app.walls_visible, ws.width, ws.height,
+                        &vis, self.app.walls_visible, ws.width, ws.height,
                         self.app.point_size, self.app.point_shape,
                         self.app.hcut_uniform().0, self.app.hcut_uniform().1) {
                         if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) {
