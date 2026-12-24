@@ -7,8 +7,10 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Большая полуось WGS84 / радиус Web Mercator.
-pub const WGS84_A: f64 = 6_378_137.0;
+/// Радиус шара Web Mercator (EPSG:3857).
+pub const MERC_R: f64 = 6_378_137.0;
+/// Большая полуось WGS84.
+pub const WGS84_A: f64 = MERC_R;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Ellipsoid {
