@@ -136,6 +136,9 @@ pub struct MapState {
     pub cache_size: u64,
     pub cache_checked_at: f64,
     pub textures: HashMap<TileKey, TextureHandle>,
+    /// Текстуры, освобождённые в этом кадре: удаляем их в начале следующего,
+    /// иначе egui-wgpu падает с «texture has been destroyed».
+    pub graveyard: Vec<TextureHandle>,
     pub pending: HashSet<TileKey>,
     pub loader: TileLoader,
     pub last_error: Option<String>,
@@ -175,6 +178,7 @@ impl MapState {
             source: MapSource::Off,
             open: false,
             opacity: 0.6,
+            graveyard: Vec::new(),
             z_height: 0.0,
             auto_z: true,
             crs_kind: CrsKind::Msk,

@@ -56,7 +56,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                 }
                 if changed && map.source != MapSource::Off {
-                    map.textures.clear();
+                    map.graveyard.extend(map.textures.drain().map(|(_, h)| h));
                     map.pending.clear();
                     map.failed.clear();
                     map.warn = None;
@@ -383,7 +383,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         map.pending.clear();
                     }
                     if ui.button("🔄 Перезагрузить тайлы").clicked() {
-                        map.textures.clear();
+                        map.graveyard.extend(map.textures.drain().map(|(_, h)| h));
                         map.pending.clear();
                         map.failed.clear();
                         map.tiles_failed = 0;
@@ -437,6 +437,8 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
 
     let rect = ctx.available_rect();
     let map = &mut app.map;
+    // Освобождаем текстуры прошлого кадра: их меши уже отрисованы.
+    map.graveyard.clear();
     let vp = Mat4::from_cols_array_2d(&view.vp);
 
     // Автоопределение осей: в МСК СПб X ~ 1.4 млн (восток), Y ~ 6.4 млн (север).
@@ -570,7 +572,9 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
                         color,
                         egui::TextureOptions::LINEAR,
                     );
-                    map.textures.insert(key, handle);
+                    if let Some(old) = map.textures.insert(key, handle) {
+                        map.graveyard.push(old);
+                    }
                 }
                 Err(e) => {
                     map.tiles_failed += 1;
