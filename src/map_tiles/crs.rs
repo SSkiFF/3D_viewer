@@ -671,15 +671,28 @@ fn parse_trimble(text: &str, path: &std::path::Path) -> Result<CustomCrs, String
 
     let all = numbers_in(text);
     if !has_l0 {
-        for w in all.windows(2) {
-            if w[0].abs() > 0.05 && w[0].abs() < 3.2 && w[1].abs() > 1000.0 {
-                p.lon0_deg = as_degrees(w[0]);
-                has_l0 = true;
-                break;
+        // DAM/CSD: осевой меридиан записан в РАДИАНАХ (0.540179403492245 -> 30.95°),
+        // сразу за ним идут False Northing и False Easting.
+        for i in 0..all.len().saturating_sub(2) {
+            let v = all[i];
+            if v.abs() > 0.05 && v.abs() < 3.2 {
+                let tail = &all[i + 1..all.len().min(i + 7)];
+                let big: Vec<f64> = tail
+                    .iter()
+                    .copied()
+                    .filter(|x| x.abs() > 100_000.0 && x.abs() < 20_000_000.0)
+                    .collect();
+                if big.len() >= 2 {
+                    p.lon0_deg = as_degrees(v);
+                    p.false_northing = big[0];
+                    p.false_easting = big[1];
+                    has_l0 = true;
+                    break;
+                }
             }
         }
     }
-    if p.false_easting == 0.0 || p.false_northing == 0.0 {
+    if !has_l0 && (p.false_easting == 0.0 || p.false_northing == 0.0) {
         let big: Vec<f64> = all
             .iter()
             .copied()

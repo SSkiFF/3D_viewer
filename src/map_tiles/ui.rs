@@ -144,12 +144,29 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                                     }
                                 });
                         });
+                    ui.horizontal(|ui| {
+                        ui.label("Поправка FE/FN, м:");
+                        ui.add(egui::DragValue::new(&mut map.fe_extra).speed(1000.0).prefix("FE "));
+                        ui.add(egui::DragValue::new(&mut map.fn_extra).speed(1000.0).prefix("FN "));
+                    });
+                    if ui.button("FN −6 000 000").clicked() {
+                        map.fn_extra = -6_000_000.0;
+                    }
+                    if ui.button("FN −7 000 000").clicked() {
+                        map.fn_extra = -7_000_000.0;
+                    }
                     ui.label(
                         egui::RichText::new(format!(
                             "Справочник: {} записей (МСК-01..92, зоны, СК-63) · найдено {}",
                             list.len(),
                             found.len()
                         ))
+                        .weak(),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "Если точка уехала в Африку — задайте FN (север) выбранной СК или импортируйте DAM/.prj",
+                        )
                         .weak(),
                     );
                 }
@@ -512,10 +529,18 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     for key in &wanted {
         let Some(tex) = map.textures.get(key) else { continue };
         let (bx0, by0, bx1, by1) = tile_mercator_bounds(key.z, key.x, key.y);
+        // Угол тайла (Web Mercator) -> WGS84 -> координаты выбранной СК сцены.
+        // Иначе подложка уезжает на миллионы метров от облака.
+        let params = map.params();
+        let swap = map.swap_xy;
+        let nudge = (map.offset_east, map.offset_north);
         let local = |mx: f64, my: f64| {
+            let (lat, lon) = crs::mercator_to_lonlat(mx, my);
+            let (e, n) = crs::wgs84_to_proj(&params, lat, lon);
+            let (x, y) = if swap { (n, e) } else { (e, n) };
             Vec3::new(
-                (mx + map.offset_east - offset[0]) as f32,
-                (my + map.offset_north - offset[1]) as f32,
+                (x + nudge.0 - offset[0]) as f32,
+                (y + nudge.1 - offset[1]) as f32,
                 z_local,
             )
         };

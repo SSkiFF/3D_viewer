@@ -159,6 +159,9 @@ pub struct MapState {
     pub swap_manual: bool,
     /// Строка поиска по справочнику МСК / СК-63.
     pub msk_search: String,
+    /// Поправка ложного востока/севера выбранной МСК (м).
+    pub fe_extra: f64,
+    pub fn_extra: f64,
 }
 
 impl MapState {
@@ -199,6 +202,8 @@ impl MapState {
             warn: None,
             swap_manual: false,
             msk_search: String::new(),
+            fe_extra: 0.0,
+            fn_extra: 0.0,
         }
     }
 
@@ -208,7 +213,10 @@ impl MapState {
             CrsKind::Msk => {
                 let list = crs::builtin_msk();
                 let idx = self.msk_idx.min(list.len().saturating_sub(1));
-                list[idx].proj.clone()
+                let mut proj = list[idx].proj.clone();
+                proj.false_easting += self.fe_extra;
+                proj.false_northing += self.fn_extra;
+                proj
             }
             CrsKind::Sk42 => crs::gk_zone(crs::Ellipsoid::Krasovsky, self.sk42_zone),
             CrsKind::Gsk2011 => crs::gk_zone(crs::Ellipsoid::Gsk2011, self.gsk_zone),
@@ -240,6 +248,13 @@ impl MapState {
     pub fn xy_to_latlon(&self, x: f64, y: f64) -> (f64, f64) {
         let (e, n) = if self.swap_xy { (y, x) } else { (x, y) };
         crs::proj_to_wgs84(&self.params(), e, n)
+    }
+
+    /// Обратный пересчёт: географические координаты -> X/Y в выбранной СК сцены.
+    /// Нужен, чтобы ставить тайлы карты ровно туда, где лежит облако.
+    pub fn latlon_to_xy(&self, lat: f64, lon: f64) -> (f64, f64) {
+        let (e, n) = crs::proj_forward(&self.params(), lat, lon);
+        if self.swap_xy { (n, e) } else { (e, n) }
     }
 
     /// Применяет накопленный сдвиг привязки.
