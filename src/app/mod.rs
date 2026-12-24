@@ -246,6 +246,8 @@ pub struct App {
     pub map_view: Option<crate::map_tiles::MapView>,
     /// Показывать дерево слоёв CAD.
     pub show_tree: bool,
+    /// Показывать подписи TEXT/MTEXT из DWG/DXF.
+    pub show_cad_labels: bool,
     /// Окно «О программе».
     pub show_about: bool,
     pub plan_height: f32,
@@ -388,6 +390,7 @@ impl App {
             map: crate::map_tiles::MapState::new(),
             map_view: None,
             show_tree: true,
+            show_cad_labels: true,
             show_about: false,
             plan_height: 0.5,
             plan_thin: false,

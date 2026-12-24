@@ -120,6 +120,10 @@ self.exit_prompt_modal(ctx);
 crate::file_browser::show(ctx, self);
 return;
 }
+    // Оверлеи 3D (координаты, подписи чертежа, прицел) рисуем ДО панелей:
+    // так панели всегда перекрывают подписи, а не наоборот.
+    crate::app::ui_overlays::draw_overlays(self, ctx);
+
     egui::TopBottomPanel::top("top").show(ctx, |ui| {
         // Крупный читаемый шрифт меню.
         ui.style_mut().spacing.button_padding = egui::vec2(10.0, 6.0);
@@ -190,6 +194,7 @@ return;
                 });
                 ui.separator();
                 ui.checkbox(&mut self.show_tree, "🗂 Дерево слоёв CAD");
+                ui.checkbox(&mut self.show_cad_labels, "🏷 Подписи чертежа (TEXT)");
                 ui.menu_button(format!("🗺 Подложка карты: {}", self.map.source.label()), |ui| {
                     ui.set_min_width(240.0);
                     for (label, src) in crate::map_tiles::MapSource::ALL {
@@ -530,7 +535,6 @@ if changed { self.rebuild_display(); }
 }
 });
 }
-crate::app::ui_overlays::draw_overlays(self, ctx);
 if self.show_color_menu {
 let mut open = true;
 let mut dragging = false;

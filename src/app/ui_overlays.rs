@@ -128,7 +128,7 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
     // 2b. Подписи CAD (TEXT/MTEXT/ATTRIB) ниже плавающих окон; скрываем под модалкой.
     // Проецируем в логические пиксели egui по всему scene_rect (как рендерится 3D-сцена),
     // без повторного умножения на pixels_per_point.
-    if !modal_open {
+    if !modal_open && app.show_cad_labels {
         let vp = glam::Mat4::from_cols_array_2d(&app.view_proj);
         let scene_rect = ctx.screen_rect();
         // Масштаб мира в логических пикселях: видимая высота при перспективе 45°.

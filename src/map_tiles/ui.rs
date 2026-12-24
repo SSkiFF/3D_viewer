@@ -192,7 +192,39 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         let p = &mut c.proj;
                         ui.horizontal(|ui| {
                             ui.label("Осевой меридиан L0:");
-                            ui.add(egui::DragValue::new(&mut p.lon0_deg).speed(0.1));
+                            ui.checkbox(&mut map.lon_dms, "ГМС");
+                            if map.lon_dms {
+                                if map.lon_dms_text.is_empty() {
+                                    map.lon_dms_text = crs::format_dms(p.lon0_deg);
+                                }
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut map.lon_dms_text)
+                                            .desired_width(150.0)
+                                            .hint_text("30° 57' 00.00\""),
+                                    )
+                                    .changed()
+                                {
+                                    if let Some(v) = crs::parse_dms(&map.lon_dms_text) {
+                                        p.lon0_deg = v;
+                                    }
+                                }
+                            } else {
+                                if ui
+                                    .add(egui::DragValue::new(&mut p.lon0_deg).speed(0.1))
+                                    .changed()
+                                {
+                                    map.lon_dms_text = crs::format_dms(p.lon0_deg);
+                                }
+                            }
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "= {} ({:.5}°)",
+                                    crs::format_dms(p.lon0_deg),
+                                    p.lon0_deg
+                                ))
+                                .weak(),
+                            );
                         });
                         ui.horizontal(|ui| {
                             ui.label("Сдвиги dE/dN, м:");

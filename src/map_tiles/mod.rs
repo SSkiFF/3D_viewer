@@ -162,6 +162,9 @@ pub struct MapState {
     /// Поправка ложного востока/севера выбранной МСК (м).
     pub fe_extra: f64,
     pub fn_extra: f64,
+    /// Ввод осевого меридиана в градусах-минутах-секундах.
+    pub lon_dms: bool,
+    pub lon_dms_text: String,
 }
 
 impl MapState {
@@ -204,6 +207,8 @@ impl MapState {
             msk_search: String::new(),
             fe_extra: 0.0,
             fn_extra: 0.0,
+            lon_dms: false,
+            lon_dms_text: String::new(),
         }
     }
 

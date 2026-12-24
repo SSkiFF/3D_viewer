@@ -158,6 +158,47 @@ pub fn validate_latlon(lat: f64, lon: f64) -> Option<String> {
     None
 }
 
+/// Градусы -> строка ГМС: 30° 57' 00.00".
+pub fn format_dms(v: f64) -> String {
+    let sign = if v < 0.0 { "-" } else { "" };
+    let a = v.abs();
+    let mut d = a.floor();
+    let mut m = ((a - d) * 60.0).floor();
+    let mut sec = (a - d - m / 60.0) * 3600.0;
+    if sec >= 59.999_999 {
+        sec = 0.0;
+        m += 1.0;
+    }
+    if m >= 60.0 {
+        m = 0.0;
+        d += 1.0;
+    }
+    format!("{sign}{d:.0}° {m:.0}' {sec:05.2}\"")
+}
+
+/// Разбор ГМС из строки вида `30° 57' 00.00000"`, `30 57 0`, `-30,95`.
+pub fn parse_dms(text: &str) -> Option<f64> {
+    let cleaned: String = text
+        .chars()
+        .map(|c| match c {
+            '°' | 'º' | '′' | '\'' | '″' | '"' | ';' | ',' => ' ',
+            c => c,
+        })
+        .collect();
+    let nums: Vec<f64> = cleaned
+        .split_whitespace()
+        .filter_map(|t| t.replace(',', ".").parse::<f64>().ok())
+        .collect();
+    if nums.is_empty() {
+        return None;
+    }
+    let sign = if nums[0] < 0.0 { -1.0 } else { 1.0 };
+    let d = nums[0].abs();
+    let m = nums.get(1).copied().unwrap_or(0.0).abs();
+    let sec = nums.get(2).copied().unwrap_or(0.0).abs();
+    Some(sign * (d + m / 60.0 + sec / 3600.0))
+}
+
 /// Субъекты РФ: (код, название, ориентировочная долгота центра, число зон).
 const MSK_SUBJECTS: &[(u8, &str, f64, u8)] = &[
     (1, "Республика Адыгея", 40.0, 3),
@@ -648,7 +689,21 @@ fn parse_trimble(text: &str, path: &std::path::Path) -> Result<CustomCrs, String
             || l.contains("lon_0")
             || l.contains("cm ")
         {
-            p.lon0_deg = as_degrees(nums[0]);
+            // Три числа -> запись в ГМС (30° 57' 00.00"), одно малое -> радианы.
+            let is_dms = nums.len() >= 2
+                && nums[0].abs() < 360.0
+                && nums[1].abs() < 60.0
+                && nums.get(2).map(|v| v.abs() < 60.0).unwrap_or(true);
+            if is_dms {
+                p.lon0_deg = parse_dms(&nums[..nums.len().min(3)]
+                    .iter()
+                    .map(|v| format!("{v}"))
+                    .collect::<Vec<_>>()
+                    .join(" "))
+                    .unwrap_or(nums[0]);
+            } else {
+                p.lon0_deg = as_degrees(nums[0]);
+            }
             has_l0 = true;
         } else if l.contains("false easting") || l.contains("easting") || l.contains("x_0") {
             p.false_easting = nums[0];
