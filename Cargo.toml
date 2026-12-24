@@ -45,6 +45,7 @@ log = "0.4"
 ed25519-dalek = "2.1"
 sha2 = "0.10"
 base64 = "0.22"
+png = "0.17"
 
 # rfd не поддерживает Android (его build.rs требует gtk3/xdg-portal), поэтому
 # на Android системный SAF-выбор реализован через JNI (MainActivity).

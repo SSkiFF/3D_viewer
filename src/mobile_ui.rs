@@ -255,7 +255,7 @@ pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("🔑").on_hover_text("Лицензия").clicked() {
-                    app.license.show = true;
+                    app.license.open();
                 }
                 if ui.small_button("❔").on_hover_text("Справка").clicked() {
                     app.show_help = !app.show_help;

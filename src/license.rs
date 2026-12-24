@@ -1,12 +1,14 @@
-//! Лицензирование: 30-дневный триал и активация ключом Ed25519.
+//! Лицензирование: пробный период 120 дней и активация ключом Ed25519.
 //! Все ограничения действуют только на Windows (ПК). На Android (и при
 //! отладочной сборке под Linux) приложение работает без ограничений.
 
 use base64::Engine as _;
 
-pub const CONTACTS: &str = "artsskiff@gmail.com или Telegram: @artsskiff";
-pub const TRIAL_DAYS: i64 = 30;
-pub const WARN_FROM_DAY: i64 = 15;
+pub const CONTACTS: &str = "33art33@gmail.com или Telegram: @artsskiff";
+/// Срок пробного периода в днях.
+pub const TRIAL_DAYS: i64 = 120;
+/// Напоминание о лицензии показывается каждый N-й запуск.
+pub const REMIND_EVERY_LAUNCHES: i64 = 10;
 
 const PUBKEY_B64: &str = "iV+AQyMk7Hbp0BfYGN3BB0cvY1eTUZbzFw1aJohgDnA=";
 
@@ -14,11 +16,9 @@ const PUBKEY_B64: &str = "iV+AQyMk7Hbp0BfYGN3BB0cvY1eTUZbzFw1aJohgDnA=";
 pub enum Phase {
     /// Действующая лицензия (ключ) либо платформа без ограничений.
     Licensed,
-    /// Дни 0–14: полная работа без окон.
+    /// Пробный период: полная работа, напоминание раз в N запусков.
     Trial,
-    /// Дни 15–29: окно с напоминанием.
-    Warning,
-    /// С 30-го дня или при переводе часов назад.
+    /// Пробный период истёк (120 дней) или обнаружен откат часов.
     Expired,
 }
 
@@ -26,6 +26,143 @@ impl Phase {
     pub fn restricted(self) -> bool {
         self == Phase::Expired
     }
+}
+
+/// 120 коротких пожеланий, которые показываются в окне лицензии.
+pub const PHRASES: [&str; 120] = [
+    "Отличного дня и лёгких задач!",
+    "Пусть день будет добрым и продуктивным!",
+    "Хорошего настроения на весь день!",
+    "Пусть всё задуманное сегодня получится!",
+    "Ясной головы и верных решений!",
+    "Удачного дня и приятных новостей!",
+    "Пусть работа спорится, а время летит незаметно!",
+    "Спокойного дня и хорошей погоды за окном!",
+    "Пусть каждый час приносит радость!",
+    "Бодрости духа и тепла в душе!",
+    "Пусть сегодня всё идёт по плану!",
+    "Лёгких дорог и добрых встреч!",
+    "Пусть улыбка не сходит с лица!",
+    "Мира, уюта и отличного настроения!",
+    "Пусть день подарит приятные сюрпризы!",
+    "Успехов в делах и радости в мелочах!",
+    "Пусть силы находятся на всё важное!",
+    "Светлого дня и спокойных мыслей!",
+    "Пусть удача будет на вашей стороне!",
+    "Хорошего отдыха после рабочего дня!",
+    "Пусть всё складывается как надо!",
+    "Тёплого солнца и добрых людей рядом!",
+    "Пусть настроение будет на высоте!",
+    "Лёгкого старта и приятного финиша дня!",
+    "Пусть каждый день приносит что-то хорошее!",
+    "Здоровья, сил и вдохновения!",
+    "Пусть работа приносит удовольствие!",
+    "Уютного вечера и крепкого сна!",
+    "Пусть планы сбываются легко!",
+    "Отличного настроения и верных друзей!",
+    "Пусть день будет наполнен смыслом!",
+    "Спокойствия и уверенности в завтрашнем дне!",
+    "Пусть всё получается с первого раза!",
+    "Радости от любимого дела!",
+    "Пусть рядом будут только хорошие люди!",
+    "Доброго утра и прекрасного дня!",
+    "Пусть сердце будет спокойно!",
+    "Успеха в начинаниях и тепла в доме!",
+    "Пусть каждый шаг будет уверенным!",
+    "Хорошей недели и лёгких решений!",
+    "Пусть время работает на вас!",
+    "Приятных открытий и новых идей!",
+    "Пусть день пройдёт без суеты!",
+    "Больше поводов для улыбки!",
+    "Пусть мечты понемногу сбываются!",
+    "Терпения, сил и хорошего настроения!",
+    "Пусть всё будет вовремя!",
+    "Радостных встреч и тёплых слов!",
+    "Пусть работа радует результатом!",
+    "Спокойного неба и ясных мыслей!",
+    "Пусть удача не отворачивается!",
+    "Хорошего самочувствия и бодрости!",
+    "Пусть день принесёт хорошие вести!",
+    "Лёгкости в делах и ясности в голове!",
+    "Пусть всё важное случится сегодня!",
+    "Добрых людей на пути!",
+    "Пусть настроение будет солнечным!",
+    "Уверенности и спокойствия!",
+    "Пусть каждый день будет поводом для гордости!",
+    "Приятной работы и достойной награды!",
+    "Пусть всё ладится в руках!",
+    "Хорошего дня и мягкой погоды!",
+    "Пусть вдохновение не покидает!",
+    "Радости в каждом моменте!",
+    "Пусть всё будет по-доброму!",
+    "Сил на большие дела!",
+    "Пусть успех приходит вовремя!",
+    "Тепла, света и уюта!",
+    "Пусть день сложится наилучшим образом!",
+    "Отличного настроения и попутного ветра!",
+    "Пусть всё решается легко!",
+    "Больше времени на важное!",
+    "Пусть близкие будут здоровы!",
+    "Спокойной и плодотворной работы!",
+    "Пусть хорошие новости приходят чаще!",
+    "Ясного ума и доброго сердца!",
+    "Пусть каждый день дарит улыбку!",
+    "Удачи во всех начинаниях!",
+    "Пусть всё идёт своим чередом!",
+    "Гармонии и внутреннего равновесия!",
+    "Пусть работа будет в радость!",
+    "Хорошего отдыха и вкусного чая!",
+    "Пусть планы сбудутся без лишних усилий!",
+    "Доброго пути и лёгкой дороги!",
+    "Пусть день будет щедрым на хорошее!",
+    "Успехов и признания!",
+    "Пусть всё нужное приходит в срок!",
+    "Мирного дня и спокойных мыслей!",
+    "Пусть настроение будет отличным!",
+    "Больше света и меньше забот!",
+    "Пусть удача идёт рядом!",
+    "Хорошей концентрации и ясных целей!",
+    "Пусть каждый день будет интересным!",
+    "Тёплых слов и искренних улыбок!",
+    "Пусть всё получается легко и просто!",
+    "Бодрости и отличного самочувствия!",
+    "Пусть день принесёт удовлетворение!",
+    "Спокойствия и доброжелательности вокруг!",
+    "Пусть всё сложится как нельзя лучше!",
+    "Отличного настроения с самого утра!",
+    "Пусть работа будет спокойной!",
+    "Удачи и хороших людей рядом!",
+    "Пусть каждый час будет полезным!",
+    "Радости от простых вещей!",
+    "Пусть всё будет в радость!",
+    "Хорошего дня и приятных планов!",
+    "Пусть силы будут на всё задуманное!",
+    "Добрых новостей и лёгких решений!",
+    "Пусть день пройдёт с пользой!",
+    "Успеха и хорошего настроения!",
+    "Пусть всё важное получится!",
+    "Света в душе и тепла рядом!",
+    "Пусть каждый день будет добрым!",
+    "Лёгкой работы и приятного отдыха!",
+    "Пусть удача сопутствует всегда!",
+    "Хорошего настроения и веры в себя!",
+    "Пусть всё идёт на лад!",
+    "Радостного дня и спокойного вечера!",
+    "Пусть хорошее случается чаще!",
+    "Отличного дня и прекрасного настроения!",
+];
+
+/// Случайная фраза, не совпадающая с предыдущей.
+pub fn pick_phrase() -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static LAST: AtomicUsize = AtomicUsize::new(usize::MAX);
+    let mut i = fastrand::usize(..PHRASES.len());
+    let last = LAST.load(Ordering::Relaxed);
+    if PHRASES.len() > 1 && i == last {
+        i = (i + 1) % PHRASES.len();
+    }
+    LAST.store(i, Ordering::Relaxed);
+    PHRASES[i].to_string()
 }
 
 pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
@@ -83,10 +220,12 @@ pub struct LicenseState {
     pub hwid: String,
     pub days_left: i64,
     pub message: String,
+    pub phrase: String,
     pub key_input: String,
     pub error: Option<String>,
     pub show: bool,
     pub expires_at: i64,
+    pub launches: i64,
     first_run: i64,
     last_seen: i64,
     key: String,
@@ -105,6 +244,8 @@ mod imp {
     const REG_SUB: &str = "Software\\Viewer3D\\SysData";
     const REG_VALUE: &str = "state";
     const STATE_SECRET: &[u8] = b"v3d-sys-state-2026-artsskiff";
+
+    pub type State = (i64, i64, String, i64);
 
     pub fn now() -> i64 {
         now_unix()
@@ -185,8 +326,8 @@ mod imp {
         t
     }
 
-    fn encode_state(first: i64, last: i64, key: &str, hwid: &str) -> String {
-        let plain = format!("{}|{}|{}", first, last, key);
+    fn encode_state(st: &State, hwid: &str) -> String {
+        let plain = format!("{}|{}|{}|{}", st.0, st.1, st.2, st.3);
         let cipher = xor_crypt(plain.as_bytes(), hwid);
         let t = tag(&cipher, hwid);
         let mut payload = cipher;
@@ -194,7 +335,7 @@ mod imp {
         base64::engine::general_purpose::STANDARD.encode(payload)
     }
 
-    fn decode_state(s: &str, hwid: &str) -> Option<(i64, i64, String)> {
+    fn decode_state(s: &str, hwid: &str) -> Option<State> {
         let raw = b64_decode(s)?;
         if raw.len() < 17 {
             return None;
@@ -209,7 +350,8 @@ mod imp {
         let first: i64 = it.next()?.parse().ok()?;
         let last: i64 = it.next()?.parse().ok()?;
         let key = it.next().unwrap_or("").to_string();
-        Some((first, last, key))
+        let launches: i64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        Some((first, last, key, launches))
     }
 
     fn state_file() -> PathBuf {
@@ -248,7 +390,7 @@ mod imp {
     }
 
     /// Читает оба хранилища, объединяет и при необходимости восстанавливает.
-    pub fn load_state(hwid: &str) -> (i64, i64, String) {
+    pub fn load_state(hwid: &str) -> State {
         let reg = read_registry().and_then(|s| decode_state(&s, hwid));
         let file = read_file().and_then(|s| decode_state(&s, hwid));
         let mut state = match (reg, file) {
@@ -256,10 +398,11 @@ mod imp {
                 a.0.min(b.0),
                 a.1.max(b.1),
                 if a.2.is_empty() { b.2 } else { a.2 },
+                a.3.max(b.3),
             ),
             (Some(a), None) => a,
             (None, Some(b)) => b,
-            (None, None) => (now(), now(), String::new()),
+            (None, None) => (now(), now(), String::new(), 0),
         };
         if state.0 <= 0 || state.0 > now() {
             state.0 = now();
@@ -268,8 +411,8 @@ mod imp {
         state
     }
 
-    pub fn save_state(hwid: &str, st: &(i64, i64, String)) {
-        let encoded = encode_state(st.0, st.1, &st.2, hwid);
+    pub fn save_state(hwid: &str, st: &State) {
+        let encoded = encode_state(st, hwid);
         write_registry(&encoded);
         write_file(&encoded);
     }
@@ -277,17 +420,19 @@ mod imp {
 
 #[cfg(target_os = "windows")]
 impl LicenseState {
-    /// Состояние без проверки триала (ветка keygen — утилита не лицензируется).
+    /// Состояние без проверки триала (используется веткой keygen).
     pub fn unrestricted() -> Self {
         Self {
             phase: Phase::Licensed,
             hwid: "KEYGEN".into(),
             days_left: 0,
             message: String::new(),
+            phrase: String::new(),
             key_input: String::new(),
             error: None,
             show: false,
             expires_at: 0,
+            launches: 0,
             first_run: 0,
             last_seen: 0,
             key: String::new(),
@@ -302,25 +447,30 @@ impl LicenseState {
             hwid,
             days_left: TRIAL_DAYS,
             message: String::new(),
+            phrase: String::new(),
             key_input: String::new(),
             error: None,
             show: false,
             expires_at: 0,
+            launches: 0,
             first_run: 0,
             last_seen: 0,
             key: String::new(),
             rollback: false,
         };
-        s.refresh();
-        s.show = matches!(s.phase, Phase::Warning | Phase::Expired);
+        s.refresh(true);
+        s.phrase = pick_phrase();
+        let reminder = s.launches % REMIND_EVERY_LAUNCHES == 0 && s.phase != Phase::Licensed;
+        s.show = s.phase == Phase::Expired || reminder;
         s
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self, count_launch: bool) {
         let now = imp::now();
-        let (first_run, mut last_seen, key) = imp::load_state(&self.hwid);
+        let (first_run, mut last_seen, key, launches) = imp::load_state(&self.hwid);
         self.first_run = first_run;
         self.key = key;
+        self.launches = if count_launch { launches + 1 } else { launches };
 
         // Откат системных часов: текущее время меньше последнего замеченного.
         self.rollback = now + 300 < last_seen;
@@ -356,15 +506,11 @@ impl LicenseState {
                 let left = ((exp - now) / 86_400).max(0);
                 format!("Лицензия активна, осталось {} дн.", left)
             };
-        } else if days < WARN_FROM_DAY {
+        } else if days < TRIAL_DAYS {
             self.phase = Phase::Trial;
             self.days_left = TRIAL_DAYS - days;
-            self.message = format!("Пробный период: осталось {} дн.", self.days_left);
-        } else if days < TRIAL_DAYS {
-            self.phase = Phase::Warning;
-            self.days_left = TRIAL_DAYS - days;
             self.message = format!(
-                "Пробный период заканчивается. Осталось {} дней. Получи ключ: {}",
+                "Пробный период: осталось {} дней. Получи ключ: {}",
                 self.days_left, CONTACTS
             );
         } else {
@@ -376,8 +522,13 @@ impl LicenseState {
             );
         }
 
-        let st = (self.first_run, self.last_seen, self.key.clone());
+        let st = (self.first_run, self.last_seen, self.key.clone(), self.launches);
         imp::save_state(&self.hwid, &st);
+    }
+
+    pub fn open(&mut self) {
+        self.phrase = pick_phrase();
+        self.show = true;
     }
 
     pub fn activate(&mut self) {
@@ -395,7 +546,8 @@ impl LicenseState {
                 }
                 self.key = key;
                 self.error = None;
-                self.refresh();
+                self.refresh(false);
+                self.phrase = pick_phrase();
                 self.show = self.phase != Phase::Licensed;
             }
             Err(e) => self.error = Some(e),
@@ -420,10 +572,12 @@ pub struct LicenseState {
     pub hwid: String,
     pub days_left: i64,
     pub message: String,
+    pub phrase: String,
     pub key_input: String,
     pub error: Option<String>,
     pub show: bool,
     pub expires_at: i64,
+    pub launches: i64,
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -434,15 +588,22 @@ impl LicenseState {
             hwid: if cfg!(target_os = "android") { "ANDROID".into() } else { "PC-UNRESTRICTED".into() },
             days_left: 0,
             message: "Лицензия не требуется на этой платформе.".into(),
+            phrase: pick_phrase(),
             key_input: String::new(),
             error: None,
             show: false,
             expires_at: 0,
+            launches: 0,
         }
     }
 
     pub fn unrestricted() -> Self {
         Self::init()
+    }
+
+    pub fn open(&mut self) {
+        self.phrase = pick_phrase();
+        self.show = true;
     }
 
     pub fn activate(&mut self) {
@@ -459,6 +620,43 @@ impl LicenseState {
 }
 
 // ===========================================================================
+// QR-код для оплаты (встраивается, если есть assets/qr.png)
+// ===========================================================================
+#[cfg(has_qr)]
+fn qr_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new("license_qr_tex");
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(tex);
+    }
+    let image = decode_qr_png()?;
+    let tex = ctx.load_texture("license_qr", image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
+#[cfg(has_qr)]
+fn decode_qr_png() -> Option<egui::ColorImage> {
+    const QR_PNG: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/qr.png"));
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(QR_PNG));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let data = &buf[..info.buffer_size()];
+    let rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => data.to_vec(),
+        png::ColorType::Rgb => data.chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
+        png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::GrayscaleAlpha => data.chunks(2).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
+        png::ColorType::Indexed => return None,
+    };
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [info.width as usize, info.height as usize],
+        &rgba,
+    ))
+}
+
+// ===========================================================================
 // Окно лицензии (общее для всех платформ)
 // ===========================================================================
 pub fn show_window(state: &mut LicenseState, ctx: &egui::Context) {
@@ -467,9 +665,8 @@ pub fn show_window(state: &mut LicenseState, ctx: &egui::Context) {
     }
     let mut open = true;
     let title = match state.phase {
-        Phase::Warning => "Пробный период заканчивается",
         Phase::Expired => "Активация лицензии",
-        _ => "Лицензия",
+        _ => "Лицензия — напоминание",
     };
     egui::Window::new(title)
         .open(&mut open)
@@ -477,8 +674,16 @@ pub fn show_window(state: &mut LicenseState, ctx: &egui::Context) {
         .collapsible(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.set_min_width(460.0);
+            ui.set_min_width(480.0);
             ui.label(egui::RichText::new(&state.message).strong());
+            if !state.phrase.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(&state.phrase)
+                        .italics()
+                        .color(egui::Color32::from_rgb(150, 210, 255)),
+                );
+            }
             ui.add_space(8.0);
             ui.label("Hardware ID:");
             ui.horizontal(|ui| {
@@ -505,6 +710,20 @@ pub fn show_window(state: &mut LicenseState, ctx: &egui::Context) {
             }
             ui.add_space(6.0);
             ui.label(format!("Контакты: {}", CONTACTS));
+
+            #[cfg(has_qr)]
+            if state.phase != Phase::Licensed {
+                if let Some(tex) = qr_texture(ctx) {
+                    ui.add_space(8.0);
+                    let size = tex.size_vec2();
+                    let scale = (260.0 / size.x.max(1.0)).min(1.0);
+                    ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), size * scale)));
+                    ui.label(
+                        egui::RichText::new("Оплати по QR, чек и ключ получи через почту").strong(),
+                    );
+                }
+            }
+
             ui.add_space(8.0);
             let label = if state.phase == Phase::Expired {
                 "Закрыть (режим просмотра)"
@@ -517,5 +736,48 @@ pub fn show_window(state: &mut LicenseState, ctx: &egui::Context) {
         });
     if !open {
         state.dismiss();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phrases_are_120_unique() {
+        assert_eq!(PHRASES.len(), 120);
+        let mut seen = std::collections::HashSet::new();
+        for p in PHRASES {
+            assert!(seen.insert(p), "duplicate phrase: {p}");
+            assert!(!p.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn pick_phrase_never_repeats_consecutively() {
+        let mut prev = pick_phrase();
+        for _ in 0..200 {
+            let next = pick_phrase();
+            assert_ne!(prev, next);
+            prev = next;
+        }
+    }
+
+    #[cfg(has_qr)]
+    #[test]
+    fn qr_png_decodes() {
+        let img = decode_qr_png().expect("QR PNG должен декодироваться");
+        assert!(img.size[0] > 100 && img.size[1] > 100);
+        assert!(img.pixels.iter().any(|p| p.r() < 128));
+        assert!(img.pixels.iter().any(|p| p.r() > 200));
+    }
+
+    #[test]
+    fn trial_rules() {
+        assert_eq!(TRIAL_DAYS, 120);
+        assert_eq!(REMIND_EVERY_LAUNCHES, 10);
+        assert!(!Phase::Trial.restricted());
+        assert!(!Phase::Licensed.restricted());
+        assert!(Phase::Expired.restricted());
     }
 }

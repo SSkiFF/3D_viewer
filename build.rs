@@ -74,6 +74,11 @@ fn find_rc_exe() -> Option<std::ffi::OsString> {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=icon.ico");
+    println!("cargo:rerun-if-changed=assets/qr.png");
+    println!("cargo::rustc-check-cfg=cfg(has_qr)");
+    if std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/qr.png")).exists() {
+        println!("cargo:rustc-cfg=has_qr");
+    }
     println!("cargo:rerun-if-env-changed=GITHUB_RUN_NUMBER");
     println!("cargo:rustc-env=BUILD_NUMBER={}", build_number());
     println!("cargo:rustc-env=BUILD_DATE={}", build_date());
