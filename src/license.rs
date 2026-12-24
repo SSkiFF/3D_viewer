@@ -712,14 +712,16 @@ pub fn show_window(state: &mut LicenseState, ctx: &egui::Context) {
             ui.label(format!("Контакты: {}", CONTACTS));
 
             #[cfg(has_qr)]
-            if let Some(tex) = qr_texture(ctx) {
-                ui.add_space(8.0);
-                let size = tex.size_vec2();
-                let scale = (260.0 / size.x.max(1.0)).min(1.0);
-                ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), size * scale)));
-                ui.label(
-                    egui::RichText::new("Оплати по QR, чек и ключ получи через почту").strong(),
-                );
+            if state.phase != Phase::Licensed {
+                if let Some(tex) = qr_texture(ctx) {
+                    ui.add_space(8.0);
+                    let size = tex.size_vec2();
+                    let scale = (260.0 / size.x.max(1.0)).min(1.0);
+                    ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), size * scale)));
+                    ui.label(
+                        egui::RichText::new("Оплати по QR, чек и ключ получи через почту").strong(),
+                    );
+                }
             }
 
             ui.add_space(8.0);
@@ -759,6 +761,15 @@ mod tests {
             assert_ne!(prev, next);
             prev = next;
         }
+    }
+
+    #[cfg(has_qr)]
+    #[test]
+    fn qr_png_decodes() {
+        let img = decode_qr_png().expect("QR PNG должен декодироваться");
+        assert!(img.size[0] > 100 && img.size[1] > 100);
+        assert!(img.pixels.iter().any(|p| p.r() < 128));
+        assert!(img.pixels.iter().any(|p| p.r() > 200));
     }
 
     #[test]

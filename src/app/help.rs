@@ -24,6 +24,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 ui.label("🔍 Лупа: 0 — вкл/позиция (8 мест), ←→ — размер, ↑↓ — зум, Shift+↑↓ — глубина");
                 ui.label("Esc — закрыть окно / отменить инструмент / закрыть лупу");
                 ui.separator();
+                ui.strong("🔑 Лицензия и регистрация");
+                if ui.button("🔑 Регистрация / ввод ключа").clicked() {
+                    app.license.open();
+                }
+                ui.label(format!("Ключ и оплата: {}", crate::license::CONTACTS));
+                ui.separator();
                 ui.label(egui::RichText::new("Спасибо писать сюда").strong());
                 ui.hyperlink_to(
                     "https://max.ru/join/BuCfxc_DodGMaNfUD9kDQWuounXOx7ABKS3nfNKGI44",
