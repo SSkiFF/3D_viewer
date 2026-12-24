@@ -41,6 +41,13 @@ acadrust = { version = "0.6.9", default-features = false }
 # Логирование
 log = "0.4"
 
+# Онлайн-карты, СК и кэш тайлов
+ureq = { version = "2.10", default-features = false, features = ["tls", "gzip"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "5"
+
 # Лицензирование
 ed25519-dalek = "2.1"
 sha2 = "0.10"

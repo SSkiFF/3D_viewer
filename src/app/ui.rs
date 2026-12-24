@@ -13,6 +13,8 @@ egui::Color32::from_rgb(
 )
 }
 pub fn ui(&mut self, ctx: &egui::Context) {
+    crate::map_tiles::ui::show(self, ctx);
+    crate::map_tiles::ui::draw_scene(self, ctx);
 self.egui_ctx = Some(ctx.clone());
 if self.resume_frames > 0 {
     self.resume_frames -= 1;
@@ -147,6 +149,16 @@ return;
                         ui.close_menu();
                     }
                 });
+                ui.separator();
+                if ui
+                    .button("🧹 Очистить карты и выйти")
+                    .on_hover_text("Удалить кэш тайлов (до 2 ГБ) и закрыть программу")
+                    .clicked()
+                {
+                    let _ = crate::map_tiles::cache::clear_all();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    ui.close_menu();
+                }
                 if cfg!(not(target_os = "android")) {
                     ui.separator();
                     if ui.button("🚪 Выход").clicked() {
@@ -178,10 +190,20 @@ return;
                 });
                 ui.separator();
                 ui.checkbox(&mut self.show_tree, "🗂 Дерево слоёв CAD");
-                ui.menu_button(format!("🗺 Подложка карты: {}", self.basemap.label()), |ui| {
-                    ui.set_min_width(220.0);
-                    for (label, bm) in Basemap::ALL {
-                        ui.selectable_value(&mut self.basemap, bm, label);
+                ui.menu_button(format!("🗺 Подложка карты: {}", self.map.source.label()), |ui| {
+                    ui.set_min_width(240.0);
+                    for (label, src) in crate::map_tiles::MapSource::ALL {
+                        if ui.selectable_label(self.map.source == src, label).clicked() {
+                            self.map.source = src;
+                            self.map.open = true;
+                            self.map.textures.clear();
+                            self.map.pending.clear();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("⚙ Окно подложки и СК...").clicked() {
+                        self.map.open = true;
+                        ui.close_menu();
                     }
                 });
                 ui.separator();
@@ -279,15 +301,9 @@ return;
                     if ui.add_sized([140.0, h], egui::Button::new(txt("💾 Сохранить"))).clicked() {
                         self.save_walls_dxf();
                     }
-                    ui.scope(|ui| {
-                        ui.style_mut().spacing.button_padding = egui::vec2(14.0, 10.0);
-                        ui.menu_button(txt("🗺 Карта"), |ui| {
-                            ui.set_min_width(220.0);
-                            for (label, bm) in Basemap::ALL {
-                                ui.selectable_value(&mut self.basemap, bm, label);
-                            }
-                        });
-                    });
+                    if ui.add_sized([130.0, h], egui::Button::new(txt("🗺 Карта"))).clicked() {
+                        self.map.open = true;
+                    }
                     ui.add_enabled_ui(!license_locked, |ui| {
                         if ui.add_sized([150.0, h], egui::Button::new(txt("📐 Автоплан"))).clicked() {
                             self.auto_plan.open = !self.auto_plan.open;

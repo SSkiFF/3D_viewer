@@ -162,6 +162,11 @@ pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
                     ui.close_menu();
                     crate::file_browser::open();
                 }
+                if ui.button("🧹 Очистить карты и выйти").clicked() {
+                    ui.close_menu();
+                    let _ = crate::map_tiles::cache::clear_all();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
                 let locked = app.license.is_locked();
                 ui.add_enabled_ui(!locked, |ui| {
                 if ui.button("💾 Сохранить (LAS/TXT)").clicked() {
@@ -281,12 +286,9 @@ pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
                             if ui.add_sized([130.0, h], egui::Button::new(txt("💾 Сохранить"))).clicked() {
                                 app.save_walls_dxf();
                             }
-                            ui.menu_button(txt("🗺 Карта"), |ui| {
-                                ui.set_min_width(220.0);
-                                for (label, bm) in crate::app::Basemap::ALL {
-                                    ui.selectable_value(&mut app.basemap, bm, label);
-                                }
-                            });
+                            if ui.add_sized([120.0, h], egui::Button::new(txt("🗺 Карта"))).clicked() {
+                                app.map.open = true;
+                            }
                             if ui.add_sized([140.0, h], egui::Button::new(txt("📐 Автоплан"))).clicked() {
                                 app.auto_plan.open = !app.auto_plan.open;
                             }

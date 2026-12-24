@@ -1,0 +1,428 @@
+//! Плавающее окно «Подложка карты и привязка СК» и отрисовка тайлов в сцене.
+
+use glam::{Mat4, Vec3};
+
+use crate::app::App;
+use crate::map_tiles::loader::TileKey;
+use crate::map_tiles::{cache, crs, tile_mercator_bounds, CrsKind, MapSource};
+
+/// Максимум тайлов на один экран.
+const MAX_TILES: usize = 64;
+/// Максимум новых запросов за кадр.
+const MAX_REQUESTS: usize = 12;
+
+/// Каталог рядом с исполняемым файлом (на Android — кэш приложения).
+fn exe_dir() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .or_else(|| dirs::cache_dir())
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+}
+
+/// Окно подложки и привязки.
+pub fn show(app: &mut App, ctx: &egui::Context) {
+    let cloud_min_z = app
+        .clouds
+        .iter()
+        .map(|c| c.bounds_min.z)
+        .fold(f32::INFINITY, f32::min);
+    let real_min_z = if cloud_min_z.is_finite() {
+        cloud_min_z + app.real_offset()[2] as f32
+    } else {
+        0.0
+    };
+    let now = ctx.input(|i| i.time);
+    let map = &mut app.map;
+
+    if !map.open {
+        return;
+    }
+
+    let mut open = true;
+    egui::Window::new("🗺 Подложка карты и привязка СК")
+        .open(&mut open)
+        .collapsible(true)
+        .resizable(true)
+        .default_width(420.0)
+        .show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Источник:");
+                let mut changed = false;
+                for (label, source) in MapSource::ALL {
+                    if ui.selectable_label(map.source == source, label).clicked() {
+                        map.source = source;
+                        changed = true;
+                    }
+                }
+                if changed && map.source != MapSource::Off {
+                    map.textures.clear();
+                    map.pending.clear();
+                }
+            });
+            ui.add(egui::Slider::new(&mut map.opacity, 0.0..=1.0).text("Прозрачность"));
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut map.auto_z, "Z по низу облака");
+                ui.add_enabled_ui(!map.auto_z, |ui| {
+                    ui.add(egui::Slider::new(&mut map.z_height, -50.0..=50.0).text("Высота Z, м"));
+                });
+            });
+            if map.auto_z {
+                map.z_height = real_min_z;
+            }
+            ui.separator();
+
+            ui.label(egui::RichText::new("Система координат (ГОСТ 32453-2017)").strong());
+            ui.horizontal_wrapped(|ui| {
+                for (label, kind) in CrsKind::ALL {
+                    if ui.selectable_label(map.crs_kind == kind, label).clicked() {
+                        if kind == CrsKind::Custom {
+                            let name = format!("{} (клон)", map.crs_name());
+                            let proj = map.params();
+                            map.custom = crs::CustomCrs { name, proj };
+                        }
+                        map.crs_kind = kind;
+                    }
+                }
+                if ui.button("📂 Открыть СК").clicked() {
+                    let dlg = crate::platform_io::FileDialog::new()
+                        .set_directory(exe_dir())
+                        .set_file_name("crs.json")
+                        .add_filter("СК (JSON)", &["json"]);
+                    if let Some(path) = dlg.pick_file() {
+                        match crs::load_custom(&path) {
+                            Ok(c) => {
+                                map.custom = c;
+                                map.crs_kind = CrsKind::Custom;
+                                map.status = Some("СК загружена".into());
+                            }
+                            Err(e) => map.status = Some(format!("Ошибка СК: {e}")),
+                        }
+                    }
+                }
+            });
+
+            match map.crs_kind {
+                CrsKind::Msk => {
+                    let list = crs::builtin_msk();
+                    let current = list
+                        .get(map.msk_idx)
+                        .map(|c| c.name)
+                        .unwrap_or("МСК");
+                    egui::ComboBox::from_label("МСК")
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            for (i, c) in list.iter().enumerate() {
+                                ui.selectable_value(&mut map.msk_idx, i, c.name);
+                            }
+                        });
+                }
+                CrsKind::Sk42 => {
+                    ui.add(egui::Slider::new(&mut map.sk42_zone, 1..=32).text("Зона СК-42"));
+                }
+                CrsKind::Gsk2011 => {
+                    ui.add(egui::Slider::new(&mut map.gsk_zone, 1..=32).text("Зона ГСК-2011"));
+                }
+                CrsKind::Utm => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Slider::new(&mut map.utm_zone, 1..=60).text("Зона UTM"));
+                        ui.checkbox(&mut map.utm_south, "Южное полушарие");
+                    });
+                }
+                CrsKind::Custom => {
+                    let mut c = map.custom.clone();
+                    ui.horizontal(|ui| {
+                        ui.label("Название:");
+                        ui.text_edit_singleline(&mut c.name);
+                    });
+                    {
+                        let p = &mut c.proj;
+                        ui.horizontal(|ui| {
+                            ui.label("Осевой меридиан L0:");
+                            ui.add(egui::DragValue::new(&mut p.lon0_deg).speed(0.1));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Сдвиги dE/dN, м:");
+                            ui.add(egui::DragValue::new(&mut p.false_easting).speed(1.0));
+                            ui.add(egui::DragValue::new(&mut p.false_northing).speed(1.0));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Масштаб m0:");
+                            ui.add(egui::DragValue::new(&mut p.k0).speed(0.000001));
+                        });
+                        let ell = p.ellipsoid;
+                        egui::ComboBox::from_label("Эллипсоид")
+                            .selected_text(ell.name())
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut p.ellipsoid,
+                                    crs::Ellipsoid::Krasovsky,
+                                    "Красовского",
+                                );
+                                ui.selectable_value(
+                                    &mut p.ellipsoid,
+                                    crs::Ellipsoid::Gsk2011,
+                                    "ГСК-2011",
+                                );
+                                ui.selectable_value(
+                                    &mut p.ellipsoid,
+                                    crs::Ellipsoid::Wgs84,
+                                    "WGS-84",
+                                );
+                            });
+                        ui.label("Гельмерт (dx, dy, dz м; wx, wy, wz ″; m ppm):");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut p.helmert.dx).speed(0.1).prefix("dx "));
+                            ui.add(egui::DragValue::new(&mut p.helmert.dy).speed(0.1).prefix("dy "));
+                            ui.add(egui::DragValue::new(&mut p.helmert.dz).speed(0.1).prefix("dz "));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut p.helmert.wx).speed(0.01).prefix("wx "));
+                            ui.add(egui::DragValue::new(&mut p.helmert.wy).speed(0.01).prefix("wy "));
+                            ui.add(egui::DragValue::new(&mut p.helmert.wz).speed(0.01).prefix("wz "));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut p.helmert.m).speed(0.01).prefix("m "));
+                        });
+                    }
+                    if ui.button("💾 Сохранить СК...").clicked() {
+                        let dlg = crate::platform_io::FileDialog::new()
+                            .set_directory(exe_dir())
+                            .set_file_name("crs.json")
+                            .add_filter("СК (JSON)", &["json"]);
+                        if let Some(path) = dlg.save_file() {
+                            map.status = Some(match crs::save_custom(&path, &c) {
+                                Ok(_) => "СК сохранена".to_string(),
+                                Err(e) => format!("Ошибка сохранения: {e}"),
+                            });
+                        }
+                    }
+                    map.custom = c;
+                }
+            }
+
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut map.swap_xy, "X = север, Y = восток");
+                ui.label(format!("Текущая: {}", map.crs_name()));
+            });
+            ui.separator();
+
+            ui.label(egui::RichText::new("Ручная подгонка совмещения").strong());
+            ui.horizontal_wrapped(|ui| {
+                for step in [0.1f64, 1.0, 5.0, 20.0, 100.0] {
+                    ui.selectable_value(&mut map.nudge_step, step, format!("{step} м"));
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("⏫ Сместить").clicked() {
+                    map.commit_nudge();
+                }
+                ui.label(format!(
+                    "dE {:+.1} м, dN {:+.1} м",
+                    map.offset_east, map.offset_north
+                ));
+                if ui.button("↺ Сбросить сдвиг").clicked() {
+                    map.reset_nudge();
+                }
+            });
+            let step = map.nudge_step;
+            ui.horizontal(|ui| {
+                ui.label("Крестовина:");
+                if ui.button("⬆").on_hover_text("Север").clicked() {
+                    map.nudge_north += step;
+                }
+                if ui.button("⬇").on_hover_text("Юг").clicked() {
+                    map.nudge_north -= step;
+                }
+                if ui.button("⬅").on_hover_text("Запад").clicked() {
+                    map.nudge_east -= step;
+                }
+                if ui.button("➡").on_hover_text("Восток").clicked() {
+                    map.nudge_east += step;
+                }
+                ui.label(format!(
+                    "ожидает dE {:+.1}, dN {:+.1}",
+                    map.nudge_east, map.nudge_north
+                ));
+            });
+            ui.separator();
+
+            if now - map.cache_checked_at > 5.0 {
+                map.cache_size = cache::current_size();
+                map.cache_checked_at = now;
+            }
+            ui.horizontal(|ui| {
+                ui.label(format!(
+                    "Кэш тайлов: {:.1} МБ (лимит 2 ГБ)",
+                    map.cache_size as f64 / (1024.0 * 1024.0)
+                ));
+                if ui.button("🧹 Очистить карты и выйти").clicked() {
+                    let _ = cache::clear_all();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            if let Some(status) = &map.status {
+                ui.label(egui::RichText::new(status).weak());
+            }
+            if let Some(err) = &map.last_error {
+                ui.label(egui::RichText::new(format!("⚠ {err}")).color(egui::Color32::LIGHT_RED));
+            }
+        });
+    map.open = open;
+}
+
+/// Рисует тайлы подложки поверх 3D-сцены (проекция углов тайлов камерой).
+pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
+    if app.map.source == MapSource::Off {
+        return;
+    }
+    let Some(view) = app.map_view else { return };
+    let offset = app.real_offset();
+    let Some((mn, mx)) = app.scene_bounds_real() else { return };
+
+    let rect = ctx.screen_rect();
+    let map = &mut app.map;
+    let vp = Mat4::from_cols_array_2d(&view.vp);
+
+    // Только 4 угла габаритной коробки (f64) -> WGS84 -> Web Mercator.
+    let mut m_min = (f64::INFINITY, f64::INFINITY);
+    let mut m_max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for (x, y) in [(mn.x, mn.y), (mx.x, mn.y), (mx.x, mx.y), (mn.x, mx.y)] {
+        let (lat, lon) = map.xy_to_latlon(x, y);
+        let (mx_, my_) = crs::lonlat_to_mercator(lat, lon);
+        m_min.0 = m_min.0.min(mx_);
+        m_min.1 = m_min.1.min(my_);
+        m_max.0 = m_max.0.max(mx_);
+        m_max.1 = m_max.1.max(my_);
+    }
+    m_min.0 += map.offset_east;
+    m_max.0 += map.offset_east;
+    m_min.1 += map.offset_north;
+    m_max.1 += map.offset_north;
+
+    // Подбор уровня Z: не больше MAX_TILES тайлов.
+    let mut z = 19u8;
+    let (mut tx0, mut tx1, mut ty0, mut ty1) = (0u32, 0u32, 0u32, 0u32);
+    loop {
+        let n = 2f64.powi(z as i32);
+        let size = crs::MERC_WORLD / n;
+        let limit = n - 1.0;
+        let x0 = ((m_min.0 + crs::MERC_WORLD / 2.0) / size).floor().clamp(0.0, limit);
+        let x1 = ((m_max.0 + crs::MERC_WORLD / 2.0) / size).floor().clamp(0.0, limit);
+        let y0 = ((crs::MERC_WORLD / 2.0 - m_max.1) / size).floor().clamp(0.0, limit);
+        let y1 = ((crs::MERC_WORLD / 2.0 - m_min.1) / size).floor().clamp(0.0, limit);
+        let count = (x1 - x0 + 1.0) * (y1 - y0 + 1.0);
+        tx0 = x0 as u32;
+        tx1 = x1 as u32;
+        ty0 = y0 as u32;
+        ty1 = y1 as u32;
+        if count <= MAX_TILES as f64 || z <= 2 {
+            break;
+        }
+        z -= 1;
+    }
+
+    let src = map.source;
+    let dir = src.dir();
+    let z_local = (map.z_height as f64 - offset[2]) as f32;
+
+    // Запрос недостающих тайлов.
+    let mut requested = 0usize;
+    let mut wanted: Vec<TileKey> = Vec::new();
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
+            if wanted.len() >= MAX_TILES {
+                break;
+            }
+            wanted.push(TileKey { src: src.id(), z, x: tx, y: ty });
+        }
+    }
+    for key in &wanted {
+        if map.textures.contains_key(key) || map.pending.contains(key) {
+            continue;
+        }
+        if requested >= MAX_REQUESTS {
+            break;
+        }
+        if let Some(url) = src.url(key.z, key.x, key.y) {
+            map.pending.insert(*key);
+            map.loader.request(*key, url, dir);
+            requested += 1;
+        }
+    }
+
+    // Готовые тайлы -> текстуры.
+    for (key, result) in map.loader.poll() {
+        map.pending.remove(&key);
+        match result {
+            Ok(bytes) => match image::load_from_memory(&bytes) {
+                Ok(img) => {
+                    let rgba = img.to_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                    let handle = ctx.load_texture(
+                        format!("tile_{}_{}_{}_{}", key.src, key.z, key.x, key.y),
+                        color,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    map.textures.insert(key, handle);
+                }
+                Err(e) => map.last_error = Some(format!("Тайл: {e}")),
+            },
+            Err(e) => map.last_error = Some(e),
+        }
+    }
+
+    // Отрисовка: подложка под панелями интерфейса.
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Background,
+        egui::Id::new("map_tiles_layer"),
+    ));
+    let painter = painter.with_clip_rect(rect);
+    let tint = egui::Color32::from_white_alpha((map.opacity.clamp(0.0, 1.0) * 255.0) as u8);
+
+    for key in &wanted {
+        let Some(tex) = map.textures.get(key) else { continue };
+        let (bx0, by0, bx1, by1) = tile_mercator_bounds(key.z, key.x, key.y);
+        let local = |mx: f64, my: f64| {
+            Vec3::new(
+                (mx + map.offset_east - offset[0]) as f32,
+                (my + map.offset_north - offset[1]) as f32,
+                z_local,
+            )
+        };
+        let corners = [
+            (local(bx0, by1), egui::pos2(0.0, 0.0)),
+            (local(bx1, by1), egui::pos2(1.0, 0.0)),
+            (local(bx1, by0), egui::pos2(1.0, 1.0)),
+            (local(bx0, by0), egui::pos2(0.0, 1.0)),
+        ];
+        let mut pts: [Option<egui::Pos2>; 4] = [None; 4];
+        for (i, (p, _)) in corners.iter().enumerate() {
+            let clip = vp * p.extend(1.0);
+            if clip.w <= 1e-5 {
+                break;
+            }
+            let ndc = clip.truncate() / clip.w;
+            pts[i] = Some(egui::pos2(
+                rect.left() + (ndc.x * 0.5 + 0.5) * rect.width(),
+                rect.top() + (0.5 - ndc.y * 0.5) * rect.height(),
+            ));
+        }
+        let (Some(p0), Some(p1), Some(p2), Some(p3)) = (pts[0], pts[1], pts[2], pts[3]) else {
+            continue;
+        };
+        let mut mesh = egui::Mesh::with_texture(tex.id());
+        let base = mesh.vertices.len() as u32;
+        for (pos, uv) in [(p0, corners[0].1), (p1, corners[1].1), (p2, corners[2].1), (p3, corners[3].1)] {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos,
+                uv,
+                color: tint,
+            });
+        }
+        mesh.indices
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}

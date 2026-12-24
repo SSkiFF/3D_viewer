@@ -1,0 +1,89 @@
+//! Фоновая загрузка тайлов (сеть + дисковый кэш) без блокировки UI.
+
+use std::io::Read;
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use crate::map_tiles::cache;
+
+/// Ключ тайла.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TileKey {
+    pub src: u8,
+    pub z: u8,
+    pub x: u32,
+    pub y: u32,
+}
+
+const USER_AGENT: &str = concat!(
+    "3D_viewer/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/SSkiFF/3D_viewer)"
+);
+
+/// Очередь загрузки тайлов: запросы уходят в отдельные потоки.
+pub struct TileLoader {
+    tx: Sender<(TileKey, Result<Vec<u8>, String>)>,
+    rx: Receiver<(TileKey, Result<Vec<u8>, String>)>,
+}
+
+impl TileLoader {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self { tx, rx }
+    }
+
+    /// Ставит тайл в очередь: сначала диск, затем сеть.
+    pub fn request(&self, key: TileKey, url: String, source_dir: &'static str) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            if let Some(bytes) = cache::read_tile(source_dir, key.z, key.x, key.y) {
+                let _ = tx.send((key, Ok(bytes)));
+                return;
+            }
+            let result = download(&url);
+            if let Ok(bytes) = &result {
+                cache::write_tile(source_dir, key.z, key.x, key.y, bytes);
+            }
+            let _ = tx.send((key, result));
+        });
+    }
+
+    /// Забирает готовые тайлы (не блокирует).
+    pub fn poll(&mut self) -> Vec<(TileKey, Result<Vec<u8>, String>)> {
+        let mut out = Vec::new();
+        while let Ok(item) = self.rx.try_recv() {
+            out.push(item);
+        }
+        out
+    }
+}
+
+fn download(url: &str) -> Result<Vec<u8>, String> {
+    let resp = ureq::get(url)
+        .set("User-Agent", USER_AGENT)
+        .timeout(std::time::Duration::from_secs(20))
+        .call()
+        .map_err(|e| format!("{e}"))?;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(8 * 1024 * 1024)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("{e}"))?;
+    if buf.is_empty() {
+        return Err("пустой ответ".to_string());
+    }
+    Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_is_hashable() {
+        let mut set = std::collections::HashSet::new();
+        let k = TileKey { src: 1, z: 10, x: 20, y: 30 };
+        assert!(set.insert(k));
+        assert!(!set.insert(k));
+    }
+}

@@ -1090,6 +1090,8 @@ impl ApplicationHandler for State {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     }
+                    let map_vp = self.camera.build_view_projection_matrix().to_cols_array_2d();
+                    self.app.map_view = Some(crate::map_tiles::MapView { vp: map_vp });
                     self.app.ui(ctx);
                     if !self.app.is_mobile {
                         self.app.properties_panel(ctx);

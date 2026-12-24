@@ -28,37 +28,7 @@ pub enum ViewCmd { Fit, FitCloud(usize), Top, Bottom, Front, Back, Left, Right, 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tool { Navigate, Measure, Select, Section }
 
-/// Подложка карты. Пока хранится только состояние (рендер подложки — позже).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Basemap {
-    #[default]
-    Off,
-    Osm,
-    GoogleSat,
-    GoogleHybrid,
-    EsriSat,
-    OpenTopo,
-}
 
-impl Basemap {
-    pub const ALL: [(&'static str, Basemap); 6] = [
-        ("🚫 Выкл", Basemap::Off),
-        ("OpenStreetMap", Basemap::Osm),
-        ("Google Спутник", Basemap::GoogleSat),
-        ("Google Гибрид", Basemap::GoogleHybrid),
-        ("Esri Спутник", Basemap::EsriSat),
-        ("OpenTopoMap", Basemap::OpenTopo),
-    ];
-
-    pub fn label(self) -> &'static str {
-        for (label, value) in Self::ALL {
-            if value == self {
-                return label;
-            }
-        }
-        "🚫 Выкл"
-    }
-}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode { Rgb, Bright, Height, Intensity, Mono }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -270,8 +240,10 @@ pub struct App {
     pub cad_lines_dirty: bool,
     pub plan_lines_dirty: bool,
     pub ortho: bool,
-    /// Выбранная подложка карты (состояние).
-    pub basemap: Basemap,
+    /// Онлайн-подложка карты, СК и кэш тайлов.
+    pub map: crate::map_tiles::MapState,
+    /// Матрица вида-проекции камеры (заполняется в рендер-цикле).
+    pub map_view: Option<crate::map_tiles::MapView>,
     /// Показывать дерево слоёв CAD.
     pub show_tree: bool,
     /// Окно «О программе».
@@ -409,7 +381,8 @@ impl App {
             cad_lines_dirty: false,
             plan_lines_dirty: false,
             ortho: false,
-            basemap: Basemap::Off,
+            map: crate::map_tiles::MapState::new(),
+            map_view: None,
             show_tree: true,
             show_about: false,
             plan_height: 0.5,
@@ -738,6 +711,26 @@ impl App {
             let layer = c.text_layers.get(*k).copied().unwrap_or(0) as usize;
             vis.map(|v| v.get(layer).copied().unwrap_or(true)).unwrap_or(true)
         }).map(|(_, t)| t).collect()
+    }
+
+    /// Габариты видимой сцены в реальных координатах (f64).
+    pub fn scene_bounds_real(&self) -> Option<(DVec3, DVec3)> {
+        let off = self.real_offset();
+        let shift = DVec3::new(off[0], off[1], off[2]);
+        let mut mn = DVec3::splat(f64::INFINITY);
+        let mut mx = DVec3::splat(f64::NEG_INFINITY);
+        for (i, c) in self.clouds.iter().enumerate() {
+            if !self.visible.get(i).copied().unwrap_or(true) {
+                continue;
+            }
+            mn = mn.min(c.bounds_min.as_dvec3() + shift);
+            mx = mx.max(c.bounds_max.as_dvec3() + shift);
+        }
+        if mn.x.is_finite() && mx.x.is_finite() {
+            Some((mn, mx))
+        } else {
+            None
+        }
     }
 
     pub fn real_offset(&self) -> [f64; 3] {
@@ -1853,6 +1846,17 @@ impl App {
                     }
                     if ui.button("Отмена").clicked() {
                         self.exit_prompt.choice = Some(crate::task_guard::ExitChoice::Cancel);
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("🧹 Очистить карты и выйти")
+                        .on_hover_text("Удалить кэш тайлов (до 2 ГБ) и закрыть программу")
+                        .clicked()
+                    {
+                        let _ = crate::map_tiles::cache::clear_all();
+                        self.exit_prompt.choice = Some(crate::task_guard::ExitChoice::DontSave);
                     }
                 });
                 ui.add_space(6.0);

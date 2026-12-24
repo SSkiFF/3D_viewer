@@ -1,0 +1,288 @@
+//! Онлайн-подложки карт (OSM, Google, Esri, OpenTopoMap), библиотека СК
+//! по ГОСТ 32453-2017, дисковый кэш тайлов и плавающее окно привязки.
+
+pub mod cache;
+pub mod crs;
+pub mod loader;
+pub mod ui;
+
+use std::collections::{HashMap, HashSet};
+
+use egui::TextureHandle;
+use loader::{TileKey, TileLoader};
+
+/// Источник тайлов.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum MapSource {
+    #[default]
+    Off,
+    Osm,
+    GoogleSat,
+    GoogleHybrid,
+    EsriSat,
+    OpenTopo,
+}
+
+impl MapSource {
+    pub const ALL: [(&'static str, MapSource); 6] = [
+        ("🚫 Выкл", MapSource::Off),
+        ("OpenStreetMap", MapSource::Osm),
+        ("Google Спутник", MapSource::GoogleSat),
+        ("Google Гибрид", MapSource::GoogleHybrid),
+        ("Esri Спутник", MapSource::EsriSat),
+        ("OpenTopoMap", MapSource::OpenTopo),
+    ];
+
+    pub fn label(self) -> &'static str {
+        for (label, value) in Self::ALL {
+            if value == self {
+                return label;
+            }
+        }
+        "🚫 Выкл"
+    }
+
+    pub fn dir(self) -> &'static str {
+        match self {
+            MapSource::Off => "off",
+            MapSource::Osm => "osm",
+            MapSource::GoogleSat => "google_sat",
+            MapSource::GoogleHybrid => "google_hybrid",
+            MapSource::EsriSat => "esri_sat",
+            MapSource::OpenTopo => "opentopo",
+        }
+    }
+
+    pub fn id(self) -> u8 {
+        match self {
+            MapSource::Off => 0,
+            MapSource::Osm => 1,
+            MapSource::GoogleSat => 2,
+            MapSource::GoogleHybrid => 3,
+            MapSource::EsriSat => 4,
+            MapSource::OpenTopo => 5,
+        }
+    }
+
+    pub fn url(self, z: u8, x: u32, y: u32) -> Option<String> {
+        Some(match self {
+            MapSource::Off => return None,
+            MapSource::Osm => format!("https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
+            MapSource::GoogleSat => format!("https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}"),
+            MapSource::GoogleHybrid => {
+                format!("https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}")
+            }
+            MapSource::EsriSat => format!(
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+            ),
+            MapSource::OpenTopo => format!("https://a.tile.opentopomap.org/{z}/{x}/{y}.png"),
+        })
+    }
+}
+
+/// Способ задания системы координат.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CrsKind {
+    #[default]
+    Msk,
+    Sk42,
+    Gsk2011,
+    Utm,
+    Custom,
+}
+
+impl CrsKind {
+    pub const ALL: [(&'static str, CrsKind); 5] = [
+        ("МСК", CrsKind::Msk),
+        ("СК-42", CrsKind::Sk42),
+        ("ГСК-2011", CrsKind::Gsk2011),
+        ("UTM", CrsKind::Utm),
+        ("На основе...", CrsKind::Custom),
+    ];
+
+    pub fn label(self) -> &'static str {
+        for (label, value) in Self::ALL {
+            if value == self {
+                return label;
+            }
+        }
+        "МСК"
+    }
+}
+
+/// Состояние подложки карты.
+pub struct MapState {
+    pub source: MapSource,
+    pub open: bool,
+    pub opacity: f32,
+    /// Высота плоскости подложки, м (в реальных координатах).
+    pub z_height: f32,
+    pub auto_z: bool,
+    pub crs_kind: CrsKind,
+    pub msk_idx: usize,
+    pub sk42_zone: i32,
+    pub gsk_zone: i32,
+    pub utm_zone: i32,
+    pub utm_south: bool,
+    /// Геодезическая ось X — север (иначе восток).
+    pub swap_xy: bool,
+    pub custom: crs::CustomCrs,
+    pub offset_east: f64,
+    pub offset_north: f64,
+    pub nudge_east: f64,
+    pub nudge_north: f64,
+    pub nudge_step: f64,
+    pub status: Option<String>,
+    pub cache_size: u64,
+    pub cache_checked_at: f64,
+    pub textures: HashMap<TileKey, TextureHandle>,
+    pub pending: HashSet<TileKey>,
+    pub loader: TileLoader,
+    pub last_error: Option<String>,
+}
+
+impl MapState {
+    pub fn new() -> Self {
+        Self {
+            source: MapSource::Off,
+            open: false,
+            opacity: 0.85,
+            z_height: 0.0,
+            auto_z: true,
+            crs_kind: CrsKind::Msk,
+            msk_idx: 0,
+            sk42_zone: 6,
+            gsk_zone: 6,
+            utm_zone: 36,
+            utm_south: false,
+            swap_xy: true,
+            custom: crs::CustomCrs::default(),
+            offset_east: 0.0,
+            offset_north: 0.0,
+            nudge_east: 0.0,
+            nudge_north: 0.0,
+            nudge_step: 1.0,
+            status: None,
+            cache_size: 0,
+            cache_checked_at: 0.0,
+            textures: HashMap::new(),
+            pending: HashSet::new(),
+            loader: TileLoader::new(),
+            last_error: None,
+        }
+    }
+
+    /// Активная проекция.
+    pub fn params(&self) -> crs::ProjParams {
+        match self.crs_kind {
+            CrsKind::Msk => {
+                let list = crs::builtin_msk();
+                let idx = self.msk_idx.min(list.len().saturating_sub(1));
+                list[idx].proj.clone()
+            }
+            CrsKind::Sk42 => crs::gk_zone(crs::Ellipsoid::Krasovsky, self.sk42_zone),
+            CrsKind::Gsk2011 => crs::gk_zone(crs::Ellipsoid::Gsk2011, self.gsk_zone),
+            CrsKind::Utm => crs::utm_zone(self.utm_zone, self.utm_south),
+            CrsKind::Custom => self.custom.proj.clone(),
+        }
+    }
+
+    /// Название выбранной СК.
+    pub fn crs_name(&self) -> String {
+        match self.crs_kind {
+            CrsKind::Msk => {
+                let list = crs::builtin_msk();
+                let idx = self.msk_idx.min(list.len().saturating_sub(1));
+                list[idx].name.to_string()
+            }
+            CrsKind::Sk42 => format!("СК-42, зона {}", self.sk42_zone),
+            CrsKind::Gsk2011 => format!("ГСК-2011, зона {}", self.gsk_zone),
+            CrsKind::Utm => format!(
+                "UTM, зона {}{}",
+                self.utm_zone,
+                if self.utm_south { "S" } else { "N" }
+            ),
+            CrsKind::Custom => self.custom.name.clone(),
+        }
+    }
+
+    /// Пересчёт координат облака в WGS84 (lat, lon).
+    pub fn xy_to_latlon(&self, x: f64, y: f64) -> (f64, f64) {
+        let (e, n) = if self.swap_xy { (y, x) } else { (x, y) };
+        crs::proj_to_wgs84(&self.params(), e, n)
+    }
+
+    /// Применяет накопленный сдвиг привязки.
+    pub fn commit_nudge(&mut self) {
+        self.offset_east += self.nudge_east;
+        self.offset_north += self.nudge_north;
+        self.nudge_east = 0.0;
+        self.nudge_north = 0.0;
+    }
+
+    pub fn reset_nudge(&mut self) {
+        self.nudge_east = 0.0;
+        self.nudge_north = 0.0;
+        self.offset_east = 0.0;
+        self.offset_north = 0.0;
+    }
+}
+
+impl Default for MapState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Матрица вида-проекции камеры (заполняется в рендер-цикле).
+#[derive(Clone, Copy)]
+pub struct MapView {
+    pub vp: [[f32; 4]; 4],
+}
+
+/// Положение точки в Web Mercator по тайлу.
+pub fn tile_mercator_bounds(z: u8, x: u32, y: u32) -> (f64, f64, f64, f64) {
+    let world = crs::MERC_WORLD;
+    let n = 2f64.powi(z as i32);
+    let size = world / n;
+    let min_x = -world / 2.0 + (x as f64) * size;
+    let max_y = world / 2.0 - (y as f64) * size;
+    (min_x, max_y - size, min_x + size, max_y)
+}
+
+/// Номер тайла по долготе/широте.
+pub fn lonlat_to_tile(lat: f64, lon: f64, z: u8) -> (f64, f64) {
+    let n = 2f64.powi(z as i32);
+    let x = (lon + 180.0) / 360.0 * n;
+    let lat_rad = lat.clamp(-85.051_128_78, 85.051_128_78).to_radians();
+    let y = (1.0 - (lat_rad.tan() + 1.0 / lat_rad.cos()).ln() / std::f64::consts::PI) / 2.0 * n;
+    (x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tile_bounds_match_world() {
+        let (min_x, min_y, max_x, max_y) = tile_mercator_bounds(0, 0, 0);
+        assert!((min_x + crs::MERC_WORLD / 2.0).abs() < 1.0);
+        assert!((max_y - crs::MERC_WORLD / 2.0).abs() < 1.0);
+        assert!((max_x - min_x - crs::MERC_WORLD).abs() < 1.0);
+        assert!((max_y - min_y - crs::MERC_WORLD).abs() < 1.0);
+    }
+
+    #[test]
+    fn osm_url_contains_coords() {
+        let url = MapSource::Osm.url(10, 20, 30).unwrap();
+        assert!(url.contains("/10/20/30.png"));
+    }
+
+    #[test]
+    fn source_labels_are_unique() {
+        let mut set = HashSet::new();
+        for (label, _) in MapSource::ALL {
+            assert!(set.insert(label));
+        }
+    }
+}
