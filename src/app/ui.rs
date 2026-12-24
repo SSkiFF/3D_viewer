@@ -118,77 +118,220 @@ self.exit_prompt_modal(ctx);
 crate::file_browser::show(ctx, self);
 return;
 }
-egui::TopBottomPanel::top("top").show(ctx, |ui| {
-ui.horizontal_wrapped(|ui| {
-if ui.button("📂 Открыть").on_hover_text("Загрузить облако точек или CAD").clicked() {
-crate::file_browser::open();
-}
-let license_locked = self.license.is_locked();
-ui.add_enabled_ui(!license_locked, |ui| {
-ui.add_enabled_ui(!self.is_processing && !self.clouds.is_empty(), |ui| {
-if ui.button("🧱 Стены").on_hover_text("Классификация стен/пола/потолка по плоскостям и сшивка стен").clicked() {
-    self.show_segment_panel = true;
-    self.start_segmentation();
-}
-});
-ui.add_enabled_ui(!self.is_classifying && !self.clouds.is_empty(), |ui| {
-if ui.button("🏷 Классификация").clicked() { self.start_classification(); }
-if ui.button("⚙").on_hover_text("Настройки классификации").clicked() {
-self.show_classify_settings = true;
-}
-});
-if ui.button("💾 DXF").on_hover_text("Экспорт стен в DXF").clicked() {
-if self.walls.is_empty() { self.say("Нет стен!"); }
-else if let Some(sp) = crate::platform_io::FileDialog::new().set_file_name("walls.dxf").add_filter("DXF", &["dxf"]).save_file() {
-match exporter::export_walls_to_dxf(&self.walls, &sp) {
-Ok(_) => self.say("DXF сохранён"),
-Err(e) => self.say(format!("Ошибка: {}", e)),
-}
-}
-}
-ui.separator();
-ui.selectable_value(&mut self.tool, Tool::Navigate, "🖱 Навигация");
-ui.selectable_value(&mut self.tool, Tool::Measure, "📏 Измерить");
-ui.selectable_value(&mut self.tool, Tool::Select, "⬚ Выделить");
-ui.selectable_value(&mut self.tool, Tool::Section, "📐 Сечение");
-ui.checkbox(&mut self.snap_enabled, "🧲 Привязка")
-.on_hover_text("Вкл — клик к точке облака; выкл — свободная точка на плоскости земли");
-ui.add_enabled_ui(!self.selection.is_empty(), |ui| {
-if ui.button("✂ Оставить").clicked() { self.crop_keep(); }
-if ui.button("🗑 Удалить").clicked() { self.crop_remove(); }
-});
-ui.add_enabled_ui(self.has_cut_region(), |ui| {
-if ui.button("🟢 Вырезать внутри").clicked() { self.cut_inside(); }
-if ui.button("🔴 Вырезать снаружи").clicked() { self.cut_outside(); }
-});
-if ui.button("📍 Привязать по точкам")
-    .on_hover_text("Геопривязка облака по опорным точкам (XML Росреестра / TXT)")
-    .clicked() { self.open_georef(); }
-}).response.on_disabled_hover_text("Доступно после активации");
-ui.separator();
-if ui.button("Вписать").clicked() { self.view_cmd = Some(ViewCmd::Fit); }
-if ui.button("Сверху").clicked() { self.view_cmd = Some(ViewCmd::Top); }
-if ui.button("Спереди").clicked() { self.view_cmd = Some(ViewCmd::Front); }
-if ui.button("Изо").clicked() { self.view_cmd = Some(ViewCmd::Iso); }
-if ui.button(if self.ortho { "Орто" } else { "Перспектива" }).on_hover_text("Переключить тип проекции камеры").clicked() { self.ortho = !self.ortho; }
-ui.separator();
-if ui.button("🎨 Раскраска").clicked() { self.show_color_menu = !self.show_color_menu; }
-if ui.button("📊 Состояние").clicked() { self.show_state = !self.show_state; }
-if ui.button("🗂 Легенда").clicked() { self.show_legend = !self.show_legend; }
-if ui.button("📋 Свойства").clicked() { self.show_props = !self.show_props; }
-if ui.button("🗺 План").clicked() { self.show_plan_window = !self.show_plan_window; }
-if ui.add_enabled(!license_locked, egui::Button::new("🗿 Гладкий STL"))
-    .on_hover_text("Гладкий STL для памятников/мостов")
-    .on_disabled_hover_text("Доступно после активации")
-    .clicked() { self.show_smooth_panel = !self.show_smooth_panel; }
-if ui.add_enabled(!license_locked, egui::Button::new("🗺 Авто-план"))
-    .on_disabled_hover_text("Доступно после активации")
-    .clicked() { self.auto_plan.open = !self.auto_plan.open; }
-if ui.button("🔑 Лицензия").on_hover_text("Статус лицензии и активация").clicked() { self.license.open(); }
-if ui.button("📖 Справка").clicked() { self.show_help = !self.show_help; }
-if ui.button("📗 Полная справка").clicked() { self.show_full_help = !self.show_full_help; }
-});
-});
+    egui::TopBottomPanel::top("top").show(ctx, |ui| {
+        // Крупный читаемый шрифт меню.
+        ui.style_mut().spacing.button_padding = egui::vec2(10.0, 6.0);
+        ui.style_mut().text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(16.0));
+        ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(16.0));
+        let license_locked = self.license.is_locked();
+
+        egui::menu::bar(ui, |ui| {
+            ui.menu_button("📁 Файл", |ui| {
+                ui.set_min_width(300.0);
+                if ui.button("📂 Открыть файл (облако / DWG / DXF / проект)").clicked() {
+                    crate::file_browser::open();
+                    ui.close_menu();
+                }
+                if ui.button("🔎 Поиск файлов по дискам").clicked() {
+                    crate::file_browser::open();
+                    ui.close_menu();
+                }
+                ui.separator();
+                ui.add_enabled_ui(!license_locked, |ui| {
+                    if ui.button("💾 Сохранить DXF (изменённый)").clicked() {
+                        self.save_walls_dxf();
+                        ui.close_menu();
+                    }
+                    if ui.button("📤 Экспорт модели").clicked() {
+                        self.export_active();
+                        ui.close_menu();
+                    }
+                });
+                if cfg!(not(target_os = "android")) {
+                    ui.separator();
+                    if ui.button("🚪 Выход").clicked() {
+                        self.exit_prompt.open = true;
+                        ui.close_menu();
+                    }
+                }
+            });
+
+            ui.menu_button("👁 Вид", |ui| {
+                ui.set_min_width(280.0);
+                if ui
+                    .button(if self.ortho { "📐 Орто (включено)" } else { "🧊 Перспектива (включена)" })
+                    .clicked()
+                {
+                    self.ortho = !self.ortho;
+                    ui.close_menu();
+                }
+                if ui.button("🎯 Сброс камеры (вписать)").clicked() {
+                    self.view_cmd = Some(ViewCmd::Fit);
+                    ui.close_menu();
+                }
+                ui.menu_button("🧭 Виды", |ui| {
+                    ui.set_min_width(160.0);
+                    if ui.button("Сверху").clicked() { self.view_cmd = Some(ViewCmd::Top); ui.close_menu(); }
+                    if ui.button("Спереди").clicked() { self.view_cmd = Some(ViewCmd::Front); ui.close_menu(); }
+                    if ui.button("Сбоку").clicked() { self.view_cmd = Some(ViewCmd::Right); ui.close_menu(); }
+                    if ui.button("Изометрия").clicked() { self.view_cmd = Some(ViewCmd::Iso); ui.close_menu(); }
+                });
+                ui.separator();
+                ui.checkbox(&mut self.show_tree, "🗂 Дерево слоёв CAD");
+                ui.menu_button(format!("🗺 Подложка карты: {}", self.basemap.label()), |ui| {
+                    ui.set_min_width(220.0);
+                    for (label, bm) in Basemap::ALL {
+                        ui.selectable_value(&mut self.basemap, bm, label);
+                    }
+                });
+                ui.separator();
+                ui.label(egui::RichText::new("Панели").weak().small());
+                if ui.button("🎨 Раскраска").clicked() { self.show_color_menu = !self.show_color_menu; ui.close_menu(); }
+                if ui.button("📊 Состояние").clicked() { self.show_state = !self.show_state; ui.close_menu(); }
+                if ui.button("🗂 Легенда").clicked() { self.show_legend = !self.show_legend; ui.close_menu(); }
+                if ui.button("📋 Свойства").clicked() { self.show_props = !self.show_props; ui.close_menu(); }
+                if ui.button("🗺 План").clicked() { self.show_plan_window = !self.show_plan_window; ui.close_menu(); }
+            });
+
+            ui.menu_button("🛠 Инструменты", |ui| {
+                ui.set_min_width(320.0);
+                ui.add_enabled_ui(!license_locked, |ui| {
+                    if ui.button("📐 Автоплан и векторизация").clicked() {
+                        self.auto_plan.open = !self.auto_plan.open;
+                        ui.close_menu();
+                    }
+                    if ui.button("🧱 Классификация стен (RANSAC)").clicked() {
+                        self.show_segment_panel = true;
+                        if !self.clouds.is_empty() && !self.is_processing {
+                            self.start_segmentation();
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button("⚙ Настройки классификации").clicked() {
+                        self.show_classify_settings = true;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.selectable_value(&mut self.tool, Tool::Measure, "📏 Измерения");
+                    ui.checkbox(&mut self.snap_enabled, "🧲 Привязка к точкам облака");
+                    if ui.button("📍 Привязка координат (геопривязка)").clicked() {
+                        self.open_georef();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.selectable_value(&mut self.tool, Tool::Select, "⬚ Выделить");
+                    ui.selectable_value(&mut self.tool, Tool::Section, "📐 Сечение");
+                    ui.selectable_value(&mut self.tool, Tool::Navigate, "🖱 Навигация");
+                    ui.separator();
+                    if ui.button("✂ Оставить выделенное").clicked() { self.crop_keep(); ui.close_menu(); }
+                    if ui.button("🗑 Удалить выделенное").clicked() { self.crop_remove(); ui.close_menu(); }
+                    if ui.button("🟢 Вырезать внутри").clicked() { self.cut_inside(); ui.close_menu(); }
+                    if ui.button("🔴 Вырезать снаружи").clicked() { self.cut_outside(); ui.close_menu(); }
+                });
+            });
+
+            ui.menu_button("🖨 3D-печать", |ui| {
+                ui.set_min_width(320.0);
+                ui.add_enabled_ui(!license_locked, |ui| {
+                    if ui.button("🗿 Гладкий STL (скульптуры / мосты)").clicked() {
+                        self.show_smooth_panel = !self.show_smooth_panel;
+                        ui.close_menu();
+                    }
+                    if ui.button("🏗 Плиты стен STL").clicked() {
+                        self.show_segment_panel = true;
+                        if !self.clouds.is_empty() && !self.is_processing {
+                            self.start_segmentation();
+                        }
+                        ui.close_menu();
+                    }
+                });
+            });
+
+            ui.menu_button("❓ Справка", |ui| {
+                ui.set_min_width(260.0);
+                if ui.button("🔑 Регистрация / Лицензия").clicked() {
+                    self.license.open();
+                    ui.close_menu();
+                }
+                if ui.button("ℹ О программе").clicked() {
+                    self.show_about = true;
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("📖 Краткая справка").clicked() { self.show_help = !self.show_help; ui.close_menu(); }
+                if ui.button("📗 Полная справка").clicked() { self.show_full_help = !self.show_full_help; ui.close_menu(); }
+            });
+        });
+
+        ui.separator();
+
+        // Крупные кнопки самых частых действий.
+        egui::ScrollArea::horizontal()
+            .id_source("main_toolbar")
+            .max_height(48.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let h = 40.0;
+                    let txt = |t: &str| egui::RichText::new(t).size(17.0).strong();
+                    if ui.add_sized([140.0, h], egui::Button::new(txt("📂 Открыть"))).clicked() {
+                        crate::file_browser::open();
+                    }
+                    if ui.add_sized([140.0, h], egui::Button::new(txt("💾 Сохранить"))).clicked() {
+                        self.save_walls_dxf();
+                    }
+                    ui.scope(|ui| {
+                        ui.style_mut().spacing.button_padding = egui::vec2(14.0, 10.0);
+                        ui.menu_button(txt("🗺 Карта"), |ui| {
+                            ui.set_min_width(220.0);
+                            for (label, bm) in Basemap::ALL {
+                                ui.selectable_value(&mut self.basemap, bm, label);
+                            }
+                        });
+                    });
+                    ui.add_enabled_ui(!license_locked, |ui| {
+                        if ui.add_sized([150.0, h], egui::Button::new(txt("📐 Автоплан"))).clicked() {
+                            self.auto_plan.open = !self.auto_plan.open;
+                        }
+                        if ui.add_sized([130.0, h], egui::Button::new(txt("🧱 Стены"))).clicked() {
+                            self.show_segment_panel = true;
+                            if !self.clouds.is_empty() && !self.is_processing {
+                                self.start_segmentation();
+                            }
+                        }
+                        if ui.add_sized([170.0, h], egui::Button::new(txt("🗿 Гладкий STL"))).clicked() {
+                            self.show_smooth_panel = !self.show_smooth_panel;
+                        }
+                        if ui.add_sized([150.0, h], egui::Button::new(txt("🏗 Плиты STL"))).clicked() {
+                            self.show_segment_panel = true;
+                            if !self.clouds.is_empty() && !self.is_processing {
+                                self.start_segmentation();
+                            }
+                        }
+                    });
+                });
+            });
+    });
+
+    if self.show_about {
+        let mut open = true;
+        egui::Window::new("ℹ О программе")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.strong("3D Point Cloud Viewer");
+                ui.label(format!("Версия {}", env!("CARGO_PKG_VERSION")));
+                ui.label("Просмотр облаков точек и CAD, геопривязка по точкам, 3D-печать.");
+                ui.separator();
+                ui.label(format!("Связь: {}", crate::license::CONTACTS));
+                ui.label("Telegram: @artsskiff");
+            });
+        if !open {
+            self.show_about = false;
+        }
+    }
+
 egui::TopBottomPanel::bottom("statusbar").show(ctx, |ui| {
 ui.horizontal(|ui| {
 if self.task.active {
@@ -234,7 +377,7 @@ ui.label(egui::RichText::new(format!("[{}] {}", e.time, e.msg)).color(col).monos
 });
 });
 }
-egui::SidePanel::left("tree").default_width(280.0).show(ctx, |ui| {
+egui::SidePanel::left("tree").default_width(280.0).show_animated(ctx, self.show_tree, |ui| {
 ui.heading("Проект");
 ui.separator();
 ui.label("Облака точек:");

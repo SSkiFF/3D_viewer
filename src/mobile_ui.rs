@@ -264,6 +264,46 @@ pub fn top_menu_bar(app: &mut App, ctx: &egui::Context) {
                     app.show_log = !app.show_log;
                 }
             });
+
+            // Компактная прокручиваемая лента крупных кнопок (не перекрывает ViewCube).
+            egui::ScrollArea::horizontal()
+                .id_source("mobile_toolbar")
+                .max_height(44.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let h = 36.0;
+                        let txt = |t: &str| egui::RichText::new(t).size(16.0).strong();
+                        if ui.add_sized([120.0, h], egui::Button::new(txt("📂 Открыть"))).clicked() {
+                            crate::file_browser::open();
+                        }
+                        let locked = app.license.is_locked();
+                        ui.add_enabled_ui(!locked, |ui| {
+                            if ui.add_sized([130.0, h], egui::Button::new(txt("💾 Сохранить"))).clicked() {
+                                app.save_walls_dxf();
+                            }
+                            ui.menu_button(txt("🗺 Карта"), |ui| {
+                                ui.set_min_width(220.0);
+                                for (label, bm) in crate::app::Basemap::ALL {
+                                    ui.selectable_value(&mut app.basemap, bm, label);
+                                }
+                            });
+                            if ui.add_sized([140.0, h], egui::Button::new(txt("📐 Автоплан"))).clicked() {
+                                app.auto_plan.open = !app.auto_plan.open;
+                            }
+                            if ui.add_sized([120.0, h], egui::Button::new(txt("🧱 Стены"))).clicked() {
+                                app.show_segment_panel = true;
+                                app.start_segmentation();
+                            }
+                            if ui.add_sized([160.0, h], egui::Button::new(txt("🗿 Гладкий STL"))).clicked() {
+                                app.show_smooth_panel = !app.show_smooth_panel;
+                            }
+                            if ui.add_sized([150.0, h], egui::Button::new(txt("🏗 Плиты STL"))).clicked() {
+                                app.show_segment_panel = true;
+                                app.start_segmentation();
+                            }
+                        });
+                    });
+                });
         });
     });
 }

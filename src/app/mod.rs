@@ -27,6 +27,37 @@ use crate::tools::{wall_finder, exporter, classify, dtm, dxf_reader};
 pub enum ViewCmd { Fit, FitCloud(usize), Top, Bottom, Front, Back, Left, Right, Iso }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tool { Navigate, Measure, Select, Section }
+
+/// Подложка карты. Пока хранится только состояние (рендер подложки — позже).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Basemap {
+    #[default]
+    Off,
+    Osm,
+    GoogleSat,
+    GoogleHybrid,
+    EsriSat,
+    OpenTopo,
+}
+
+impl Basemap {
+    pub const ALL: [(&'static str, Basemap); 6] = [
+        ("🚫 Выкл", Basemap::Off),
+        ("OpenStreetMap", Basemap::Osm),
+        ("Google Спутник", Basemap::GoogleSat),
+        ("Google Гибрид", Basemap::GoogleHybrid),
+        ("Esri Спутник", Basemap::EsriSat),
+        ("OpenTopoMap", Basemap::OpenTopo),
+    ];
+
+    pub fn label(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, b)| *b == self)
+            .map(|(l, _)| *l)
+            .unwrap_or("🚫 Выкл")
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode { Rgb, Bright, Height, Intensity, Mono }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -238,6 +269,12 @@ pub struct App {
     pub cad_lines_dirty: bool,
     pub plan_lines_dirty: bool,
     pub ortho: bool,
+    /// Выбранная подложка карты (состояние).
+    pub basemap: Basemap,
+    /// Показывать дерево слоёв CAD.
+    pub show_tree: bool,
+    /// Окно «О программе».
+    pub show_about: bool,
     pub plan_height: f32,
     pub plan_thin: bool,
     pub plan_spacing: f32,
@@ -371,6 +408,9 @@ impl App {
             cad_lines_dirty: false,
             plan_lines_dirty: false,
             ortho: false,
+            basemap: Basemap::Off,
+            show_tree: true,
+            show_about: false,
             plan_height: 0.5,
             plan_thin: false,
             plan_spacing: 0.5,
@@ -1015,6 +1055,25 @@ impl App {
         }
         self.cloud_dirty = true;
         self.say("Классификация завершена");
+    }
+
+    /// Сохраняет стены в DXF (меню «Файл» и кнопка «Сохранить»).
+    pub fn save_walls_dxf(&mut self) {
+        if self.walls.is_empty() {
+            self.say("Нет стен для сохранения");
+            return;
+        }
+        let Some(sp) = crate::platform_io::FileDialog::new()
+            .set_file_name("walls.dxf")
+            .add_filter("DXF", &["dxf"])
+            .save_file()
+        else {
+            return;
+        };
+        match exporter::export_walls_to_dxf(&self.walls, &sp) {
+            Ok(_) => self.say("DXF сохранён"),
+            Err(e) => self.say(format!("Ошибка: {}", e)),
+        }
     }
 
     pub fn export_active(&mut self) {
