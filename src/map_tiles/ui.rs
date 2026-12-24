@@ -57,6 +57,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
                 if changed && map.source != MapSource::Off {
                     map.graveyard.extend(map.textures.drain().map(|(_, h)| h));
+                    map.loaded.clear();
+                    map.gpu_quads.clear();
+                    map.gpu_epoch += 1;
                     map.pending.clear();
                     map.failed.clear();
                     map.warn = None;
@@ -384,6 +387,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                     if ui.button("🔄 Перезагрузить тайлы").clicked() {
                         map.graveyard.extend(map.textures.drain().map(|(_, h)| h));
+                        map.loaded.clear();
+                        map.gpu_quads.clear();
+                        map.gpu_epoch += 1;
                         map.pending.clear();
                         map.failed.clear();
                         map.tiles_failed = 0;
@@ -427,6 +433,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 }
 
 /// Рисует тайлы подложки поверх 3D-сцены (проекция углов тайлов камерой).
+/// Упаковка ключа тайла в u64 для GPU-кэша.
+fn tile_uid(k: &TileKey) -> u64 {
+    ((k.src as u64) << 56) | ((k.z as u64) << 48) | ((k.x as u64) << 24) | (k.y as u64)
+}
+
 pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     if app.map.source == MapSource::Off {
         return;
@@ -537,11 +548,12 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     map.tiles_wanted = wanted.len();
     map.tiles_loaded = wanted
         .iter()
-        .filter(|key| map.textures.contains_key(*key))
+        .filter(|key| map.loaded.contains(*key) || map.textures.contains_key(*key))
         .count();
     if !map.cancel {
         for key in &wanted {
-            if map.textures.contains_key(key)
+            if map.loaded.contains(key)
+                || map.textures.contains_key(key)
                 || map.pending.contains(key)
                 || map.failed.contains(key)
             {
@@ -566,14 +578,24 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
                     let size = [rgba.width() as usize, rgba.height() as usize];
-                    let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                    let handle = ctx.load_texture(
-                        format!("tile_{}_{}_{}_{}", key.src, key.z, key.x, key.y),
-                        color,
-                        egui::TextureOptions::LINEAR,
-                    );
-                    if let Some(old) = map.textures.insert(key, handle) {
-                        map.graveyard.push(old);
+                    map.loaded.insert(key);
+                    if map.gpu {
+                        map.gpu_tiles.push((
+                            tile_uid(&key),
+                            rgba.width(),
+                            rgba.height(),
+                            rgba.into_raw(),
+                        ));
+                    } else {
+                        let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                        let handle = ctx.load_texture(
+                            format!("tile_{}_{}_{}_{}", key.src, key.z, key.x, key.y),
+                            color,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        if let Some(old) = map.textures.insert(key, handle) {
+                            map.graveyard.push(old);
+                        }
                     }
                 }
                 Err(e) => {
@@ -590,44 +612,62 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         }
     }
 
-    // Отрисовка: подложка под панелями интерфейса.
+    // Отрисовка подложки: в GPU-режиме — квады в 3D-проходе (под облаком),
+    // иначе — mesh в egui-слое.
+    map.gpu_quads.clear();
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Background,
         egui::Id::new("map_tiles_layer"),
     ));
     let painter = painter.with_clip_rect(rect);
     let tint = egui::Color32::from_white_alpha((map.opacity.clamp(0.0, 1.0) * 255.0) as u8);
-    if map.opacity <= 0.01 {
+    if !map.gpu && map.opacity <= 0.01 {
         return;
     }
 
+    let params = map.params();
+    let swap = map.swap_xy;
+    let nudge = (map.offset_east, map.offset_north);
+    let local = |mx: f64, my: f64| -> [f32; 3] {
+        let (lat, lon) = crs::mercator_to_lonlat(mx, my);
+        let (e, n) = crs::wgs84_to_proj(&params, lat, lon);
+        let (x, y) = if swap { (n, e) } else { (e, n) };
+        [
+            (x + nudge.0 - offset[0]) as f32,
+            (y + nudge.1 - offset[1]) as f32,
+            z_local,
+        ]
+    };
+
     for key in &wanted {
-        let Some(tex) = map.textures.get(key) else { continue };
+        if map.gpu {
+            if !map.loaded.contains(key) {
+                continue;
+            }
+        } else if !map.textures.contains_key(key) {
+            continue;
+        }
         let (bx0, by0, bx1, by1) = tile_mercator_bounds(key.z, key.x, key.y);
-        // Угол тайла (Web Mercator) -> WGS84 -> координаты выбранной СК сцены.
-        // Иначе подложка уезжает на миллионы метров от облака.
-        let params = map.params();
-        let swap = map.swap_xy;
-        let nudge = (map.offset_east, map.offset_north);
-        let local = |mx: f64, my: f64| {
-            let (lat, lon) = crs::mercator_to_lonlat(mx, my);
-            let (e, n) = crs::wgs84_to_proj(&params, lat, lon);
-            let (x, y) = if swap { (n, e) } else { (e, n) };
-            Vec3::new(
-                (x + nudge.0 - offset[0]) as f32,
-                (y + nudge.1 - offset[1]) as f32,
-                z_local,
-            )
-        };
-        let corners = [
-            (local(bx0, by1), egui::pos2(0.0, 0.0)),
-            (local(bx1, by1), egui::pos2(1.0, 0.0)),
-            (local(bx1, by0), egui::pos2(1.0, 1.0)),
-            (local(bx0, by0), egui::pos2(0.0, 1.0)),
+        let c3 = [
+            local(bx0, by1),
+            local(bx1, by1),
+            local(bx1, by0),
+            local(bx0, by0),
+        ];
+        if map.gpu {
+            map.gpu_quads.push((tile_uid(key), c3));
+            continue;
+        }
+        let Some(tex) = map.textures.get(key) else { continue };
+        let uv = [
+            egui::pos2(0.0, 0.0),
+            egui::pos2(1.0, 0.0),
+            egui::pos2(1.0, 1.0),
+            egui::pos2(0.0, 1.0),
         ];
         let mut pts: [Option<egui::Pos2>; 4] = [None; 4];
-        for (i, (p, _)) in corners.iter().enumerate() {
-            let clip = vp * p.extend(1.0);
+        for i in 0..4 {
+            let clip = vp * glam::Vec3::from(c3[i]).extend(1.0);
             if clip.w <= 1e-5 {
                 break;
             }
@@ -642,12 +682,8 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         };
         let mut mesh = egui::Mesh::with_texture(tex.id());
         let base = mesh.vertices.len() as u32;
-        for (pos, uv) in [(p0, corners[0].1), (p1, corners[1].1), (p2, corners[2].1), (p3, corners[3].1)] {
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos,
-                uv,
-                color: tint,
-            });
+        for (pos, u) in [(p0, uv[0]), (p1, uv[1]), (p2, uv[2]), (p3, uv[3])] {
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv: u, color: tint });
         }
         mesh.indices
             .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);

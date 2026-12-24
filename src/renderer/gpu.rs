@@ -129,6 +129,12 @@ pub struct RenderState {
     point_pipeline: RenderPipeline,
     line_pipeline: RenderPipeline,
     mesh_pipeline: RenderPipeline,
+    map_pipeline: RenderPipeline,
+    map_tex_bgl: BindGroupLayout,
+    map_texs: std::collections::HashMap<u64, BindGroup>,
+    map_quads: Vec<(u64, [[f32; 3]; 4])>,
+    map_vbuf: Option<(Buffer, u32)>,
+    map_epoch: u64,
     uniform_buffer: Buffer,
     uniform_bind_group: BindGroup,
     depth_texture: Texture,
@@ -328,6 +334,77 @@ impl RenderState {
             multisample: MultisampleState::default(), multiview: None, cache: None,
         });
 
+        // Подложка карты: текстурированные квады в том же проходе, что и облако,
+        // поэтому карта рисуется как «земля» — точки всегда поверх неё.
+        let map_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("map_shader"),
+            source: ShaderSource::Wgsl(include_str!("map.wgsl").into()),
+        });
+        let map_tex_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("map_tex_bgl"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let map_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("map_pl"),
+            bind_group_layouts: &[&bgl, &map_tex_bgl],
+            push_constant_ranges: &[],
+        });
+        let map_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("map"),
+            layout: Some(&map_pl),
+            vertex: VertexState {
+                module: &map_shader,
+                entry_point: "vs_map",
+                compilation_options: PipelineCompilationOptions::default(),
+                buffers: &[VertexBufferLayout {
+                    array_stride: 20,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &[
+                        VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 },
+                        VertexAttribute { offset: 12, shader_location: 1, format: VertexFormat::Float32x2 },
+                    ],
+                }],
+            },
+            fragment: Some(FragmentState {
+                module: &map_shader,
+                entry_point: "fs_map",
+                compilation_options: PipelineCompilationOptions::default(),
+                targets: &[Some(ColorTargetState {
+                    format: config.format,
+                    blend: Some(BlendState::ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: PrimitiveState { topology: PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: true.into(),
+                depth_compare: CompareFunction::LessEqual,
+                stencil: StencilState::default(),
+                bias: DepthBiasState::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         // 4 угла квада для TriangleStrip: (-1,-1),(1,-1),(-1,1),(1,1)
         let corners: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
         let quad_corner_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -341,6 +418,11 @@ impl RenderState {
             instance, surface, device, queue, config, hardware,
             point_pipeline, line_pipeline,
             mesh_pipeline,
+            map_pipeline, map_tex_bgl,
+            map_texs: std::collections::HashMap::new(),
+            map_quads: Vec::new(),
+            map_vbuf: None,
+            map_epoch: u64::MAX,
             uniform_buffer, uniform_bind_group, depth_texture,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
             budget: 6_000_000.0f32.min(display_limit()),
@@ -613,6 +695,107 @@ impl RenderState {
         self.overlay_line = self.lines_buf(&v);
     }
 
+    /// Смена «поколения» тайлов (смена источника): сбрасываем текстуры.
+    pub fn map_epoch(&mut self, epoch: u64) {
+        if epoch != self.map_epoch {
+            self.map_epoch = epoch;
+            self.map_texs.clear();
+        }
+    }
+
+    /// Загрузка тайла карты в GPU-текстуру.
+    pub fn set_map_texture(&mut self, key: u64, w: u32, h: u32, rgba: &[u8]) {
+        let size = Extent3d {
+            width: w.max(1),
+            height: h.max(1),
+            depth_or_array_layers: 1,
+        };
+        if rgba.len() < (4 * size.width * size.height) as usize {
+            return;
+        }
+        let tex = self.device.create_texture(&TextureDescriptor {
+            label: Some("map_tile"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8UnormSrgb,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            ImageCopyTexture {
+                texture: &tex,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            rgba,
+            ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * size.width),
+                rows_per_image: Some(size.height),
+            },
+            size,
+        );
+        let view = tex.create_view(&TextureViewDescriptor::default());
+        let sampler = self.device.create_sampler(&SamplerDescriptor {
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        });
+        let bg = self.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("map_tile_bg"),
+            layout: &self.map_tex_bgl,
+            entries: &[
+                BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&view) },
+                BindGroupEntry { binding: 1, resource: BindingResource::Sampler(&sampler) },
+            ],
+        });
+        if self.map_texs.len() > 400 {
+            self.map_texs.clear();
+        }
+        self.map_texs.insert(key, bg);
+    }
+
+    /// Список квадов подложки (ключ тайла + 4 угла в координатах сцены).
+    pub fn set_map_quads(&mut self, quads: &[(u64, [[f32; 3]; 4])]) {
+        let same = self.map_quads.len() == quads.len()
+            && self
+                .map_quads
+                .iter()
+                .zip(quads.iter())
+                .all(|(a, b)| a.0 == b.0 && a.1 == b.1);
+        if same {
+            return;
+        }
+        self.map_quads = quads.to_vec();
+        if quads.is_empty() {
+            self.map_vbuf = None;
+            return;
+        }
+        let mut v: Vec<f32> = Vec::with_capacity(quads.len() * 30);
+        let uv = [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        for (_, c) in quads {
+            for (i, idx) in [0usize, 1, 2, 0, 2, 3].iter().enumerate() {
+                let p = c[*idx];
+                let t = uv[*idx];
+                v.push(p[0]);
+                v.push(p[1]);
+                v.push(p[2]);
+                v.push(t.0);
+                v.push(t.1);
+                let _ = i;
+            }
+        }
+        let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("map_quads"),
+            contents: bytemuck::cast_slice(&v),
+            usage: BufferUsages::VERTEX,
+        });
+        self.map_vbuf = Some((buf, quads.len() as u32));
+    }
+
     pub fn render(
         &mut self, camera: &Camera, textures_delta: egui::TexturesDelta, ppp: f32,
         paint_jobs: &[egui::ClippedPrimitive], visible: &[bool], show_walls: bool,
@@ -701,6 +884,20 @@ impl RenderState {
                 }),
                 occlusion_query_set: None, timestamp_writes: None,
             });
+            // Подложка карты — «земля» под облаком.
+            if let Some((buf, n)) = &self.map_vbuf {
+                if !self.map_quads.is_empty() {
+                    rp.set_pipeline(&self.map_pipeline);
+                    rp.set_bind_group(0, &self.uniform_bind_group, &[]);
+                    rp.set_vertex_buffer(0, buf.slice(..));
+                    for i in 0..(*n as usize).min(self.map_quads.len()) {
+                        if let Some(bg) = self.map_texs.get(&self.map_quads[i].0) {
+                            rp.set_bind_group(1, bg, &[]);
+                            rp.draw(i as u32 * 6..i as u32 * 6 + 6, 0..1);
+                        }
+                    }
+                }
+            }
             rp.set_pipeline(&self.point_pipeline);
             rp.set_bind_group(0, &self.uniform_bind_group, &[]);
             rp.set_vertex_buffer(0, self.quad_corner_buffer.slice(..));

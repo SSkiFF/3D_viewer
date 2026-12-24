@@ -1128,6 +1128,12 @@ impl ApplicationHandler for State {
                 let win_for_surface = self.win().clone();
                 let mut surface_lost = false;
                 if let Some(rs) = &mut self.render_state {
+                    // Подложка карты: новые тайлы и текущие квады -> GPU-проход.
+                    rs.map_epoch(self.app.map.gpu_epoch);
+                    for (key, w, h, data) in self.app.map.gpu_tiles.drain(..) {
+                        rs.set_map_texture(key, w, h, &data);
+                    }
+                    rs.set_map_quads(&self.app.map.gpu_quads);
                     if let Err(e) = rs.render(&self.camera, td, ppp, &jobs,
                         &vis, self.app.walls_visible, ws.width, ws.height,
                         self.app.point_size, self.app.point_shape,

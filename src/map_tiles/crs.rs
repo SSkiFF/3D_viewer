@@ -329,10 +329,59 @@ pub fn sk63() -> Vec<BuiltinCrs> {
     list
 }
 
+/// Проверенный пресет: параметры проекции + 7 параметров Гельмерта (СК -> WGS).
+#[allow(clippy::too_many_arguments)]
+fn verified(
+    name: &str,
+    region: &'static str,
+    lon0: f64,
+    fe: f64,
+    fn_: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    wx: f64,
+    wy: f64,
+    wz: f64,
+    ppm: f64,
+) -> BuiltinCrs {
+    let mut p = msk_local(lon0, fe, fn_);
+    p.helmert = Helmert { dx, dy, dz, wx, wy, wz, m: ppm };
+    BuiltinCrs { name: name.to_string(), region, proj: p }
+}
+
 /// Полная библиотека МСК субъектов РФ (МСК-01..МСК-92 со зонами) и СК-63.
 /// Точные местные параметры уточняйте импортом из файла контроллера или .prj.
 pub fn builtin_msk() -> Vec<BuiltinCrs> {
     let mut list = vec![
+        verified(
+            "МСК-51 зона 1, Апатиты (L0 32°02′, FE 1 400 000, FN −7 011 057.628)",
+            "Мурманская обл.",
+            32.0333333333,
+            1_400_000.0,
+            -7_011_057.628,
+            2.6046,
+            0.8191,
+            4.2188,
+            -3.853,
+            -1.697,
+            0.252,
+            -18.12,
+        ),
+        verified(
+            "47-1_SPBE_old (СК-1964, L0 30°57′, FE 2 250 000, FN −6 211 057.628)",
+            "СПб",
+            30.95,
+            2_250_000.0,
+            -6_211_057.628,
+            -34.4684,
+            -21.3376,
+            -74.6638,
+            -4.138,
+            -2.411,
+            -0.34,
+            -3.95,
+        ),
         BuiltinCrs { name: "МСК-78, Санкт-Петербург (FE 1 450 000)".to_string(), region: "СПб", proj: msk78(1_450_000.0, 0.0) },
         BuiltinCrs { name: "МСК-78, Санкт-Петербург (FE 1 250 000)".to_string(), region: "СПб", proj: msk78(1_250_000.0, 0.0) },
         BuiltinCrs { name: "МСК-78, Ленинградская обл. (FN −6 000 000)".to_string(), region: "ЛО", proj: msk78(1_450_000.0, -6_000_000.0) },
@@ -758,43 +807,60 @@ fn parse_trimble(text: &str, path: &std::path::Path) -> Result<CustomCrs, String
         }
     }
 
-    if !has_l0 {
-        let all = numbers_in(text);
-        // DAM/CSD: меридиан в радианах, сразу за ним False Northing и False Easting.
-        for i in 0..all.len().saturating_sub(2) {
+    let all = numbers_in(text);
+    // Позиционный формат DAM/CSD: [.., L0(рад), 0.0, FalseNorthing, FalseEasting, ..]
+    if !has_l0 || !has_fn || !has_fe {
+        for i in 0..all.len().saturating_sub(3) {
             let v = all[i];
-            if v.abs() > 0.05 && v.abs() < 3.2 {
-                let tail = &all[i + 1..all.len().min(i + 7)];
-                let big: Vec<f64> = tail
-                    .iter()
-                    .copied()
-                    .filter(|x| x.abs() > 100_000.0 && x.abs() < 20_000_000.0)
-                    .collect();
-                if big.len() >= 2 {
+            if v.abs() > 0.03
+                && v.abs() < 3.2
+                && all[i + 1].abs() < 1e-6
+                && all[i + 2].abs() > 100_000.0
+                && all[i + 3].abs() > 100_000.0
+            {
+                if !has_l0 {
                     p.lon0_deg = as_degrees(v);
-                    if !has_fn {
-                        p.false_northing = big[0];
-                    }
-                    if !has_fe {
-                        p.false_easting = big[1];
-                    }
                     has_l0 = true;
-                    break;
                 }
+                if !has_fn {
+                    p.false_northing = all[i + 2];
+                    has_fn = true;
+                }
+                if !has_fe {
+                    p.false_easting = all[i + 3];
+                    has_fe = true;
+                }
+                break;
+            }
+        }
+    }
+    // Позиционный Гельмерт: масштаб чуть больше 1.0, перед ним dx,dy,dz,rx,ry,rz.
+    if all.len() > 6 {
+        for j in (6..all.len()).rev() {
+            let sc = all[j];
+            if sc > 1.0 && sc < 1.001 {
+                p.helmert.dx = all[j - 6];
+                p.helmert.dy = all[j - 5];
+                p.helmert.dz = all[j - 4];
+                p.helmert.wx = all[j - 3];
+                p.helmert.wy = all[j - 2];
+                p.helmert.wz = all[j - 1];
+                p.helmert.m = (sc - 1.0) * 1_000_000.0;
+                helm_scale = Some((sc - 1.0) * 1_000_000.0);
+                break;
             }
         }
     }
     if let Some(m) = helm_scale {
         p.helmert.m = m;
     }
-    // «Параметры ИГД: Из WGS» — параметры заданы в направлении WGS -> СК,
-    // а приложение применяет их как СК -> WGS, поэтому знак меняем.
+    // Параметры DAM заданы в направлении WGS -> СК, а приложение применяет их
+    // как СК -> WGS, поэтому по умолчанию меняем знак (кроме явного «В WGS»).
     let low_all = text.to_lowercase();
-    if low_all.contains("из wgs")
-        || low_all.contains("from wgs")
-        || low_all.contains("wgs->")
-        || low_all.contains("wgs →")
-    {
+    let explicit_to_wgs = low_all.contains("в wgs")
+        || low_all.contains("to wgs")
+        || low_all.contains("wgs<-");
+    if !explicit_to_wgs {
         p.helmert = Helmert {
             dx: -p.helmert.dx,
             dy: -p.helmert.dy,
@@ -806,12 +872,13 @@ fn parse_trimble(text: &str, path: &std::path::Path) -> Result<CustomCrs, String
         };
     }
     if a.is_none() {
-        a = numbers_in(text)
-            .into_iter()
+        a = all
+            .iter()
+            .copied()
             .find(|v| (*v - 6_378_245.0).abs() < 300.0 || (*v - 6_378_137.0).abs() < 300.0);
     }
     if inv_f.is_none() {
-        inv_f = numbers_in(text).into_iter().find(|v| *v > 290.0 && *v < 310.0);
+        inv_f = all.iter().copied().find(|v| *v > 290.0 && *v < 310.0);
     }
     p.ellipsoid = if ell_name.contains("гск") {
         Ellipsoid::Gsk2011

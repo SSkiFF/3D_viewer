@@ -139,6 +139,16 @@ pub struct MapState {
     /// Текстуры, освобождённые в этом кадре: удаляем их в начале следующего,
     /// иначе egui-wgpu падает с «texture has been destroyed».
     pub graveyard: Vec<TextureHandle>,
+    /// Загруженные тайлы (независимо от способа отрисовки).
+    pub loaded: std::collections::HashSet<TileKey>,
+    /// Подложка рисуется в 3D-проходе (под облаком), а не в egui.
+    pub gpu: bool,
+    /// Квады подложки для GPU: (ключ тайла, 4 угла в координатах сцены).
+    pub gpu_quads: Vec<(u64, [[f32; 3]; 4])>,
+    /// Новые тайлы для загрузки в GPU: (ключ, ширина, высота, RGBA).
+    pub gpu_tiles: Vec<(u64, u32, u32, Vec<u8>)>,
+    /// Поколение тайлов: при смене источника старые GPU-текстуры сбрасываются.
+    pub gpu_epoch: u64,
     pub pending: HashSet<TileKey>,
     pub loader: TileLoader,
     pub last_error: Option<String>,
@@ -179,6 +189,11 @@ impl MapState {
             open: false,
             opacity: 0.6,
             graveyard: Vec::new(),
+            loaded: std::collections::HashSet::new(),
+            gpu: true,
+            gpu_quads: Vec::new(),
+            gpu_tiles: Vec::new(),
+            gpu_epoch: 1,
             z_height: 0.0,
             auto_z: true,
             crs_kind: CrsKind::Msk,
