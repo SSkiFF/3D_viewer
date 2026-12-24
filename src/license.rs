@@ -620,7 +620,7 @@ impl LicenseState {
 }
 
 // ===========================================================================
-// QR-код для оплаты (встраивается, если есть resources/qr.png)
+// QR-код для оплаты (встраивается, если есть assets/qr.png)
 // ===========================================================================
 #[cfg(has_qr)]
 fn qr_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
@@ -636,7 +636,7 @@ fn qr_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 
 #[cfg(has_qr)]
 fn decode_qr_png() -> Option<egui::ColorImage> {
-    const QR_PNG: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/resources/qr.png"));
+    const QR_PNG: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/qr.png"));
     let mut decoder = png::Decoder::new(std::io::Cursor::new(QR_PNG));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
