@@ -1,0 +1,110 @@
+name: Keygen Android APK
+
+on:
+  push:
+    branches: [ keygen ]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build Keygen APK
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up JDK
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: 17
+
+    - name: Configure Android SDK/NDK
+      run: |
+        SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+        NDK="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-$SDK/ndk/27.3.13750724}}"
+        if [ ! -d "$SDK/platforms/android-29" ] || [ ! -d "$SDK/build-tools" ] || [ ! -d "$NDK" ]; then
+          SDKMANAGER=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses || true
+            yes | "$SDKMANAGER" "platforms;android-29" "build-tools;34.0.0" "ndk;27.3.13750724" || true
+            if [ ! -d "$NDK" ] && [ -d "$SDK/ndk/27.3.13750724" ]; then NDK="$SDK/ndk/27.3.13750724"; fi
+          fi
+        fi
+        echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
+        echo "ANDROID_SDK_ROOT=$SDK" >> $GITHUB_ENV
+        echo "ANDROID_NDK_ROOT=$NDK" >> $GITHUB_ENV
+        echo "ANDROID_NDK_HOME=$NDK" >> $GITHUB_ENV
+        echo "NDK_HOME=$NDK" >> $GITHUB_ENV
+        echo "SDK=$SDK"; echo "NDK=$NDK"
+
+    - name: Install Rust toolchain (Android target)
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-linux-android
+
+    - name: Cache cargo registry
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          keygen/target
+        key: ${{ runner.os }}-cargo-keygen-android-${{ hashFiles('keygen/Cargo.lock') }}
+
+    - name: Install cargo-apk
+      run: cargo install cargo-apk --locked
+
+    - name: Create debug keystore
+      run: |
+        keytool -genkeypair -v \
+          -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+          -storepass android \
+          -alias androiddebugkey \
+          -keypass android \
+          -dname "CN=Android Debug,O=Android,C=US" \
+          -keyalg RSA -keysize 2048 -validity 10000
+
+    - name: Build release APK
+      env:
+        CARGO_APK_ANDROID_RELEASE_KEYSTORE: ${{ github.workspace }}/debug.keystore
+        CARGO_APK_ANDROID_RELEASE_KEYSTORE_PASSWORD: android
+      run: |
+        cd keygen
+        cargo apk build --profile android-release --lib --target aarch64-linux-android
+        APK="target/android-release/apk/keygen-android.apk"
+        ls -lah target/android-release/apk/
+
+        SDK_COMPILE="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+        BUILD_TOOLS=$(ls -d "$SDK_COMPILE"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
+        ZIPALIGN="$(command -v zipalign || true)"
+        APKSIGNER="$(command -v apksigner || true)"
+        if [ -z "$ZIPALIGN" ] && [ -x "$BUILD_TOOLS/zipalign" ]; then ZIPALIGN="$BUILD_TOOLS/zipalign"; fi
+        if [ -z "$APKSIGNER" ] && [ -x "$BUILD_TOOLS/apksigner" ]; then APKSIGNER="$BUILD_TOOLS/apksigner"; fi
+        if [ -z "$ZIPALIGN" ] || [ -z "$APKSIGNER" ]; then
+          echo "ERROR: zipalign/apksigner not found" >&2
+          exit 1
+        fi
+
+        cd ..
+        rm -f app-unsigned.apk app-aligned.apk keygen-android.apk
+        cp "keygen/$APK" app-unsigned.apk
+        "$ZIPALIGN" -f -p 4 app-unsigned.apk app-aligned.apk
+        "$APKSIGNER" sign --ks "$GITHUB_WORKSPACE/debug.keystore" \
+          --ks-pass pass:android --key-pass pass:android \
+          --ks-key-alias androiddebugkey \
+          --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+          --out keygen-android.apk app-aligned.apk
+        "$APKSIGNER" verify --verbose keygen-android.apk
+        ls -lah keygen-android.apk
+
+    - name: Upload Artifact (keygen-android.apk)
+      uses: actions/upload-artifact@v4
+      with:
+        name: keygen-android-arm64
+        path: keygen-android.apk
+        retention-days: 30
+        if-no-files-found: error

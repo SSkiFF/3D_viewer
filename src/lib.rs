@@ -5,7 +5,6 @@ pub mod app;
 pub mod auto_plan;
 pub mod data;
 pub mod file_browser;
-pub mod keygen;
 pub mod license;
 pub mod loaders;
 pub mod mobile_ui;

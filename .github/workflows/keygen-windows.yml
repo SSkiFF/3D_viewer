@@ -1,0 +1,37 @@
+name: Keygen Windows EXE
+
+on:
+  push:
+    branches: [ keygen ]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build Keygen on Windows
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Cache Rust (cargo + target)
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: keygen -> target
+        shared-key: keygen-windows
+
+    - name: Build Release (keygen)
+      run: cargo build --release --manifest-path keygen/Cargo.toml --bin keygen
+
+    - name: Upload Artifact (keygen.exe)
+      uses: actions/upload-artifact@v4
+      with:
+        name: keygen-windows-x64
+        path: keygen/target/release/keygen.exe
+        retention-days: 30
+        if-no-files-found: error

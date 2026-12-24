@@ -1,5 +1,6 @@
 # Rust
 /target
+/keygen/target
 **/*.rs.bk
 Cargo.lock
 

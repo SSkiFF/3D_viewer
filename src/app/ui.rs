@@ -37,10 +37,6 @@ return;
 }
 self.show_splash = false;
 }
-// Ветка keygen: всё приложение заменено генератором ключей.
-crate::keygen::ui(ctx);
-return;
-#[allow(unreachable_code)]
 if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { self.esc_action(); }
 if self.license.is_locked() && self.tool != Tool::Navigate {
     self.tool = Tool::Navigate;
