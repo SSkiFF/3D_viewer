@@ -157,6 +157,8 @@ pub struct MapState {
     pub warn: Option<String>,
     /// Пользователь вручную переключал «X = север».
     pub swap_manual: bool,
+    /// Строка поиска по справочнику МСК / СК-63.
+    pub msk_search: String,
 }
 
 impl MapState {
@@ -196,6 +198,7 @@ impl MapState {
             failed: HashSet::new(),
             warn: None,
             swap_manual: false,
+            msk_search: String::new(),
         }
     }
 

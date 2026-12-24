@@ -86,17 +86,25 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         map.crs_kind = kind;
                     }
                 }
-                if ui.button("📂 Открыть СК").clicked() {
+                if ui
+                    .button("📂 Открыть СК...")
+                    .on_hover_text("JSON, Trimble DAM/CSD/DC, .prj (WKT), PROJ, файлы без расширения")
+                    .clicked()
+                {
                     let dlg = crate::platform_io::FileDialog::new()
                         .set_directory(exe_dir())
-                        .set_file_name("crs.json")
-                        .add_filter("СК (JSON)", &["json"]);
+                        .add_filter("Все файлы", &["*"])
+                        .add_filter("СК (JSON)", &["json"])
+                        .add_filter("Trimble (DAM/CSD/DC)", &["dam", "csd", "dc", "txt"])
+                        .add_filter("Проекция (PRJ/WKT)", &["prj", "wkt"])
+                        .add_filter("PROJ", &["proj", "txt"]);
                     if let Some(path) = dlg.pick_file() {
-                        match crs::load_custom(&path) {
+                        match crs::import_crs(&path) {
                             Ok(c) => {
                                 map.custom = c;
                                 map.crs_kind = CrsKind::Custom;
-                                map.status = Some("СК загружена".into());
+                                map.status =
+                                    Some("СК импортирована — проверьте параметры справа".into());
                             }
                             Err(e) => map.status = Some(format!("Ошибка СК: {e}")),
                         }
@@ -107,17 +115,43 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             match map.crs_kind {
                 CrsKind::Msk => {
                     let list = crs::builtin_msk();
+                    if map.msk_idx >= list.len() {
+                        map.msk_idx = 0;
+                    }
                     let current = list
                         .get(map.msk_idx)
-                        .map(|c| c.name)
-                        .unwrap_or("МСК");
+                        .map(|c| c.name.clone())
+                        .unwrap_or_else(|| "МСК".to_string());
+                    ui.horizontal(|ui| {
+                        ui.label("🔎 Поиск СК:");
+                        ui.text_edit_singleline(&mut map.msk_search);
+                    });
+                    let query = map.msk_search.clone();
+                    let found = crs::search_presets(&list, &query);
                     egui::ComboBox::from_label("МСК")
                         .selected_text(current)
+                        .width(340.0)
                         .show_ui(ui, |ui| {
-                            for (i, c) in list.iter().enumerate() {
-                                ui.selectable_value(&mut map.msk_idx, i, c.name);
-                            }
+                            egui::ScrollArea::vertical()
+                                .max_height(280.0)
+                                .id_source("msk_presets")
+                                .show(ui, |ui| {
+                                    for i in found.iter().copied() {
+                                        let name = list[i].name.as_str();
+                                        if ui.selectable_label(map.msk_idx == i, name).clicked() {
+                                            map.msk_idx = i;
+                                        }
+                                    }
+                                });
                         });
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Справочник: {} записей (МСК-01..92, зоны, СК-63) · найдено {}",
+                            list.len(),
+                            found.len()
+                        ))
+                        .weak(),
+                    );
                 }
                 CrsKind::Sk42 => {
                     ui.add(egui::Slider::new(&mut map.sk42_zone, 1..=32).text("Зона СК-42"));

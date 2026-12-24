@@ -216,6 +216,15 @@ pub fn load_dwg(path: &Path) -> Result<PointCloud> {
 }
 
 pub fn load_dwg_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Result<PointCloud> {
+    load_dwg_ctx_off(path, ctx, None)
+}
+
+/// Загрузка DWG с якорем сцены (f64) — см. `load_dxf_ctx_off`.
+pub fn load_dwg_ctx_off(
+    path: &Path,
+    ctx: Option<crate::task_guard::TaskCtx>,
+    scene_offset: Option<[f64; 3]>,
+) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "DWG".into()));
     if let Some(c) = &ctx { c.set(10); }
     let mut reader = DwgReader::from_file(path).map_err(|e| anyhow::anyhow!("DWG open: {e:?}"))?;
@@ -292,7 +301,7 @@ pub fn load_dwg_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Res
             t.pos[2] = mz;
         }
     }
-    let origin = if lines.is_empty() {
+    let mut origin = if lines.is_empty() {
         [0.0; 3]
     } else {
         let mut mn = [f64::MAX; 3];

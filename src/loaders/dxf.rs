@@ -30,6 +30,16 @@ pub fn load_dxf(path: &Path) -> Result<PointCloud> {
 }
 
 pub fn load_dxf_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Result<PointCloud> {
+    load_dxf_ctx_off(path, ctx, None)
+}
+
+/// Загрузка DXF с якорем сцены: все координаты остаются в f64 до вычитания
+/// `scene_offset`, поэтому округление f32 на X ~ 1.4 млн не даёт сдвига.
+pub fn load_dxf_ctx_off(
+    path: &Path,
+    ctx: Option<crate::task_guard::TaskCtx>,
+    scene_offset: Option<[f64; 3]>,
+) -> Result<PointCloud> {
     let mut cloud = PointCloud::new(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "DXF".into()));
     if let Some(c) = &ctx { c.set(10); }
     let drawing = dxf::Drawing::load_file(path).map_err(|e| anyhow::anyhow!("DXF open: {e}"))?;
@@ -327,7 +337,7 @@ pub fn load_dxf_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Res
             t.pos[2] = mz;
         }
     }
-    let origin = if raw.is_empty() {
+    let mut origin = if raw.is_empty() {
         [0.0; 3]
     } else {
         let mut mn = [f64::MAX; 3];
@@ -341,6 +351,17 @@ pub fn load_dxf_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Res
         let (ox, oy) = if georef { (mx, my) } else { ((mn[0] + mxb[0]) * 0.5, (mn[1] + mxb[1]) * 0.5) };
         [ox, oy, (mn[2] + mxb[2]) * 0.5]
     };
+    // Приоритет: якорь сцены (f64) -> $INSBASE -> центр габаритов чертежа.
+    let insbase = [
+        drawing.header.insertion_base.x,
+        drawing.header.insertion_base.y,
+        drawing.header.insertion_base.z,
+    ];
+    if let Some(o) = scene_offset {
+        origin = o;
+    } else if insbase.iter().any(|v| v.abs() > 1e-9) {
+        origin = insbase;
+    }
     cloud.is_cad = true;
     cloud.origin = origin;
     cloud.line_layers = raw.iter().map(|l| l.layer).collect();

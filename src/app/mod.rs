@@ -289,15 +289,19 @@ pub struct App {
     pub walls_rx: Option<mpsc::Receiver<Vec<WallPolyline>>>,
 }
 
-fn load_cloud(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Result<PointCloud, String> {
+fn load_cloud(
+    path: &Path,
+    ctx: Option<crate::task_guard::TaskCtx>,
+    scene_offset: Option<[f64; 3]>,
+) -> Result<PointCloud, String> {
     let format = format_detect::detect_format(path).map_err(|e| e.to_string())?;
     if let Some(c) = &ctx { c.set(2); }
     match format {
         PointCloudFormat::Las | PointCloudFormat::Laz => las_laz::load_las_laz_ctx(path, ctx.clone()),
         PointCloudFormat::Txt => txt::load_txt_ctx(path, ctx.clone()),
         PointCloudFormat::E57 => e57::load_e57(path),
-        PointCloudFormat::Dxf => dxf::load_dxf_ctx(path, ctx.clone()),
-        PointCloudFormat::Dwg => dwg::load_dwg_ctx(path, ctx.clone()),
+        PointCloudFormat::Dxf => dxf::load_dxf_ctx_off(path, ctx.clone(), scene_offset),
+        PointCloudFormat::Dwg => dwg::load_dwg_ctx_off(path, ctx.clone(), scene_offset),
         PointCloudFormat::Unknown => Err(anyhow::anyhow!("Неизвестный формат")),
     }.map_err(|e| {
         if e.to_string().contains("__CANCELLED__") { "__CANCELLED__".to_string() }
@@ -572,8 +576,11 @@ impl App {
         let (tx, rx) = mpsc::channel();
         self.load_rx = Some(rx);
         let ctx2 = ctx.clone();
+        // Якорь сцены передаём в загрузчик, чтобы DWG/DXF вычитали его в f64
+        // до приведения координат к f32 (иначе шаг f32 даёт сдвиг ~0.16 м).
+        let scene_offset = self.global_offset.map(|o| o.to_array());
         std::thread::spawn(move || {
-            let res = load_cloud(&path, Some(ctx2.clone()));
+            let res = load_cloud(&path, Some(ctx2.clone()), scene_offset);
             ctx2.tick(100);
             let _ = tx.send((seq, res));
         });
