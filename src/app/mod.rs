@@ -51,11 +51,12 @@ impl Basemap {
     ];
 
     pub fn label(self) -> &'static str {
-        Self::ALL
-            .iter()
-            .find(|(_, b)| *b == self)
-            .map(|(l, _)| *l)
-            .unwrap_or("🚫 Выкл")
+        for (label, value) in Self::ALL {
+            if value == self {
+                return label;
+            }
+        }
+        "🚫 Выкл"
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
