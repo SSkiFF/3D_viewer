@@ -247,15 +247,66 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             });
             ui.separator();
 
+            // Прогресс загрузки тайлов и диагностика.
+            if map.source != MapSource::Off {
+                let loaded = map.tiles_loaded;
+                let pending = map.pending.len();
+                let wanted = map.tiles_wanted.max(loaded + pending);
+                let frac = if wanted > 0 {
+                    loaded as f32 / wanted as f32
+                } else {
+                    0.0
+                };
+                let text = format!(
+                    "Тайлы: {loaded}/{wanted} · в очереди {pending} · ошибок {}",
+                    map.tiles_failed
+                );
+                ui.add(
+                    egui::ProgressBar::new(frac)
+                        .text(text)
+                        .desired_width(ui.available_width()),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Z = {}", map.last_zoom));
+                    if let Some((lat, lon)) = map.center {
+                        ui.label(format!("центр: {lat:.5}°, {lon:.5}°"));
+                    }
+                    if map.cancel {
+                        if ui.button("▶ Продолжить загрузку").clicked() {
+                            map.cancel = false;
+                        }
+                    } else if ui.button("⏹ Отмена загрузки").clicked() {
+                        map.cancel = true;
+                        map.pending.clear();
+                    }
+                    if ui.button("🔄 Перезагрузить тайлы").clicked() {
+                        map.textures.clear();
+                        map.pending.clear();
+                        map.tiles_failed = 0;
+                        map.last_error = None;
+                        map.cancel = false;
+                    }
+                });
+                if map.tiles_wanted == 0 {
+                    ui.label(
+                        egui::RichText::new(
+                            "Подложке не к чему привязаться: нет видимого облака точек",
+                        )
+                        .weak(),
+                    );
+                }
+            }
             if now - map.cache_checked_at > 5.0 {
                 map.cache_size = cache::current_size();
                 map.cache_checked_at = now;
             }
             ui.horizontal(|ui| {
-                ui.label(format!(
-                    "Кэш тайлов: {:.1} МБ (лимит 2 ГБ)",
-                    map.cache_size as f64 / (1024.0 * 1024.0)
-                ));
+                let size = if map.cache_size >= 1024 * 1024 {
+                    format!("{:.1} МБ", map.cache_size as f64 / (1024.0 * 1024.0))
+                } else {
+                    format!("{:.0} КБ", map.cache_size as f64 / 1024.0)
+                };
+                ui.label(format!("Кэш тайлов: {size} (лимит 2 ГБ)"));
                 if ui.button("🧹 Очистить карты и выйти").clicked() {
                     let _ = cache::clear_all();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -280,7 +331,7 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     let offset = app.real_offset();
     let Some((mn, mx)) = app.scene_bounds_real() else { return };
 
-    let rect = ctx.screen_rect();
+    let rect = ctx.available_rect();
     let map = &mut app.map;
     let vp = Mat4::from_cols_array_2d(&view.vp);
 
@@ -299,6 +350,11 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     m_max.0 += map.offset_east;
     m_min.1 += map.offset_north;
     m_max.1 += map.offset_north;
+
+    // Диагностика: центр подложки в градусах.
+    let (clat, clon) =
+        crs::mercator_to_lonlat((m_min.0 + m_max.0) * 0.5, (m_min.1 + m_max.1) * 0.5);
+    map.center = Some((clat, clon));
 
     // Подбор уровня Z: не больше MAX_TILES тайлов.
     let mut z = 19u8;
@@ -325,6 +381,7 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     let src = map.source;
     let dir = src.dir();
     let z_local = (map.z_height as f64 - offset[2]) as f32;
+    map.last_zoom = z;
 
     // Запрос недостающих тайлов.
     let mut requested = 0usize;
@@ -337,17 +394,24 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
             wanted.push(TileKey { src: src.id(), z, x: tx, y: ty });
         }
     }
-    for key in &wanted {
-        if map.textures.contains_key(key) || map.pending.contains(key) {
-            continue;
-        }
-        if requested >= MAX_REQUESTS {
-            break;
-        }
-        if let Some(url) = src.url(key.z, key.x, key.y) {
-            map.pending.insert(*key);
-            map.loader.request(*key, url, dir);
-            requested += 1;
+    map.tiles_wanted = wanted.len();
+    map.tiles_loaded = wanted
+        .iter()
+        .filter(|key| map.textures.contains_key(*key))
+        .count();
+    if !map.cancel {
+        for key in &wanted {
+            if map.textures.contains_key(key) || map.pending.contains(key) {
+                continue;
+            }
+            if requested >= MAX_REQUESTS {
+                break;
+            }
+            if let Some(url) = src.url(key.z, key.x, key.y) {
+                map.pending.insert(*key);
+                map.loader.request(*key, url, dir);
+                requested += 1;
+            }
         }
     }
 
@@ -367,19 +431,28 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
                     );
                     map.textures.insert(key, handle);
                 }
-                Err(e) => map.last_error = Some(format!("Тайл: {e}")),
+                Err(e) => {
+                    map.tiles_failed += 1;
+                    map.last_error = Some(format!("Тайл: {e}"));
+                }
             },
-            Err(e) => map.last_error = Some(e),
+            Err(e) => {
+                map.tiles_failed += 1;
+                map.last_error = Some(e);
+            }
         }
     }
 
     // Отрисовка: подложка под панелями интерфейса.
     let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Background,
+        egui::Order::Middle,
         egui::Id::new("map_tiles_layer"),
     ));
     let painter = painter.with_clip_rect(rect);
     let tint = egui::Color32::from_white_alpha((map.opacity.clamp(0.0, 1.0) * 255.0) as u8);
+    if map.opacity <= 0.01 {
+        return;
+    }
 
     for key in &wanted {
         let Some(tex) = map.textures.get(key) else { continue };
@@ -424,5 +497,9 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         mesh.indices
             .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         painter.add(egui::Shape::mesh(mesh));
+    }
+
+    if !map.cancel && (map.tiles_loaded < map.tiles_wanted || !map.pending.is_empty()) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
     }
 }

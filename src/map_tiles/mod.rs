@@ -139,6 +139,18 @@ pub struct MapState {
     pub pending: HashSet<TileKey>,
     pub loader: TileLoader,
     pub last_error: Option<String>,
+    /// Загрузка приостановлена пользователем.
+    pub cancel: bool,
+    /// Сколько тайлов нужно на текущий экран.
+    pub tiles_wanted: usize,
+    /// Сколько из них уже в памяти.
+    pub tiles_loaded: usize,
+    /// Сколько запросов завершилось ошибкой.
+    pub tiles_failed: usize,
+    /// Уровень детализации, выбранный для текущего вида.
+    pub last_zoom: u8,
+    /// Центр подложки в WGS84 (lat, lon).
+    pub center: Option<(f64, f64)>,
 }
 
 impl MapState {
@@ -169,6 +181,12 @@ impl MapState {
             pending: HashSet::new(),
             loader: TileLoader::new(),
             last_error: None,
+            cancel: false,
+            tiles_wanted: 0,
+            tiles_loaded: 0,
+            tiles_failed: 0,
+            last_zoom: 0,
+            center: None,
         }
     }
 
