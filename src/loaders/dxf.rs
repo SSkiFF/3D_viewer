@@ -81,6 +81,43 @@ pub fn load_dxf_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Res
         if let Some(i) = c.index() { aci_rgb(i) } else { layer_color }
     };
 
+    /// Точки дуги по выпуклости (bulge) между вершинами LWPOLYLINE.
+    fn bulge_arc(p1: (f64, f64), p2: (f64, f64), bulge: f64, segments: usize) -> Vec<(f64, f64)> {
+        let dx = p2.0 - p1.0;
+        let dy = p2.1 - p1.1;
+        let chord = (dx * dx + dy * dy).sqrt();
+        if chord < 1e-12 || bulge.abs() < 1e-9 {
+            return vec![p1, p2];
+        }
+        let sag = 0.5 * chord * bulge;
+        let (nx, ny) = (-dy / chord, dx / chord);
+        let mid = (0.5 * (p1.0 + p2.0) + nx * sag, 0.5 * (p1.1 + p2.1) + ny * sag);
+        let d = 2.0 * (p1.0 * (mid.1 - p2.1) + mid.0 * (p2.1 - p1.1) + p2.0 * (p1.1 - mid.1));
+        if d.abs() < 1e-12 {
+            return vec![p1, p2];
+        }
+        let a2 = p1.0 * p1.0 + p1.1 * p1.1;
+        let b2 = mid.0 * mid.0 + mid.1 * mid.1;
+        let c2 = p2.0 * p2.0 + p2.1 * p2.1;
+        let ux = (a2 * (mid.1 - p2.1) + b2 * (p2.1 - p1.1) + c2 * (p1.1 - mid.1)) / d;
+        let uy = (a2 * (p2.0 - mid.0) + b2 * (p1.0 - p2.0) + c2 * (mid.0 - p1.0)) / d;
+        let a1 = (p1.1 - uy).atan2(p1.0 - ux);
+        let ae = (p2.1 - uy).atan2(p2.0 - ux);
+        let r = ((p1.0 - ux).powi(2) + (p1.1 - uy).powi(2)).sqrt();
+        let mut sweep = ae - a1;
+        if bulge > 0.0 {
+            while sweep <= 0.0 { sweep += std::f64::consts::TAU; }
+        } else {
+            while sweep >= 0.0 { sweep -= std::f64::consts::TAU; }
+        }
+        (0..=segments)
+            .map(|k| {
+                let a = a1 + sweep * (k as f64 / segments as f64);
+                (ux + r * a.cos(), uy + r * a.sin())
+            })
+            .collect()
+    }
+
     let mut raw: Vec<RawLine> = Vec::new();
     let mut texts: Vec<RawText> = Vec::new();
     fn emit_entity(
@@ -116,9 +153,33 @@ pub fn load_dxf_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Res
             dxf::entities::EntityType::Line(l) => push_line(raw, tr(&l.p1), tr(&l.p2), color, layer),
             dxf::entities::EntityType::LwPolyline(p) => {
                 let elev = entity.common.elevation;
-                let verts: Vec<[f64; 3]> = p.vertices.iter().map(|v| trv(v.x, v.y, elev)).collect();
-                for w in verts.windows(2) { push_line(raw, w[0], w[1], color, layer); }
-                if p.is_closed() && verts.len() >= 2 { push_line(raw, verts[verts.len() - 1], verts[0], color, layer); }
+                // Выпуклость (bulge) вершины задаёт дугу до следующей вершины.
+                let mut prev: Option<(f64, f64)> = None;
+                for v in p.vertices.iter() {
+                    let cur = (v.x, v.y);
+                    if let Some(pr) = prev {
+                        if v.bulge.abs() > 1e-9 {
+                            for w in bulge_arc(pr, cur, v.bulge, 16).windows(2) {
+                                push_line(raw, trv(w[0].0, w[0].1, elev), trv(w[1].0, w[1].1, elev), color, layer);
+                            }
+                        } else {
+                            push_line(raw, trv(pr.0, pr.1, elev), trv(cur.0, cur.1, elev), color, layer);
+                        }
+                    }
+                    prev = Some(cur);
+                }
+                if p.is_closed() && p.vertices.len() >= 2 {
+                    let first = (p.vertices[0].x, p.vertices[0].y);
+                    let last = (p.vertices[p.vertices.len() - 1].x, p.vertices[p.vertices.len() - 1].y);
+                    let lb = p.vertices[p.vertices.len() - 1].bulge;
+                    if lb.abs() > 1e-9 {
+                        for w in bulge_arc(last, first, lb, 16).windows(2) {
+                            push_line(raw, trv(w[0].0, w[0].1, elev), trv(w[1].0, w[1].1, elev), color, layer);
+                        }
+                    } else {
+                        push_line(raw, trv(last.0, last.1, elev), trv(first.0, first.1, elev), color, layer);
+                    }
+                }
             }
             dxf::entities::EntityType::Polyline(p) => {
                 let verts: Vec<[f64; 3]> = p.vertices().map(|v| tr(&v.location)).collect();
@@ -178,16 +239,29 @@ pub fn load_dxf_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Res
                     texts.push(RawText { pos: tr(&a.location), value: a.value.clone(), height: a.text_height, color, layer });
                 }
                 if let Some(block) = drawing.blocks().find(|b| b.name.eq_ignore_ascii_case(&ins.name)) {
-                    let ir = ins.rotation;
-                    let use_scale = [scale[0] * ins.x_scale_factor, scale[1] * ins.y_scale_factor];
-                    let bx = block.base_point.x * ins.x_scale_factor;
-                    let by = block.base_point.y * ins.y_scale_factor;
-                    let (s, co) = ir.sin_cos();
-                    let rx = bx * co - by * s;
-                    let ry = bx * s + by * co;
-                    let child_tx = [ins.location.x - rx, ins.location.y - ry];
+                    // DXF хранит угол INSERT в ГРАДУСАХ (в DWG — в радианах).
+                    let ir = ins.rotation.to_radians();
+                    // Ось X инвертируется в OCS при отрицательной Z экструзии
+                    // (типично (0,0,-1) по Arbitrary Axis Algorithm).
+                    let flip = ins.extrusion_direction.z < 0.0;
+                    let sx = scale[0] * ins.x_scale_factor * if flip { -1.0 } else { 1.0 };
+                    let sy = scale[1] * ins.y_scale_factor;
+                    // 1) вычитаем базовую точку блока, 2) масштаб, 3) поворот CCW, 4) вставка
+                    let bx = block.base_point.x * sx;
+                    let by = block.base_point.y * sy;
+                    let (is, ic) = ir.sin_cos();
+                    let rx = bx * ic - by * is;
+                    let ry = bx * is + by * ic;
+                    let (bs, bc) = (rot + ir).sin_cos();
+                    let corr = [rx * bc - ry * bs, rx * bs + ry * bc];
                     let (ps, pc) = rot.sin_cos();
-                    let child_tx = [child_tx[0] * pc - child_tx[1] * ps + tx[0], child_tx[0] * ps + child_tx[1] * pc + tx[1]];
+                    let ins_x = ins.location.x * scale[0];
+                    let ins_y = ins.location.y * scale[1];
+                    let child_tx = [
+                        ins_x * pc - ins_y * ps + tx[0] - corr[0],
+                        ins_x * ps + ins_y * pc + tx[1] - corr[1],
+                    ];
+                    let use_scale = [sx, sy];
                     for be in &block.entities {
                         emit_entity(be, drawing, layers, layer_index, raw, texts, depth + 1,
                             Some(color), child_tx, rot + ir, use_scale, color_of, layer_for);
@@ -232,13 +306,13 @@ pub fn load_dxf_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Res
     raw.retain(|l| {
         let good = |p: [f64; 3]| {
             if georef && p[0].abs() < 10.0 && p[1].abs() < 10.0 { return false; }
-            (p[0] - mx).abs() <= 20_000.0 && (p[1] - my).abs() <= 20_000.0 && (p[2] - mz).abs() <= 2_000.0
+            (p[0] - mx).abs() <= 50_000.0 && (p[1] - my).abs() <= 50_000.0 && (p[2] - mz).abs() <= 2_000.0
         };
         good(l.start) && good(l.end)
     });
     texts.retain(|t| {
         if georef && t.pos[0].abs() < 10.0 && t.pos[1].abs() < 10.0 { return false; }
-        (t.pos[0] - mx).abs() <= 20_000.0 && (t.pos[1] - my).abs() <= 20_000.0 && (t.pos[2] - mz).abs() <= 2_000.0
+        (t.pos[0] - mx).abs() <= 50_000.0 && (t.pos[1] - my).abs() <= 50_000.0 && (t.pos[2] - mz).abs() <= 2_000.0
     });
     for l in &raw { if let Some(v) = layers.get_mut(l.layer as usize) { v.count += 1; } }
     for t in &texts { if let Some(v) = layers.get_mut(t.layer as usize) { v.count += 1; } }

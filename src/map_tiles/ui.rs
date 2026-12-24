@@ -58,6 +58,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 if changed && map.source != MapSource::Off {
                     map.textures.clear();
                     map.pending.clear();
+                    map.failed.clear();
+                    map.warn = None;
                 }
             });
             ui.add(egui::Slider::new(&mut map.opacity, 0.0..=1.0).text("Прозрачность"));
@@ -202,9 +204,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             }
 
             ui.horizontal(|ui| {
-                ui.checkbox(&mut map.swap_xy, "X = север, Y = восток");
+                if ui.checkbox(&mut map.swap_xy, "X = север, Y = восток").changed() {
+                    map.swap_manual = true;
+                }
                 ui.label(format!("Текущая: {}", map.crs_name()));
             });
+            if let Some(warn) = &map.warn {
+                ui.label(egui::RichText::new(format!("⚠ {warn}")).color(egui::Color32::LIGHT_RED));
+            }
             ui.separator();
 
             ui.label(egui::RichText::new("Ручная подгонка совмещения").strong());
@@ -258,7 +265,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     0.0
                 };
                 let text = format!(
-                    "Тайлы: {loaded}/{wanted} · в очереди {pending} · ошибок {}",
+                    "Загружено тайлов: {loaded} / В очереди: {pending} / Ошибок: {}",
                     map.tiles_failed
                 );
                 ui.add(
@@ -282,6 +289,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     if ui.button("🔄 Перезагрузить тайлы").clicked() {
                         map.textures.clear();
                         map.pending.clear();
+                        map.failed.clear();
                         map.tiles_failed = 0;
                         map.last_error = None;
                         map.cancel = false;
@@ -335,6 +343,13 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     let map = &mut app.map;
     let vp = Mat4::from_cols_array_2d(&view.vp);
 
+    // Автоопределение осей: в МСК СПб X ~ 1.4 млн (восток), Y ~ 6.4 млн (север).
+    if !map.swap_manual {
+        let cx = (mn.x + mx.x) * 0.5;
+        let cy = (mn.y + mx.y) * 0.5;
+        map.swap_xy = !(cx.abs() < 3.0e6 && cy.abs() > 3.0e6);
+    }
+
     // Только 4 угла габаритной коробки (f64) -> WGS84 -> Web Mercator.
     let mut m_min = (f64::INFINITY, f64::INFINITY);
     let mut m_max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -355,6 +370,7 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     let (clat, clon) =
         crs::mercator_to_lonlat((m_min.0 + m_max.0) * 0.5, (m_min.1 + m_max.1) * 0.5);
     map.center = Some((clat, clon));
+    map.warn = crs::validate_latlon(clat, clon);
 
     // Подбор уровня Z: не больше MAX_TILES тайлов.
     let mut z = 19u8;
@@ -401,7 +417,10 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         .count();
     if !map.cancel {
         for key in &wanted {
-            if map.textures.contains_key(key) || map.pending.contains(key) {
+            if map.textures.contains_key(key)
+                || map.pending.contains(key)
+                || map.failed.contains(key)
+            {
                 continue;
             }
             if requested >= MAX_REQUESTS {
@@ -409,7 +428,7 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
             }
             if let Some(url) = src.url(key.z, key.x, key.y) {
                 map.pending.insert(*key);
-                map.loader.request(*key, url, dir);
+                map.loader.request(*key, url, dir, ctx.clone());
                 requested += 1;
             }
         }
@@ -433,11 +452,13 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
                 }
                 Err(e) => {
                     map.tiles_failed += 1;
+                    map.failed.insert(key);
                     map.last_error = Some(format!("Тайл: {e}"));
                 }
             },
             Err(e) => {
                 map.tiles_failed += 1;
+                map.failed.insert(key);
                 map.last_error = Some(e);
             }
         }

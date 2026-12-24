@@ -267,13 +267,13 @@ pub fn load_dwg_ctx(path: &Path, ctx: Option<crate::task_guard::TaskCtx>) -> Res
     lines.retain(|l| {
         let good = |p: [f64; 3]| {
             if georef && p[0].abs() < 10.0 && p[1].abs() < 10.0 { return false; }
-            (p[0] - mx).abs() <= 20_000.0 && (p[1] - my).abs() <= 20_000.0 && (p[2] - mz).abs() <= 2_000.0
+            (p[0] - mx).abs() <= 50_000.0 && (p[1] - my).abs() <= 50_000.0 && (p[2] - mz).abs() <= 2_000.0
         };
         good(l.start) && good(l.end)
     });
     texts.retain(|t| {
         if georef && t.pos[0].abs() < 10.0 && t.pos[1].abs() < 10.0 { return false; }
-        (t.pos[0] - mx).abs() <= 20_000.0 && (t.pos[1] - my).abs() <= 20_000.0 && (t.pos[2] - mz).abs() <= 2_000.0
+        (t.pos[0] - mx).abs() <= 50_000.0 && (t.pos[1] - my).abs() <= 50_000.0 && (t.pos[2] - mz).abs() <= 2_000.0
     });
     for l in &lines {
         if let Some(sl) = layers.get_mut(l.layer as usize) { sl.count += 1; }

@@ -135,9 +135,34 @@ fn gk(ellipsoid: Ellipsoid, lon0: f64, fe: f64) -> ProjParams {
 }
 
 /// Библиотека МСК (параметры ориентировочные, по документации регионов).
+/// МСК-78 (Санкт-Петербург): L0 = 30°, Гаусс-Крюгер на эллипсоиде Красовского.
+fn msk78(false_easting: f64, false_northing: f64) -> ProjParams {
+    let mut p = ProjParams::new(Ellipsoid::Krasovsky, 30.0, false_easting, 1.0);
+    p.false_northing = false_northing;
+    p
+}
+
+/// Проверка результата пересчёта: понятная ошибка вместо «молча ничего».
+pub fn validate_latlon(lat: f64, lon: f64) -> Option<String> {
+    if !lat.is_finite() || !lon.is_finite() {
+        return Some(
+            "Пересчёт координат дал NaN. Проверьте исходные X/Y облака и выбранную СК.".to_string(),
+        );
+    }
+    if !(-85.051_128_78..=85.051_128_78).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return Some(format!(
+            "Пересчёт вне допустимого диапазона: lat = {lat:.5}°, lon = {lon:.5}°. \
+             Смените СК, осевой меридиан L0 или поменяйте X/Y местами."
+        ));
+    }
+    None
+}
+
 pub fn builtin_msk() -> Vec<BuiltinCrs> {
     vec![
-        BuiltinCrs { name: "МСК-78, Санкт-Петербург", region: "СПб", proj: gk(Ellipsoid::Krasovsky, 30.0, 0.0) },
+        BuiltinCrs { name: "МСК-78, Санкт-Петербург (FE 1 450 000)", region: "СПб", proj: msk78(1_450_000.0, 0.0) },
+        BuiltinCrs { name: "МСК-78, Санкт-Петербург (FE 1 250 000)", region: "СПб", proj: msk78(1_250_000.0, 0.0) },
+        BuiltinCrs { name: "МСК-78, Ленинградская обл. (FN −6 000 000)", region: "ЛО", proj: msk78(1_450_000.0, -6_000_000.0) },
         BuiltinCrs { name: "МСК-47, Ленинградская обл., зона 1", region: "ЛО-1", proj: gk(Ellipsoid::Krasovsky, 29.0, 0.0) },
         BuiltinCrs { name: "МСК-47, Ленинградская обл., зона 2", region: "ЛО-2", proj: gk(Ellipsoid::Krasovsky, 31.0, 0.0) },
         BuiltinCrs { name: "МСК-77, Москва", region: "Москва", proj: gk(Ellipsoid::Krasovsky, 37.5, 0.0) },

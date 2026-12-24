@@ -151,6 +151,12 @@ pub struct MapState {
     pub last_zoom: u8,
     /// Центр подложки в WGS84 (lat, lon).
     pub center: Option<(f64, f64)>,
+    /// Тайлы, загрузка которых уже провалилась (не долбим сеть повторно).
+    pub failed: HashSet<TileKey>,
+    /// Предупреждение о некорректном пересчёте координат.
+    pub warn: Option<String>,
+    /// Пользователь вручную переключал «X = север».
+    pub swap_manual: bool,
 }
 
 impl MapState {
@@ -187,6 +193,9 @@ impl MapState {
             tiles_failed: 0,
             last_zoom: 0,
             center: None,
+            failed: HashSet::new(),
+            warn: None,
+            swap_manual: false,
         }
     }
 

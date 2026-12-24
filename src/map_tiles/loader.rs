@@ -14,11 +14,8 @@ pub struct TileKey {
     pub y: u32,
 }
 
-const USER_AGENT: &str = concat!(
-    "3D_viewer/",
-    env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/SSkiFF/3D_viewer)"
-);
+/// OSM и Google блокируют запросы без внятного User-Agent.
+const USER_AGENT: &str = "Mozilla/5.0 (compatible; 3DPointCloudViewer/0.2.1)";
 
 /// Очередь загрузки тайлов: запросы уходят в отдельные потоки.
 pub struct TileLoader {
@@ -33,11 +30,18 @@ impl TileLoader {
     }
 
     /// Ставит тайл в очередь: сначала диск, затем сеть.
-    pub fn request(&self, key: TileKey, url: String, source_dir: &'static str) {
+    pub fn request(
+        &self,
+        key: TileKey,
+        url: String,
+        source_dir: &'static str,
+        ctx: egui::Context,
+    ) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             if let Some(bytes) = cache::read_tile(source_dir, key.z, key.x, key.y) {
                 let _ = tx.send((key, Ok(bytes)));
+                ctx.request_repaint();
                 return;
             }
             let result = download(&url);
@@ -45,6 +49,8 @@ impl TileLoader {
                 cache::write_tile(source_dir, key.z, key.x, key.y, bytes);
             }
             let _ = tx.send((key, result));
+            // Тайл готов — сразу просим перерисовку, чтобы текстура попала на экран.
+            ctx.request_repaint();
         });
     }
 

@@ -796,6 +796,16 @@ impl App {
                 o
             }
         };
+        // Локальный чертёж (без геодезических координат) ставим в центр сцены,
+        // иначе он окажется за миллионы метров от геопривязанного облака.
+        if cloud.is_cad {
+            let o = DVec3::new(cloud.origin[0], cloud.origin[1], cloud.origin[2]);
+            let local = o.x.abs() < 5_000.0 && o.y.abs() < 5_000.0;
+            let scene_geo = offset.x.abs() > 5_000.0 || offset.y.abs() > 5_000.0;
+            if local && scene_geo {
+                cloud.origin = offset.to_array();
+            }
+        }
         Self::rebase_cloud(&mut cloud, offset);
         let c = cloud.center();
         let s = cloud.size().length().max(1.0);
