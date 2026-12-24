@@ -673,61 +673,94 @@ fn parse_trimble(text: &str, path: &std::path::Path) -> Result<CustomCrs, String
     let mut a: Option<f64> = None;
     let mut inv_f: Option<f64> = None;
     let mut has_l0 = false;
-    let mut tr: Vec<f64> = Vec::new();
-    let mut rot: Vec<f64> = Vec::new();
-    let mut hscale: Option<f64> = None;
+    let mut has_fe = false;
+    let mut has_fn = false;
+    let mut helm_scale: Option<f64> = None;
+    let mut ell_name = String::new();
 
+    // Формат «метка: значение» (Trimble DAM/CSD/DC, в т.ч. русские подписи).
     for line in text.lines() {
-        let l = line.to_lowercase();
-        let nums = numbers_in(line);
+        let low = line.to_lowercase();
+        let label = low
+            .split_once(':')
+            .map(|(k, _)| k.trim())
+            .or_else(|| low.split_once('\t').map(|(k, _)| k.trim()))
+            .unwrap_or(low.trim());
+        let nums = numbers_in(line.split_once(':').map(|(_, v)| v).unwrap_or(line));
         if nums.is_empty() {
             continue;
         }
-        if l.contains("central meridian")
-            || l.contains("longitude of origin")
-            || l.contains("осевой меридиан")
-            || l.contains("lon_0")
-            || l.contains("cm ")
-        {
-            // Три числа -> запись в ГМС (30° 57' 00.00"), одно малое -> радианы.
-            let is_dms = nums.len() >= 2
-                && nums[0].abs() < 360.0
-                && nums[1].abs() < 60.0
-                && nums.get(2).map(|v| v.abs() < 60.0).unwrap_or(true);
-            if is_dms {
-                p.lon0_deg = parse_dms(&nums[..nums.len().min(3)]
-                    .iter()
-                    .map(|v| format!("{v}"))
-                    .collect::<Vec<_>>()
-                    .join(" "))
-                    .unwrap_or(nums[0]);
-            } else {
-                p.lon0_deg = as_degrees(nums[0]);
+        let dms = || -> Option<f64> {
+            if nums.len() >= 2 && nums[0].abs() < 360.0 && nums[1].abs() < 60.0 {
+                let sec = if nums.len() > 2 && nums[2].abs() < 60.0 { nums[2] } else { 0.0 };
+                let sign = if nums[0] < 0.0 { -1.0 } else { 1.0 };
+                return Some(sign * (nums[0].abs() + nums[1].abs() / 60.0 + sec.abs() / 3600.0));
             }
+            None
+        };
+        let is_l0 = label.contains("осевой меридиан")
+            || label.contains("central meridian")
+            || label.contains("longitude of origin")
+            || label.contains("lon_0")
+            || label.contains("долгота осевого");
+        let is_fn = label.contains("сдвиг на север")
+            || label.contains("ложный север")
+            || label.contains("false northing")
+            || label.contains("northing");
+        let is_fe = label.contains("сдвиг на восток")
+            || label.contains("ложный восток")
+            || label.contains("false easting")
+            || label.contains("easting");
+        let is_dx = label.contains("сдвиг по x") || label.contains("translation x") || label == "dx";
+        let is_dy = label.contains("сдвиг по y") || label.contains("translation y") || label == "dy";
+        let is_dz = label.contains("сдвиг по z") || label.contains("translation z") || label == "dz";
+        let is_wx = label.contains("разворот по x") || label.contains("rotation x") || label == "wx";
+        let is_wy = label.contains("разворот по y") || label.contains("rotation y") || label == "wy";
+        let is_wz = label.contains("разворот по z") || label.contains("rotation z") || label == "wz";
+        let is_helm_scale = label.contains("масштабный коэффициент")
+            || label.contains("scale factor ppm")
+            || label.contains("ppm");
+        let is_k0 = !is_helm_scale
+            && (label == "масштаб" || label.contains("масштаб:") || label.contains("scale factor"));
+
+        if is_l0 {
+            p.lon0_deg = dms().unwrap_or_else(|| as_degrees(nums[0]));
             has_l0 = true;
-        } else if l.contains("false easting") || l.contains("easting") || l.contains("x_0") {
-            p.false_easting = nums[0];
-        } else if l.contains("false northing") || l.contains("northing") || l.contains("y_0") {
+        } else if is_fn {
             p.false_northing = nums[0];
-        } else if l.contains("scale factor") || l.contains("k0") || l.contains("k_0") {
-            if nums[0] > 0.5 && nums[0] < 2.0 {
-                p.k0 = nums[0];
-            }
-        } else if l.contains("semi-major") || l.contains("semi major") || l.contains("полуось") {
+            has_fn = true;
+        } else if is_fe {
+            p.false_easting = nums[0];
+            has_fe = true;
+        } else if is_dx {
+            p.helmert.dx = nums[0];
+        } else if is_dy {
+            p.helmert.dy = nums[0];
+        } else if is_dz {
+            p.helmert.dz = nums[0];
+        } else if is_wx {
+            p.helmert.wx = nums[0];
+        } else if is_wy {
+            p.helmert.wy = nums[0];
+        } else if is_wz {
+            p.helmert.wz = nums[0];
+        } else if is_helm_scale {
+            let v = nums[0];
+            helm_scale = Some(if v > 1.0 { (v - 1.0) * 1_000_000.0 } else { v });
+        } else if is_k0 && nums[0] > 0.5 && nums[0] < 2.0 {
+            p.k0 = nums[0];
+        } else if label.contains("большая полуось") || label.contains("semi-major") || label.contains("semi major") {
             a = Some(nums[0]);
-        } else if l.contains("inverse flattening") || l.contains("1/f") || l.contains("сжатие") {
+        } else if label.contains("сжатие") || label.contains("1/f") || label.contains("inverse flattening") {
             inv_f = Some(nums[0]);
-        } else if l.contains("translation") || l.contains("сдвиг") || l.trim_start().starts_with("dx") {
-            tr.extend(nums.iter().copied());
-        } else if l.contains("rotation") || l.contains("поворот") || l.trim_start().starts_with("wx") {
-            rot.extend(nums.iter().copied());
+        } else if label.contains("эллипсоид") || label.contains("ellipsoid") || label.contains("datum") {
+            ell_name = line.to_lowercase();
         }
     }
 
-    let all = numbers_in(text);
     if !has_l0 {
-        // DAM/CSD: осевой меридиан записан в РАДИАНАХ (0.540179403492245 -> 30.95°),
-        // сразу за ним идут False Northing и False Easting.
+        let all = numbers_in(text);
+        // DAM/CSD: меридиан в радианах, сразу за ним False Northing и False Easting.
         for i in 0..all.len().saturating_sub(2) {
             let v = all[i];
             if v.abs() > 0.05 && v.abs() < 3.2 {
@@ -739,72 +772,54 @@ fn parse_trimble(text: &str, path: &std::path::Path) -> Result<CustomCrs, String
                     .collect();
                 if big.len() >= 2 {
                     p.lon0_deg = as_degrees(v);
-                    p.false_northing = big[0];
-                    p.false_easting = big[1];
+                    if !has_fn {
+                        p.false_northing = big[0];
+                    }
+                    if !has_fe {
+                        p.false_easting = big[1];
+                    }
                     has_l0 = true;
                     break;
                 }
             }
         }
     }
-    if !has_l0 && (p.false_easting == 0.0 || p.false_northing == 0.0) {
-        let big: Vec<f64> = all
-            .iter()
-            .copied()
-            .filter(|v| v.abs() > 100_000.0 && v.abs() < 20_000_000.0)
-            .collect();
-        if big.len() >= 2 {
-            p.false_northing = big[0];
-            p.false_easting = big[1];
-        }
+    if let Some(m) = helm_scale {
+        p.helmert.m = m;
     }
-    if tr.len() < 3 {
-        let small: Vec<f64> = all
-            .iter()
-            .copied()
-            .filter(|v| v.abs() > 1.0 && v.abs() < 1000.0)
-            .collect();
-        if small.len() >= 3 {
-            tr = small[..3].to_vec();
-        }
-    }
-    if rot.len() < 3 {
-        let tiny: Vec<f64> = all
-            .iter()
-            .copied()
-            .filter(|v| v.abs() > 1e-6 && v.abs() < 10.0)
-            .collect();
-        if tiny.len() >= 3 {
-            rot = tiny[..3].to_vec();
-        }
-    }
-    for v in &all {
-        if *v > 0.999_99 && *v < 1.001 && (*v - 1.0).abs() > 1e-9 {
-            hscale = Some(*v);
-        }
+    // «Параметры ИГД: Из WGS» — параметры заданы в направлении WGS -> СК,
+    // а приложение применяет их как СК -> WGS, поэтому знак меняем.
+    let low_all = text.to_lowercase();
+    if low_all.contains("из wgs")
+        || low_all.contains("from wgs")
+        || low_all.contains("wgs->")
+        || low_all.contains("wgs →")
+    {
+        p.helmert = Helmert {
+            dx: -p.helmert.dx,
+            dy: -p.helmert.dy,
+            dz: -p.helmert.dz,
+            wx: -p.helmert.wx,
+            wy: -p.helmert.wy,
+            wz: -p.helmert.wz,
+            m: -p.helmert.m,
+        };
     }
     if a.is_none() {
-        a = all.iter().copied().find(|v| (*v - 6_378_245.0).abs() < 300.0 || (*v - 6_378_137.0).abs() < 300.0);
+        a = numbers_in(text)
+            .into_iter()
+            .find(|v| (*v - 6_378_245.0).abs() < 300.0 || (*v - 6_378_137.0).abs() < 300.0);
     }
     if inv_f.is_none() {
-        inv_f = all.iter().copied().find(|v| *v > 290.0 && *v < 310.0);
+        inv_f = numbers_in(text).into_iter().find(|v| *v > 290.0 && *v < 310.0);
     }
-    p.ellipsoid = ellipsoid_for(a);
-    if tr.len() >= 3 {
-        p.helmert.dx = tr[0];
-        p.helmert.dy = tr[1];
-        p.helmert.dz = tr[2];
-    }
-    if rot.len() >= 3 {
-        p.helmert.wx = rot[0];
-        p.helmert.wy = rot[1];
-        p.helmert.wz = rot[2];
-    }
-    if let Some(sc) = hscale {
-        p.helmert.m = (sc - 1.0) * 1_000_000.0;
-    }
+    p.ellipsoid = if ell_name.contains("гск") {
+        Ellipsoid::Gsk2011
+    } else {
+        ellipsoid_for(a)
+    };
     let _ = inv_f;
-    if !has_l0 && p.false_easting == 0.0 && p.false_northing == 0.0 {
+    if !has_l0 && !has_fe && !has_fn {
         return Err("Не удалось распознать параметры СК в файле".to_string());
     }
     Ok(CustomCrs {

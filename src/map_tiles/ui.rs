@@ -147,14 +147,27 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     ui.horizontal(|ui| {
                         ui.label("Поправка FE/FN, м:");
                         ui.add(egui::DragValue::new(&mut map.fe_extra).speed(1000.0).prefix("FE "));
-                        ui.add(egui::DragValue::new(&mut map.fn_extra).speed(1000.0).prefix("FN "));
+                        if ui
+                            .add(egui::DragValue::new(&mut map.fn_extra).speed(1000.0).prefix("FN "))
+                            .changed()
+                        {
+                            map.fn_manual = true;
+                        }
                     });
-                    if ui.button("FN −6 000 000").clicked() {
-                        map.fn_extra = -6_000_000.0;
-                    }
-                    if ui.button("FN −7 000 000").clicked() {
-                        map.fn_extra = -7_000_000.0;
-                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("FN −6 000 000").clicked() {
+                            map.fn_extra = -6_000_000.0;
+                            map.fn_manual = true;
+                        }
+                        if ui.button("FN −7 000 000").clicked() {
+                            map.fn_extra = -7_000_000.0;
+                            map.fn_manual = true;
+                        }
+                        if ui.button("Авто FN").clicked() {
+                            map.fn_extra = 0.0;
+                            map.fn_manual = false;
+                        }
+                    });
                     ui.label(
                         egui::RichText::new(format!(
                             "Справочник: {} записей (МСК-01..92, зоны, СК-63) · найдено {}",
@@ -433,6 +446,28 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         map.swap_xy = !(cx.abs() < 3.0e6 && cy.abs() > 3.0e6);
     }
 
+    // Автоподбор False Northing: у местных СК север часто записан без префикса
+    // (644 000 вместо 6 644 000). Если центр уехал вне России — пробуем варианты.
+    if !map.fn_manual && map.crs_kind != CrsKind::Custom {
+        let cx = (mn.x + mx.x) * 0.5;
+        let cy = (mn.y + mx.y) * 0.5;
+        let in_ru = |la: f64, lo: f64| (41.0..=82.0).contains(&la) && (19.0..=191.0).contains(&lo);
+        let (la0, lo0) = map.xy_to_latlon(cx, cy);
+        if !in_ru(la0, lo0) {
+            let base = map.fn_extra;
+            for cand in [-6_000_000.0, -7_000_000.0, 6_000_000.0, 7_000_000.0, -6_500_000.0, -7_500_000.0] {
+                map.fn_extra = base + cand;
+                let (la, lo) = map.xy_to_latlon(cx, cy);
+                if in_ru(la, lo) {
+                    break;
+                }
+            }
+            if !in_ru(map.xy_to_latlon(cx, cy).0, map.xy_to_latlon(cx, cy).1) {
+                map.fn_extra = base;
+            }
+        }
+    }
+
     // Только 4 угла габаритной коробки (f64) -> WGS84 -> Web Mercator.
     let mut m_min = (f64::INFINITY, f64::INFINITY);
     let mut m_max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -444,6 +479,10 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         m_max.0 = m_max.0.max(mx_);
         m_max.1 = m_max.1.max(my_);
     }
+    // Запас 500 м по периметру, чтобы подложка «коробом» выходила за облако.
+    const MARGIN_M: f64 = 500.0;
+    let mut m_min = (m_min.0 - MARGIN_M, m_min.1 - MARGIN_M);
+    let mut m_max = (m_max.0 + MARGIN_M, m_max.1 + MARGIN_M);
     m_min.0 += map.offset_east;
     m_max.0 += map.offset_east;
     m_min.1 += map.offset_north;
@@ -549,7 +588,7 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
 
     // Отрисовка: подложка под панелями интерфейса.
     let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Middle,
+        egui::Order::Background,
         egui::Id::new("map_tiles_layer"),
     ));
     let painter = painter.with_clip_rect(rect);

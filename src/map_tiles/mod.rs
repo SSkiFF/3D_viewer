@@ -163,6 +163,8 @@ pub struct MapState {
     pub fe_extra: f64,
     pub fn_extra: f64,
     /// Ввод осевого меридиана в градусах-минутах-секундах.
+    /// Пользователь задал FN вручную — авто-подбор отключён.
+    pub fn_manual: bool,
     pub lon_dms: bool,
     pub lon_dms_text: String,
 }
@@ -172,7 +174,7 @@ impl MapState {
         Self {
             source: MapSource::Off,
             open: false,
-            opacity: 0.85,
+            opacity: 0.6,
             z_height: 0.0,
             auto_z: true,
             crs_kind: CrsKind::Msk,
@@ -207,6 +209,7 @@ impl MapState {
             msk_search: String::new(),
             fe_extra: 0.0,
             fn_extra: 0.0,
+            fn_manual: false,
             lon_dms: false,
             lon_dms_text: String::new(),
         }
