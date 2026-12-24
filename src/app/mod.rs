@@ -694,6 +694,19 @@ impl App {
             std::collections::HashSet::new()
         };
         let highlight = [1.0, 0.55, 0.0];
+        let fix = c.cad_fix;
+        let cx = (c.bounds_min.x + c.bounds_max.x) * 0.5;
+        let cy = (c.bounds_min.y + c.bounds_max.y) * 0.5;
+        let (fs, fc) = fix[3].to_radians().sin_cos();
+        let fix_pt = |p: [f32; 3]| -> [f32; 3] {
+            let x = p[0] - cx;
+            let y = p[1] - cy;
+            [
+                x * fc - y * fs + cx + fix[0],
+                x * fs + y * fc + cy + fix[1],
+                p[2] + fix[2],
+            ]
+        };
         let mut out: Vec<crate::data::point_cloud::CadLine> = c.lines.iter().enumerate()
             .filter(|(k, _)| {
                 let layer = c.line_layers.get(*k).copied().unwrap_or(0) as usize;
@@ -702,6 +715,10 @@ impl App {
             .map(|(k, l)| {
                 let mut line = *l;
                 if selected.contains(&k) { line.color = highlight; }
+                if fix != [0.0; 4] {
+                    line.start = fix_pt(line.start);
+                    line.end = fix_pt(line.end);
+                }
                 line
             })
             .collect();
@@ -814,6 +831,39 @@ impl App {
             }
         }
         Self::rebase_cloud(&mut cloud, offset);
+        // Классическая нестыковка МСК: в одном файле Y = 6 644 000, в другом 644 000.
+        // Если чертёж ушёл от сцены на ~6 млн (или 7.5 млн) — возвращаем на место.
+        if cloud.is_cad && !cloud.lines.is_empty() {
+            let ctr = cloud.center();
+            let mut corr = [0.0f32; 3];
+            let mut need = false;
+            for k in 0..2 {
+                let d = ctr[k] as f64;
+                if d.abs() > 2.0e6 {
+                    let snapped = (d / 6.0e6).round() * 6.0e6;
+                    if (d - snapped).abs() < 1.5e6 {
+                        corr[k] = -snapped as f32;
+                        need = true;
+                    }
+                }
+            }
+            if need {
+                for l in &mut cloud.lines {
+                    l.start[0] += corr[0];
+                    l.end[0] += corr[0];
+                    l.start[1] += corr[1];
+                    l.end[1] += corr[1];
+                    l.start[2] += corr[2];
+                    l.end[2] += corr[2];
+                }
+                for t in &mut cloud.texts {
+                    t.position[0] += corr[0];
+                    t.position[1] += corr[1];
+                    t.position[2] += corr[2];
+                }
+                cloud.recalc_bounds();
+            }
+        }
         let c = cloud.center();
         let s = cloud.size().length().max(1.0);
         {

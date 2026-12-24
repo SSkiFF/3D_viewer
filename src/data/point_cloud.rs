@@ -65,6 +65,8 @@ pub struct PointCloud {
     pub cad_auto_z: bool,
     /// Объект загружен из DWG/DXF (векторный чертёж)
     pub is_cad: bool,
+    /// Ручная юстировка чертежа: dX, dY, dZ (м) и поворот вокруг Z (градусы).
+    pub cad_fix: [f32; 4],
     /// Полное число точек в исходном файле (до прореживания); 0 — неизвестно.
     pub source_total_points: usize,
 }
@@ -85,6 +87,7 @@ impl PointCloud {
             text_layers: Vec::new(),
             cad_auto_z: false,
             is_cad: false,
+            cad_fix: [0.0; 4],
             source_total_points: 0,
         }
     }

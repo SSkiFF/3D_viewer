@@ -180,6 +180,32 @@ if shape_changed { self.rebuild_display(); }
                     if ui.button("Изменить...").clicked() { self.show_shift_dialog = true; }
                     ui.separator();
 
+                    if self.clouds.get(self.active).map(|c| c.is_cad).unwrap_or(false) {
+                        ui.label(egui::RichText::new("Юстировка чертежа DWG/DXF").strong());
+                        let mut fix = self.clouds[self.active].cad_fix;
+                        let mut changed = false;
+                        ui.horizontal(|ui| {
+                            changed |= ui.add(egui::DragValue::new(&mut fix[0]).speed(0.05).prefix("X ")).changed();
+                            changed |= ui.add(egui::DragValue::new(&mut fix[1]).speed(0.05).prefix("Y ")).changed();
+                            changed |= ui.add(egui::DragValue::new(&mut fix[2]).speed(0.05).prefix("Z ")).changed();
+                        });
+                        changed |= ui
+                            .add(egui::Slider::new(&mut fix[3], -180.0..=180.0).text("поворот, °"))
+                            .changed();
+                        if changed {
+                            self.clouds[self.active].cad_fix = fix;
+                            if let Some(f) = self.full.get_mut(self.active) { f.cad_fix = fix; }
+                            self.cad_lines_dirty = true;
+                        }
+                        if ui.button("↺ Сбросить юстировку").clicked() {
+                            self.clouds[self.active].cad_fix = [0.0; 4];
+                            if let Some(f) = self.full.get_mut(self.active) { f.cad_fix = [0.0; 4]; }
+                            self.cad_lines_dirty = true;
+                        }
+                        ui.label(egui::RichText::new("Сдвиг/поворот применяются к чертежу поверх облака").weak());
+                        ui.separator();
+                    }
+
                     ui.label(egui::RichText::new("Габариты (глобальные координаты)").strong());
                     let g = |v: Vec3| [v.x as f64 + offset[0], v.y as f64 + offset[1], v.z as f64 + offset[2]];
                     let mn = g(bmin);
