@@ -120,10 +120,6 @@ self.exit_prompt_modal(ctx);
 crate::file_browser::show(ctx, self);
 return;
 }
-    // Оверлеи 3D (координаты, подписи чертежа, прицел) рисуем ДО панелей:
-    // так панели всегда перекрывают подписи, а не наоборот.
-    crate::app::ui_overlays::draw_overlays(self, ctx);
-
     egui::TopBottomPanel::top("top").show(ctx, |ui| {
         // Крупный читаемый шрифт меню.
         ui.style_mut().spacing.button_padding = egui::vec2(10.0, 6.0);
@@ -995,6 +991,9 @@ crate::app::help::show_full(self, ctx);
 crate::app::georef::show(self, ctx);
 self.license_show(ctx);
 self.exit_prompt_modal(ctx);
+    // Панели уже разложены, поэтому available_rect() — это область 3D-вида,
+    // а не всё окно. Оверлеи остаются на слое Background и не перекрывают панели.
+    crate::app::ui_overlays::draw_overlays(self, ctx);
 crate::file_browser::show(ctx, self);
 }
 }

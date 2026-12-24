@@ -1394,7 +1394,7 @@ impl App {
     }
 
     pub fn camera_distance_for_scale(&self) -> f32 {
-        self.view_proj[3][3].abs().max(0.001)
+        self.camera_distance.max(0.001)
     }
 
     /// Запускает фоновую STL-задачу с общим прогрессом/отменой.

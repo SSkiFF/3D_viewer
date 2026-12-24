@@ -1,10 +1,12 @@
 use super::*;
 
 /// Масштабная линейка: автоматически выбирает единицы (мм/см/м/км)
-fn draw_scale_bar(ctx: &egui::Context, camera_distance: f32) {
-    let sr = ctx.available_rect();
+fn draw_scale_bar(ctx: &egui::Context, view: egui::Rect, camera_distance: f32) {
+    let sr = view;
     let bar_screen_px = 120.0f32;
-    let meters_per_px = camera_distance / sr.width().max(1.0);
+    // Видимая высота сцены при перспективе 45° (та же формула, что для подписей CAD).
+    let world_height = 2.0 * camera_distance * (45.0f32.to_radians() * 0.5).tan();
+    let meters_per_px = world_height / sr.height().max(1.0);
     let bar_meters = bar_screen_px * meters_per_px;
     if !bar_meters.is_finite() || bar_meters <= 0.0 { return; }
     let exp10 = (bar_meters.log10().floor()) as i32;
@@ -258,6 +260,6 @@ pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
 
     // 5. Масштабная линейка (правый нижний угол 3D-вида)
     if !modal_open {
-        draw_scale_bar(ctx, app.camera_distance_for_scale());
+        draw_scale_bar(ctx, clip, app.camera_distance_for_scale());
     }
 }
