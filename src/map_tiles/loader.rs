@@ -62,6 +62,12 @@ impl TileLoader {
         }
         out
     }
+
+    /// Отбрасывает все уже пришедшие, но не забранные тайлы: после «Выкл»
+    /// запоздавшие загрузки не должны возвращать подложку на сцену.
+    pub fn discard(&mut self) {
+        while self.rx.try_recv().is_ok() {}
+    }
 }
 
 fn download(url: &str) -> Result<Vec<u8>, String> {

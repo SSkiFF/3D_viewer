@@ -135,6 +135,8 @@ pub struct RenderState {
     map_quads: Vec<(u64, [[f32; 3]; 4])>,
     map_vbuf: Option<(Buffer, u32)>,
     map_epoch: u64,
+    /// Подложка включена (источник не «Выкл»): проход тайлов пропускается.
+    map_enabled: bool,
     uniform_buffer: Buffer,
     uniform_bind_group: BindGroup,
     depth_texture: Texture,
@@ -423,6 +425,7 @@ impl RenderState {
             map_quads: Vec::new(),
             map_vbuf: None,
             map_epoch: u64::MAX,
+            map_enabled: true,
             uniform_buffer, uniform_bind_group, depth_texture,
             tiles: Vec::new(), plans: Vec::new(), cursors: Vec::new(),
             budget: 6_000_000.0f32.min(display_limit()),
@@ -699,8 +702,27 @@ impl RenderState {
     pub fn map_epoch(&mut self, epoch: u64) {
         if epoch != self.map_epoch {
             self.map_epoch = epoch;
-            self.map_texs.clear();
+            self.clear_map();
         }
+    }
+
+    /// Включение/выключение подложки. При «Выкл» активные GPU-тайлы и bind
+    /// groups сразу освобождаются, проход отрисовки тайлов пропускается.
+    pub fn set_map_enabled(&mut self, on: bool) {
+        if self.map_enabled == on {
+            return;
+        }
+        self.map_enabled = on;
+        if !on {
+            self.clear_map();
+        }
+    }
+
+    /// Сброс всех GPU-ресурсов подложки (текстуры, bind groups, вершины квадов).
+    pub fn clear_map(&mut self) {
+        self.map_texs.clear();
+        self.map_quads.clear();
+        self.map_vbuf = None;
     }
 
     /// Загрузка тайла карты в GPU-текстуру.
@@ -760,6 +782,12 @@ impl RenderState {
 
     /// Список квадов подложки (ключ тайла + 4 угла в координатах сцены).
     pub fn set_map_quads(&mut self, quads: &[(u64, [[f32; 3]; 4])]) {
+        if !self.map_enabled {
+            if !self.map_quads.is_empty() || self.map_vbuf.is_some() {
+                self.clear_map();
+            }
+            return;
+        }
         let same = self.map_quads.len() == quads.len()
             && self
                 .map_quads
@@ -884,9 +912,9 @@ impl RenderState {
                 }),
                 occlusion_query_set: None, timestamp_writes: None,
             });
-            // Подложка карты — «земля» под облаком.
-            if let Some((buf, n)) = &self.map_vbuf {
-                if !self.map_quads.is_empty() {
+            // Подложка карты — «земля» под облаком. При «Выкл» проход пропускается.
+            if self.map_enabled && !self.map_quads.is_empty() {
+                if let Some((buf, n)) = &self.map_vbuf {
                     rp.set_pipeline(&self.map_pipeline);
                     rp.set_bind_group(0, &self.uniform_bind_group, &[]);
                     rp.set_vertex_buffer(0, buf.slice(..));

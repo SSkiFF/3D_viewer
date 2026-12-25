@@ -37,6 +37,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .collapsible(true)
         .resizable(true)
         .default_width(420.0)
+        // Ниже верхней панели инструментов и правее окна привязки по точкам.
+        .default_pos([460.0, 96.0])
+        // Непрозрачный фон: карта и кнопки тулбара не просвечивают сквозь текст.
+        .frame(egui::Frame::window(&ctx.style()).fill(egui::Color32::from_rgb(28, 31, 38)))
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Источник:");
@@ -47,20 +51,20 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         changed = true;
                     }
                 }
-                if changed && map.source != MapSource::Off {
-                    map.graveyard.extend(map.textures.drain().map(|(_, h)| h));
-                    map.loaded.clear();
-                    map.gpu_quads.clear();
-                    map.gpu_epoch += 1;
-                    map.pending.clear();
-                    map.failed.clear();
+                if changed {
+                    // Любая смена источника, включая «Выкл», гасит старые тайлы
+                    // сразу: текстуры, GPU-квады и очередь загрузок. Дисковый
+                    // кэш при этом сохраняется.
+                    map.reset_tiles();
                     map.warn = None;
                     // При включении подложки сразу подтягиваем её к низу облака.
-                    if map.auto_z {
+                    if map.source != MapSource::Off && map.auto_z {
                         if let Some(z) = bottom_z {
                             map.z_height = z as f32;
                         }
                     }
+                    // Мгновенная перерисовка сцены без подложки.
+                    ctx.request_repaint();
                 }
             });
             ui.add(egui::Slider::new(&mut map.opacity, 0.0..=1.0).text("Прозрачность"));
@@ -456,7 +460,24 @@ fn tile_uid(k: &TileKey) -> u64 {
 }
 
 pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
-    if app.map.source == MapSource::Off {
+    if !app.map.is_on() {
+        // «Выкл»: подложка гаснет сразу — освобождаем текстуры, GPU-квады и
+        // очередь загрузок, запоздавшие ответы канала mpsc отбрасываем.
+        let map = &mut app.map;
+        // Текстуры, освобождённые в прошлом кадре, удаляем сейчас.
+        map.graveyard.clear();
+        let had = !map.gpu_quads.is_empty()
+            || !map.gpu_tiles.is_empty()
+            || !map.loaded.is_empty()
+            || !map.textures.is_empty()
+            || !map.pending.is_empty();
+        if had {
+            map.reset_tiles();
+            ctx.request_repaint();
+        } else {
+            // Запоздавшие ответы фоновых загрузок не возвращают подложку.
+            map.loader.discard();
+        }
         return;
     }
     let Some(view) = app.map_view else { return };

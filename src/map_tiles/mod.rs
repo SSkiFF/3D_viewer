@@ -113,6 +113,8 @@ impl CrsKind {
 /// Состояние подложки карты.
 pub struct MapState {
     pub source: MapSource,
+    /// Подложка разрешена (источник не «Выкл»): рендер полностью пропускается.
+    pub enabled: bool,
     pub open: bool,
     pub opacity: f32,
     /// Высота плоскости подложки, м (в реальных координатах).
@@ -187,6 +189,7 @@ impl MapState {
     pub fn new() -> Self {
         Self {
             source: MapSource::Off,
+            enabled: true,
             open: false,
             opacity: 0.6,
             graveyard: Vec::new(),
@@ -233,6 +236,26 @@ impl MapState {
             lon_dms: false,
             lon_dms_text: String::new(),
         }
+    }
+
+    /// Подложку нужно рисовать: источник выбран и не «Выкл».
+    pub fn is_on(&self) -> bool {
+        self.enabled && self.source != MapSource::Off
+    }
+
+    /// Полный сброс тайлов подложки в памяти приложения: текстуры, GPU-квады и
+    /// очередь загрузок. Дисковый кэш (`dirs::cache_dir()`) не трогаем.
+    pub fn reset_tiles(&mut self) {
+        self.graveyard.extend(self.textures.drain().map(|(_, h)| h));
+        self.loaded.clear();
+        self.gpu_quads.clear();
+        self.gpu_tiles.clear();
+        self.pending.clear();
+        self.failed.clear();
+        self.loader.discard();
+        self.gpu_epoch = self.gpu_epoch.wrapping_add(1);
+        self.tiles_failed = 0;
+        self.last_error = None;
     }
 
     /// Активная проекция.
