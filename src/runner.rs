@@ -1297,6 +1297,14 @@ impl ApplicationHandler for State {
                     }
                     let map_vp = self.camera.build_view_projection_matrix().to_cols_array_2d();
                     self.app.map_view = Some(crate::map_tiles::MapView { vp: map_vp });
+                    // Центр взгляда камеры в реальных координатах: по нему окно
+                    // подгрузки тайлов на высоких зумах скользит за камерой.
+                    let off = self.app.real_offset();
+                    let t = self.camera.target;
+                    if t.x.is_finite() && t.y.is_finite() {
+                        self.app.map.view_center =
+                            Some((t.x as f64 + off[0], t.y as f64 + off[1]));
+                    }
                     self.app.ui(ctx);
                     if !self.app.is_mobile {
                         self.app.properties_panel(ctx);
@@ -1336,7 +1344,7 @@ impl ApplicationHandler for State {
                 if let Some(rs) = &mut self.render_state {
                     // Подложка карты: при «Выкл» проход отрисовки пропускается,
                     // GPU-тайлы освобождаются, запоздавшие загрузки отбрасываются.
-                    let map_on = self.app.map.is_on();
+                    let map_on = self.app.map.is_on() || self.app.map.pkk;
                     rs.map_epoch(self.app.map.gpu_epoch);
                     rs.set_map_enabled(map_on);
                     if map_on {

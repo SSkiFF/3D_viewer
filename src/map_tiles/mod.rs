@@ -317,8 +317,8 @@ pub struct MapState {
     pub loaded: std::collections::HashSet<TileKey>,
     /// Подложка рисуется в 3D-проходе (под облаком), а не в egui.
     pub gpu: bool,
-    /// Квады подложки для GPU: (ключ тайла, 4 угла в координатах сцены).
-    pub gpu_quads: Vec<(u64, [[f32; 3]; 4])>,
+    /// Квады подложки для GPU: (ключ тайла, 4 угла в координатах сцены, альфа).
+    pub gpu_quads: Vec<(u64, [[f32; 3]; 4], f32)>,
     /// Новые тайлы для загрузки в GPU: (ключ, ширина, высота, RGBA).
     pub gpu_tiles: Vec<(u64, u32, u32, Vec<u8>)>,
     /// Поколение тайлов: при смене источника старые GPU-текстуры сбрасываются.
@@ -328,6 +328,8 @@ pub struct MapState {
     pub pkk_layer: PkkLayer,
     /// Текущий ID слоя НСПД (может быть введён вручную).
     pub pkk_layer_id: u32,
+    /// Пользовательский шаблон URL WMS НСПД (пусто — встроенный `NSPD_WMS_TEMPLATE`).
+    pub nspd_template: String,
     /// Авто-подбор зума тайлов по размеру области.
     pub zoom_auto: bool,
     /// Ручной уровень детализации (Z), когда авто-зум выключен.
@@ -372,6 +374,9 @@ pub struct MapState {
     pub tiles_failed: usize,
     /// Уровень детализации, выбранный для текущего вида.
     pub last_zoom: u8,
+    /// Центр взгляда камеры в реальных координатах (X, Y) — окно подгрузки
+    /// тайлов на высоких зумах скользит за камерой.
+    pub view_center: Option<(f64, f64)>,
     /// Центр подложки в WGS84 (lat, lon).
     pub center: Option<(f64, f64)>,
     /// Тайлы, загрузка которых уже провалилась (не долбим сеть повторно).
@@ -408,6 +413,7 @@ impl MapState {
             pkk: false,
             pkk_layer: PkkLayer::Parcels,
             pkk_layer_id: PkkLayer::Parcels.nspd_id(),
+            nspd_template: String::new(),
             zoom_auto: true,
             zoom_manual: 18,
             pkk_opacity: 0.75,
@@ -458,6 +464,7 @@ impl MapState {
             tiles_loaded: 0,
             tiles_failed: 0,
             last_zoom: 0,
+            view_center: None,
             center: None,
             failed: HashSet::new(),
             warn: None,
@@ -494,6 +501,13 @@ impl MapState {
         self.label_pending.clear();
         self.label_failed.clear();
         self.first_url = None;
+        // GPU-текстуры оверлея НСПД сбрасываются вместе с поколением, поэтому
+        // тайлы перезапрашиваются (мгновенно из дискового кэша).
+        self.pkk_textures.clear();
+        self.pkk_loaded.clear();
+        self.pkk_pending.clear();
+        self.pkk_failed.clear();
+        self.pkk_error = None;
     }
 
     /// Сброс оверлея ПКК (смена слоя / включение-выключение).
@@ -503,6 +517,21 @@ impl MapState {
         self.pkk_pending.clear();
         self.pkk_failed.clear();
         self.pkk_error = None;
+    }
+
+    /// Шаблон WMS слоя НСПД: пользовательский или встроенный.
+    pub fn nspd_template(&self) -> &str {
+        let t = self.nspd_template.trim();
+        if t.is_empty() {
+            NSPD_WMS_TEMPLATE
+        } else {
+            t
+        }
+    }
+
+    /// URL тайла НСПД для активного слоя и шаблона.
+    pub fn nspd_url(&self, z: u8, x: u32, y: u32) -> String {
+        nspd_tile_url_tpl(self.nspd_template(), self.pkk_layer_id, z, x, y)
     }
 
     /// Примерное разрешение подложки на выбранном зуме, м/пиксель
@@ -629,16 +658,38 @@ pub fn nspd_dir(layer_id: u32) -> &'static str {
     }
 }
 
-/// URL прозрачного тайла НСПД Росреестра: WMS 1.3.0, EPSG:3857, PNG.
+/// Максимальный зум WMS НСПД: глубже портал отдаёт пустые тайлы/ошибку.
+pub const NSPD_MAX_ZOOM: u8 = 18;
+
+/// Шаблон URL тайла НСПД по умолчанию: WMS 1.1.1, EPSG:3857, прозрачный PNG.
 ///
 /// `BBOX` передаётся в порядке min_x, min_y, max_x, max_y (метры EPSG:3857).
 /// Без заголовка `Referer: https://nspd.gov.ru/map` сервер отклоняет запрос.
-pub fn nspd_tile_url(layer_id: u32, z: u8, x: u32, y: u32) -> String {
+pub const NSPD_WMS_TEMPLATE: &str = "https://nspd.gov.ru/api/aeggis/v3/{layer}/wms?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&FORMAT=image/png&TRANSPARENT=true&LAYERS={layer}&STYLES=&SRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX={min_x},{min_y},{max_x},{max_y}";
+
+/// URL тайла НСПД по шаблону (пользовательский шаблон может быть любым).
+///
+/// Подстановки: `{layer}` / `{layer_id}`, `{z}`, `{x}`, `{y}`, `{min_x}`,
+/// `{min_y}`, `{max_x}`, `{max_y}`, `{bbox}`.
+pub fn nspd_tile_url_tpl(template: &str, layer_id: u32, z: u8, x: u32, y: u32) -> String {
     let (min_x, min_y, max_x, max_y) = tile_mercator_bounds(z, x, y);
-    format!(
-        "https://nspd.gov.ru/api/aeggis/v3/{}/wms?REQUEST=GetMap&SERVICE=WMS&VERSION=1.3.0&FORMAT=image/png&TRANSPARENT=true&CRS=EPSG:3857&STYLES=&WIDTH=256&HEIGHT=256&BBOX={:.3},{:.3},{:.3},{:.3}",
-        layer_id, min_x, min_y, max_x, max_y
-    )
+    let tpl = if template.trim().is_empty() { NSPD_WMS_TEMPLATE } else { template.trim() };
+    let bbox = format!("{min_x:.3},{min_y:.3},{max_x:.3},{max_y:.3}");
+    tpl.replace("{layer}", &layer_id.to_string())
+        .replace("{layer_id}", &layer_id.to_string())
+        .replace("{z}", &z.to_string())
+        .replace("{x}", &x.to_string())
+        .replace("{y}", &y.to_string())
+        .replace("{min_x}", &format!("{min_x:.3}"))
+        .replace("{min_y}", &format!("{min_y:.3}"))
+        .replace("{max_x}", &format!("{max_x:.3}"))
+        .replace("{max_y}", &format!("{max_y:.3}"))
+        .replace("{bbox}", &bbox)
+}
+
+/// URL прозрачного тайла НСПД Росреестра по встроенному шаблону.
+pub fn nspd_tile_url(layer_id: u32, z: u8, x: u32, y: u32) -> String {
+    nspd_tile_url_tpl(NSPD_WMS_TEMPLATE, layer_id, z, x, y)
 }
 
 /// Номер тайла по долготе/широте.

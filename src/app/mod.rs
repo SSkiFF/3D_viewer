@@ -1298,6 +1298,10 @@ impl App {
         self.clouds.push(cloud);
         self.visible.push(true);
         self.active = self.clouds.len() - 1;
+        // Новый объект (КПТ/чертёж) — сразу перестраиваем GPU-буфер линий,
+        // иначе плоские CAD-полилинии не попадают в сцену до правки слоя.
+        self.cad_lines_dirty = true;
+        self.plan_lines_dirty = true;
         self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
         self.class_visible = [true; 8];
         self.auto_align_cad_z();

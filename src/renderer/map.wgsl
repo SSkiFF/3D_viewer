@@ -19,17 +19,22 @@ struct Uniforms {
 struct MapOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) alpha: f32,
 };
 
 @vertex
-fn vs_map(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>) -> MapOut {
+fn vs_map(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) alpha: f32) -> MapOut {
     var o: MapOut;
     o.clip = u.view_proj * vec4<f32>(pos, 1.0);
     o.uv = uv;
+    o.alpha = alpha;
     return o;
 }
 
 @fragment
 fn fs_map(in: MapOut) -> @location(0) vec4<f32> {
-    return textureSample(tile_tex, tile_sampler, in.uv);
+    // Прозрачность тайла (альфа PNG НСПД) умножается на прозрачность слоя.
+    var c = textureSample(tile_tex, tile_sampler, in.uv);
+    c.a = c.a * in.alpha;
+    return c;
 }

@@ -520,7 +520,54 @@ if any_changed {
 self.apply_tree_removal();
 ui.separator();
 ui.label(egui::RichText::new("Подложки карт").strong());
-if self.map.instances.is_empty() {
+// Активная подложка и слой НСПД регистрируются в дереве автоматически:
+// видимость, приближение к габаритам сцены и удаление — как у подложек сцены.
+if self.map.source != crate::map_tiles::MapSource::Off {
+    let mut vis = self.map.enabled;
+    ui.horizontal(|ui| {
+        if ui
+            .checkbox(&mut vis, "")
+            .on_hover_text("Показать/скрыть подложку карты")
+            .changed()
+        {
+            self.map.enabled = vis;
+        }
+        ui.label(format!("🗺 Подложка: {}", self.map.source.label()));
+        if ui
+            .small_button("🔍 К подложке")
+            .on_hover_text("Приблизиться к габаритам сцены с подложкой")
+            .clicked()
+        {
+            self.view_cmd = Some(ViewCmd::Fit);
+        }
+    });
+}
+if self.map.pkk {
+    let mut vis = self.map.pkk;
+    ui.horizontal(|ui| {
+        if ui
+            .checkbox(&mut vis, "")
+            .on_hover_text("Показать/скрыть слой НСПД Росреестра")
+            .changed()
+            && !vis
+        {
+            self.map.pkk = false;
+            self.map.reset_pkk();
+        }
+        ui.label(format!("🗺 НСПД Росреестр (слой {})", self.map.pkk_layer_id));
+        if ui
+            .small_button("🔍 К подложке")
+            .on_hover_text("Приблизиться к габаритам сцены со слоем НСПД")
+            .clicked()
+        {
+            self.view_cmd = Some(ViewCmd::Fit);
+        }
+    });
+}
+if self.map.instances.is_empty()
+    && self.map.source == crate::map_tiles::MapSource::Off
+    && !self.map.pkk
+{
     ui.label(egui::RichText::new("(нет — загрузите в окне «Подложка карты»)").weak());
 }
 let mut remove_inst: Option<usize> = None;

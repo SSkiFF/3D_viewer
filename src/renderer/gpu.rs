@@ -132,7 +132,7 @@ pub struct RenderState {
     map_pipeline: RenderPipeline,
     map_tex_bgl: BindGroupLayout,
     map_texs: std::collections::HashMap<u64, BindGroup>,
-    map_quads: Vec<(u64, [[f32; 3]; 4])>,
+    map_quads: Vec<(u64, [[f32; 3]; 4], f32)>,
     map_vbuf: Option<(Buffer, u32)>,
     map_epoch: u64,
     /// Подложка включена (источник не «Выкл»): проход тайлов пропускается.
@@ -378,11 +378,12 @@ impl RenderState {
                 entry_point: "vs_map",
                 compilation_options: PipelineCompilationOptions::default(),
                 buffers: &[VertexBufferLayout {
-                    array_stride: 20,
+                    array_stride: 24,
                     step_mode: VertexStepMode::Vertex,
                     attributes: &[
                         VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 },
                         VertexAttribute { offset: 12, shader_location: 1, format: VertexFormat::Float32x2 },
+                        VertexAttribute { offset: 20, shader_location: 2, format: VertexFormat::Float32 },
                     ],
                 }],
             },
@@ -816,7 +817,7 @@ impl RenderState {
     }
 
     /// Список квадов подложки (ключ тайла + 4 угла в координатах сцены).
-    pub fn set_map_quads(&mut self, quads: &[(u64, [[f32; 3]; 4])]) {
+    pub fn set_map_quads(&mut self, quads: &[(u64, [[f32; 3]; 4], f32)]) {
         if !self.map_enabled {
             if !self.map_quads.is_empty() || self.map_vbuf.is_some() {
                 self.clear_map();
@@ -828,7 +829,7 @@ impl RenderState {
                 .map_quads
                 .iter()
                 .zip(quads.iter())
-                .all(|(a, b)| a.0 == b.0 && a.1 == b.1);
+                .all(|(a, b)| a.0 == b.0 && a.1 == b.1 && a.2 == b.2);
         if same {
             return;
         }
@@ -837,18 +838,18 @@ impl RenderState {
             self.map_vbuf = None;
             return;
         }
-        let mut v: Vec<f32> = Vec::with_capacity(quads.len() * 30);
+        let mut v: Vec<f32> = Vec::with_capacity(quads.len() * 36);
         let uv = [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
-        for (_, c) in quads {
-            for (i, idx) in [0usize, 1, 2, 0, 2, 3].iter().enumerate() {
-                let p = c[*idx];
-                let t = uv[*idx];
+        for (_, c, alpha) in quads {
+            for idx in [0usize, 1, 2, 0, 2, 3] {
+                let p = c[idx];
+                let t = uv[idx];
                 v.push(p[0]);
                 v.push(p[1]);
                 v.push(p[2]);
                 v.push(t.0);
                 v.push(t.1);
-                let _ = i;
+                v.push(alpha.clamp(0.0, 1.0));
             }
         }
         let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

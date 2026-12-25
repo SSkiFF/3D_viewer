@@ -6,14 +6,20 @@ use crate::app::App;
 use crate::map_tiles::loader::TileKey;
 use crate::map_tiles::loader::{MAX_PARALLEL_REQUESTS, MAX_TILES_PER_PASS};
 use crate::map_tiles::{
-    cache, crs, nspd_dir, nspd_tile_url, tile_mercator_bounds, AreaMode, CoordFormat, CrsKind, MapInstance,
-    MapSource, PkkLayer, TileMercator, INSTANCE_SRC, LABELS_SRC, PKK_SRC, ZOOM_WINDOW_TILES,
+    cache, crs, tile_mercator_bounds, AreaMode, CoordFormat, CrsKind, MapInstance, MapSource,
+    PkkLayer, TileMercator, INSTANCE_SRC, LABELS_SRC, NSPD_MAX_ZOOM, NSPD_WMS_TEMPLATE, PKK_SRC,
+    ZOOM_WINDOW_TILES,
 };
 
 /// Максимум тайлов на один проход (окно вокруг центра при ручном зуме).
 const MAX_TILES: usize = MAX_TILES_PER_PASS;
 /// Максимум новых запросов за кадр.
 const MAX_REQUESTS: usize = MAX_PARALLEL_REQUESTS;
+/// Подложка рисуется на 5 см ниже плоскости чертежа (Z = 0): иначе плоские
+/// линии КПТ/DWG мерцают из-за Z-fighting.
+const MAP_QUAD_DEPTH_OFFSET: f32 = 0.05;
+/// Оверлей НСПД лежит чуть выше подложки, но по-прежнему ниже чертежа.
+const NSPD_QUAD_DEPTH_OFFSET: f32 = 0.04;
 
 /// Каталог рядом с исполняемым файлом (на Android — кэш приложения).
 fn exe_dir() -> std::path::PathBuf {
@@ -109,6 +115,41 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             map.reset_pkk();
                         }
                     });
+                    ui.collapsing("Шаблон URL WMS (НСПД)", |ui| {
+                        let mut tpl = map.nspd_template.clone();
+                        if ui
+                            .add(
+                                egui::TextEdit::multiline(&mut tpl)
+                                    .desired_rows(3)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text(NSPD_WMS_TEMPLATE),
+                            )
+                            .on_hover_text(
+                                "Подстановки: {layer}, {z}, {x}, {y}, {min_x}, {min_y}, {max_x}, {max_y}, {bbox}",
+                            )
+                            .changed()
+                        {
+                            map.nspd_template = tpl;
+                            map.reset_pkk();
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Пусто — встроенный WMS 1.1.1 nspd.gov.ru (EPSG:3857, PNG)",
+                                )
+                                .weak()
+                                .small(),
+                            );
+                            if ui
+                                .small_button("Сброс")
+                                .on_hover_text("Вернуть встроенный шаблон WMS НСПД")
+                                .clicked()
+                            {
+                                map.nspd_template.clear();
+                                map.reset_pkk();
+                            }
+                        });
+                    });
                 });
             });
             if let Some(err) = &map.pkk_error {
@@ -131,7 +172,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 {
                     map.zoom_auto = auto;
                 }
-                let max_z = map.source.max_zoom().max(12);
+                // НСПД отдаёт WMS только до z = 18 — не даём уехать глубже.
+                let max_z = if map.pkk {
+                    map.source.max_zoom().min(NSPD_MAX_ZOOM).max(12)
+                } else {
+                    map.source.max_zoom().max(12)
+                };
                 let mut z_sel = map.zoom_manual.clamp(12, max_z);
                 if ui
                     .add(egui::Slider::new(&mut z_sel, 12..=max_z).text("Детализация (Z)"))
@@ -686,7 +732,7 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     let offset = app.real_offset();
     let rect = ctx.available_rect();
 
-    if !app.map.is_on() {
+    if !app.map.is_on() && !app.map.pkk {
         // «Выкл»: основная подложка гаснет сразу — освобождаем текстуры,
         // GPU-квады и очередь загрузок, запоздавшие ответы mpsc отбрасываем.
         let map = &mut app.map;
@@ -696,9 +742,12 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
             || !map.gpu_tiles.is_empty()
             || !map.loaded.is_empty()
             || !map.textures.is_empty()
-            || !map.pending.is_empty();
+            || !map.pending.is_empty()
+            || !map.pkk_loaded.is_empty()
+            || !map.pkk_pending.is_empty();
         if had {
             map.reset_tiles();
+            map.reset_pkk();
             ctx.request_repaint();
         } else {
             // Запоздавшие ответы фоновых загрузок не возвращают подложку.
@@ -824,8 +873,25 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     // вокруг центра области, от центра к краям (при ручном зуме 17..19 на
     // большой площади иначе получились бы тысячи запросов).
     let mut requested = 0usize;
-    let cx_tile = (tx0 + tx1) / 2;
-    let cy_tile = (ty0 + ty1) / 2;
+    // Окно вокруг центра взгляда камеры (или центра области, если камера вне
+    // габаритов): при сдвиге камеры догружаются новые тайлы.
+    let (mut cx_tile, mut cy_tile) = ((tx0 + tx1) / 2, (ty0 + ty1) / 2);
+    if let Some((vx, vy)) = map.view_center {
+        let (lat, lon) = map.xy_to_latlon(vx - map.offset_east, vy - map.offset_north);
+        let (vmx, vmy) = match merc {
+            TileMercator::Elliptic => crs::lonlat_to_mercator_3395(lat, lon),
+            TileMercator::Web => crs::lonlat_to_mercator(lat, lon),
+        };
+        if vmx.is_finite() && vmy.is_finite() {
+            let size = crs::MERC_WORLD / 2f64.powi(z as i32);
+            let ctx_ = ((vmx + crs::MERC_WORLD / 2.0) / size).floor();
+            let cty = ((crs::MERC_WORLD / 2.0 - vmy) / size).floor();
+            if ctx_.is_finite() && cty.is_finite() {
+                cx_tile = (ctx_.max(0.0) as u32).clamp(tx0, tx1);
+                cy_tile = (cty.max(0.0) as u32).clamp(ty0, ty1);
+            }
+        }
+    }
     let half = ZOOM_WINDOW_TILES / 2;
     let wx0 = tx0.max(cx_tile.saturating_sub(half));
     let wx1 = tx1.min(cx_tile.saturating_add(half));
@@ -849,6 +915,13 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         .iter()
         .filter(|key| map.loaded.contains(*key) || map.textures.contains_key(*key))
         .count();
+    // Защита от переполнения GPU-памяти: при сотнях тайлов (частые смены зума)
+    // сбрасываем набор и перечитываем видимое окно из дискового кэша.
+    if map.gpu && map.loaded.len() + map.pkk_loaded.len() > 500 {
+        map.reset_tiles();
+        map.reset_pkk();
+        ctx.request_repaint();
+    }
     if !map.cancel {
         for key in &wanted {
             if map.loaded.contains(key)
@@ -893,15 +966,34 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         if key.src >= PKK_SRC {
             map.pkk_pending.remove(&key);
             match result {
-                Ok(bytes) => match make_texture(ctx, &key, &bytes, "pkk") {
-                    Ok(tex) => {
+                // Прозрачный PNG НСПД: альфа-канал сохраняется в RGBA-текстуре.
+                Ok(bytes) => match image::load_from_memory(&bytes) {
+                    Ok(img) => {
+                        let img = if data_z < key.z { crop_fallback(img, key, data_z) } else { img };
+                        let rgba = img.to_rgba8();
                         map.pkk_loaded.insert(key);
-                        map.pkk_textures.insert(key, tex);
+                        if map.gpu {
+                            map.gpu_tiles.push((
+                                tile_uid(&key),
+                                rgba.width(),
+                                rgba.height(),
+                                rgba.into_raw(),
+                            ));
+                        } else {
+                            let size = [rgba.width() as usize, rgba.height() as usize];
+                            let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                            let tex = ctx.load_texture(
+                                format!("pkk_{}_{}_{}_{}", key.src, key.z, key.x, key.y),
+                                color,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            map.pkk_textures.insert(key, tex);
+                        }
                         map.pkk_error = None;
                     }
                     Err(e) => {
                         map.pkk_failed.insert(key);
-                        map.pkk_error = Some(e);
+                        map.pkk_error = Some(e.to_string());
                     }
                 },
                 Err(e) => {
@@ -1024,7 +1116,11 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
             local(bx0, by0),
         ];
         if map.gpu {
-            map.gpu_quads.push((tile_uid(key), c3));
+            let mut q = c3;
+            for p in q.iter_mut() {
+                p[2] -= MAP_QUAD_DEPTH_OFFSET;
+            }
+            map.gpu_quads.push((tile_uid(key), q, map.opacity));
             continue;
         }
         let Some(tex) = map.textures.get(key) else { continue };
@@ -1111,13 +1207,19 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         }
     }
 
-    // --- Оверлей ПКК Росреестра поверх подложки ---
+    // --- Оверлей НСПД Росреестра поверх подложки ---
     if map.pkk && !wanted.is_empty() {
         let layer_id = map.pkk_layer_id;
-        let pkk_src = PKK_SRC;
+        let template = map.nspd_template().to_string();
+        // НСПД не отдаёт WMS глубже z = 18: ключ слоя строится по этому зуму.
+        let pkk_key = |key: &TileKey| -> TileKey {
+            let z = key.z.min(NSPD_MAX_ZOOM);
+            let d = key.z - z;
+            TileKey { src: PKK_SRC, z, x: key.x >> d, y: key.y >> d }
+        };
         let mut req = 0usize;
         for key in &wanted {
-            let pk = TileKey { src: pkk_src, z: key.z, x: key.x, y: key.y };
+            let pk = pkk_key(key);
             if map.pkk_loaded.contains(&pk)
                 || map.pkk_textures.contains_key(&pk)
                 || map.pkk_pending.contains(&pk)
@@ -1129,25 +1231,39 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
                 break;
             }
             map.pkk_pending.insert(pk);
-            map.loader.request_referer(
-                pk,
-                nspd_tile_url(layer_id, pk.z, pk.x, pk.y),
-                nspd_dir(layer_id),
-                ctx.clone(),
-                5,
-                Some("https://nspd.gov.ru/map".to_string()),
-            );
+            map.loader
+                .request_nspd(pk, template.clone(), layer_id, ctx.clone());
             req += 1;
         }
+        // Оверлей лежит чуть выше подложки, но ниже плоскости чертежа: так он
+        // виден и не конфликтует по глубине с линиями КПТ/DWG на Z = 0.0.
+        let z_pkk = z_local - NSPD_QUAD_DEPTH_OFFSET;
         for key in &wanted {
-            let pk = TileKey { src: pkk_src, z: key.z, x: key.x, y: key.y };
+            let pk = pkk_key(key);
+            if map.gpu {
+                if !map.pkk_loaded.contains(&pk) {
+                    continue;
+                }
+                let (bx0, by0, bx1, by1) = tile_mercator_bounds(pk.z, pk.x, pk.y);
+                let mut q = [
+                    local(bx0, by1),
+                    local(bx1, by1),
+                    local(bx1, by0),
+                    local(bx0, by0),
+                ];
+                for p in q.iter_mut() {
+                    p[2] = z_pkk;
+                }
+                map.gpu_quads.push((tile_uid(&pk), q, map.pkk_opacity));
+                continue;
+            }
             if let Some(tex) = map.pkk_textures.get(&pk) {
                 draw_tile_mesh(
                     &painter,
                     rect,
                     &vp,
                     offset,
-                    z_local,
+                    z_pkk,
                     TileMercator::Web,
                     &params,
                     swap,

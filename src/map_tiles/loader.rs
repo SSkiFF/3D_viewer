@@ -18,6 +18,11 @@ pub struct TileKey {
 /// OSM и Google блокируют запросы без внятного User-Agent.
 const USER_AGENT: &str = "Mozilla/5.0 (compatible; 3DPointCloudViewer/0.2.1)";
 
+/// Браузерные заголовки портала НСПД: без них WAF отдаёт 403.
+const NSPD_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const NSPD_REFERER: &str = "https://nspd.gov.ru/map";
+const NSPD_ORIGIN: &str = "https://nspd.gov.ru";
+
 /// Максимум одновременных запросов тайлов за кадр: при ручном зуме 17..19 на
 /// большой площади нельзя просить тысячи тайлов — грузим окно вокруг центра.
 pub const MAX_PARALLEL_REQUESTS: usize = 12;
@@ -110,6 +115,23 @@ impl TileLoader {
         });
     }
 
+    /// Прозрачный тайл НСПД Росреестра: WMS 1.1.1 с браузерными заголовками,
+    /// системным хранилищем сертификатов и автопонижением зума при 403/404.
+    pub fn request_nspd(
+        &self,
+        key: TileKey,
+        template: String,
+        layer_id: u32,
+        ctx: egui::Context,
+    ) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let (bytes, data_z, url) = fetch_nspd_tile(&template, layer_id, key);
+            let _ = tx.send(TileReply { key, bytes, data_z, url });
+            ctx.request_repaint();
+        });
+    }
+
     /// Забирает готовые тайлы (не блокирует).
     pub fn poll(&mut self) -> Vec<TileReply> {
         let mut out = Vec::new();
@@ -126,7 +148,8 @@ impl TileLoader {
     }
 }
 
-/// Скачивает тайл подложки, при 404 поднимается на зум выше (родитель).
+/// Скачивает тайл подложки, при 404/403/пустом ответе поднимается на зум
+/// выше (родитель).
 ///
 /// Возвращает (данные, фактический зум данных, последний URL).
 fn fetch_map_tile(src: MapSource, key: TileKey) -> (Result<Vec<u8>, String>, u8, String) {
@@ -150,8 +173,7 @@ fn fetch_map_tile(src: MapSource, key: TileKey) -> (Result<Vec<u8>, String>, u8,
             }
             Err(e) => {
                 // Вне крупных городов у Яндекса снимков на z=19..20 нет — 404.
-                let not_found = e.contains("404") || e.contains("410") || e.contains("Not Found");
-                if not_found && z > 0 {
+                if soft_failure(&e) && z > 12 {
                     z -= 1;
                     x /= 2;
                     y /= 2;
@@ -163,15 +185,102 @@ fn fetch_map_tile(src: MapSource, key: TileKey) -> (Result<Vec<u8>, String>, u8,
     }
 }
 
-fn download(
+/// Скачивает прозрачный тайл WMS НСПД с автопонижением зума.
+fn fetch_nspd_tile(
+    template: &str,
+    layer_id: u32,
+    key: TileKey,
+) -> (Result<Vec<u8>, String>, u8, String) {
+    let dir = crate::map_tiles::nspd_dir(layer_id);
+    let mut z = key.z.min(crate::map_tiles::NSPD_MAX_ZOOM);
+    let mut x = key.x >> (key.z - z);
+    let mut y = key.y >> (key.z - z);
+    let mut last_url = String::new();
+    loop {
+        let url = crate::map_tiles::nspd_tile_url_tpl(template, layer_id, z, x, y);
+        last_url = url.clone();
+        if let Some(bytes) = cache::read_tile(dir, z, x, y) {
+            return (Ok(bytes), z, url);
+        }
+        match download_nspd(&url) {
+            Ok(bytes) => {
+                cache::write_tile(dir, z, x, y, &bytes);
+                return (Ok(bytes), z, url);
+            }
+            Err(e) => {
+                // НСПД на высоких зумах отдаёт пустые/403/404 тайлы.
+                if soft_failure(&e) && z > 12 {
+                    z -= 1;
+                    x /= 2;
+                    y /= 2;
+                    continue;
+                }
+                return (Err(e), z, url);
+            }
+        }
+    }
+}
+
+/// Ошибка, при которой имеет смысл понизить зум (нет тайла / нет доступа).
+fn soft_failure(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("404")
+        || e.contains("403")
+        || e.contains("410")
+        || e.contains("not found")
+        || e.contains("forbidden")
+        || e.contains("пустой ответ")
+}
+
+/// Похоже ли на ошибку TLS/сертификата (НУЦ Минцифры РФ в nspd.gov.ru).
+fn is_tls_error(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("certificate")
+        || e.contains("cert")
+        || e.contains("tls")
+        || e.contains("ssl")
+        || e.contains("handshake")
+        || e.contains("unknown issuer")
+        || e.contains("bad signature")
+}
+
+/// HTTP-клиент с системным хранилищем сертификатов.
+///
+/// На Windows `native-tls` использует schannel и доверяет корневым
+/// сертификатам из хранилища ОС, где и лежит НУЦ Минцифры РФ. `insecure`
+/// отключает строгую проверку цепочки — fallback для nspd.gov.ru.
+#[cfg(target_os = "windows")]
+fn system_agent(insecure: bool) -> Option<ureq::Agent> {
+    let mut builder = native_tls::TlsConnector::builder();
+    if insecure {
+        builder.danger_accept_invalid_certs(true);
+    }
+    let connector = builder.build().ok()?;
+    Some(
+        ureq::AgentBuilder::new()
+            .tls_connector(std::sync::Arc::new(connector))
+            .build(),
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+fn system_agent(_insecure: bool) -> Option<ureq::Agent> {
+    None
+}
+
+/// Загрузка с явным набором заголовков.
+fn fetch_with_agent(
+    agent: &ureq::Agent,
     url: &str,
     timeout_secs: u64,
     referer: Option<&str>,
-    user_agent: Option<&str>,
+    user_agent: &str,
 ) -> Result<Vec<u8>, String> {
-    let mut req = ureq::get(url)
-        .set("User-Agent", user_agent.unwrap_or(USER_AGENT))
-        .set("Accept", "image/png,image/*;q=0.8,*/*;q=0.5")
+    let mut req = agent
+        .get(url)
+        .set("User-Agent", user_agent)
+        .set("Accept", "image/png,image/*,*/*;q=0.8")
+        .set("Accept-Language", "ru-RU,ru;q=0.9")
         .timeout(std::time::Duration::from_secs(timeout_secs.max(1)));
     if let Some(r) = referer {
         req = req.set("Referer", r);
@@ -186,6 +295,70 @@ fn download(
         return Err("пустой ответ".to_string());
     }
     Ok(buf)
+}
+
+/// Тайл НСПД: браузерные заголовки WAF + системные корневые сертификаты,
+/// при ошибке цепочки УЦ — повтор без строгой проверки корня.
+fn download_nspd(url: &str) -> Result<Vec<u8>, String> {
+    const TIMEOUT: u64 = 8;
+    let headers = |agent: &ureq::Agent| {
+        agent
+            .get(url)
+            .set("User-Agent", NSPD_UA)
+            .set("Referer", NSPD_REFERER)
+            .set("Origin", NSPD_ORIGIN)
+            .set("Accept", "image/png,image/*,*/*;q=0.8")
+            .set("Accept-Language", "ru-RU,ru;q=0.9")
+            .set("Sec-Fetch-Dest", "image")
+            .set("Sec-Fetch-Mode", "no-cors")
+            .set("Sec-Fetch-Site", "same-origin")
+            .timeout(std::time::Duration::from_secs(TIMEOUT))
+    };
+    let read = |req: ureq::Request| -> Result<Vec<u8>, String> {
+        let resp = req.call().map_err(|e| format!("{e}"))?;
+        let mut buf = Vec::new();
+        resp.into_reader()
+            .take(8 * 1024 * 1024)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("{e}"))?;
+        if buf.is_empty() {
+            return Err("пустой ответ".to_string());
+        }
+        Ok(buf)
+    };
+
+    if let Some(agent) = system_agent(false) {
+        match read(headers(&agent)) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) => {
+                // Не ошибка УЦ (403/404 и т.п.) — понижаем зум выше, не клиент.
+                if !is_tls_error(&e) {
+                    return Err(e);
+                }
+                if let Some(agent) = system_agent(true) {
+                    return read(headers(&agent));
+                }
+                return Err(e);
+            }
+        }
+    }
+    read(headers(&ureq::AgentBuilder::new().build()))
+}
+
+fn download(
+    url: &str,
+    timeout_secs: u64,
+    referer: Option<&str>,
+    user_agent: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let agent = ureq::AgentBuilder::new().build();
+    fetch_with_agent(
+        &agent,
+        url,
+        timeout_secs,
+        referer,
+        user_agent.unwrap_or(USER_AGENT),
+    )
 }
 
 #[cfg(test)]
