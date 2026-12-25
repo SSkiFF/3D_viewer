@@ -374,6 +374,9 @@ pub struct App {
     pub is_mobile: bool,
     /// Открыта ли панель «Проект / Слои» на мобильном (по умолчанию скрыта).
     pub georef: georef::GeorefState,
+    /// Фоновое применение трансформации привязки (прогресс + результат).
+    pub(crate) georef_job_rx:
+        Option<Receiver<crate::app::georef::GeorefJobResult>>,
     pub license: crate::license::LicenseState,
     pub mobile_layers_open: bool,
     /// Открыта ли панель «Свойства» на мобильном (по умолчанию скрыта).
@@ -513,6 +516,7 @@ impl App {
             stl_rx: None,
             walls_rx: None,
             georef: georef::GeorefState::default(),
+            georef_job_rx: None,
             license: crate::license::LicenseState::init(),
         }
     }

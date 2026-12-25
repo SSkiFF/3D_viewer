@@ -1031,6 +1031,8 @@ impl ApplicationHandler for State {
                     }
                 }
                 
+                self.app.poll_georef_apply();
+
                 if let Some(r) = self.app.poll_load() {
     match r {
         Ok(cloud) => {

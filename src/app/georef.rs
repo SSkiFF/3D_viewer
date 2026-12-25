@@ -3,6 +3,10 @@
 
 use glam::DVec3;
 use std::path::Path;
+use std::sync::mpsc;
+
+use crate::data::point_cloud::{CadLine, CadText, Point};
+use crate::task_guard::TaskCtx;
 
 #[derive(Clone, Debug)]
 pub struct GeoPoint {
@@ -38,6 +42,57 @@ pub struct Fit {
 }
 
 impl Fit {
+    /// Все параметры конечны (защита от NaN/inf в облаке).
+    pub fn is_valid(&self) -> bool {
+        self.scale.is_finite()
+            && self.scale.abs() > 1e-12
+            && self.trans.iter().all(|v| v.is_finite())
+            && self.rot.iter().flatten().all(|v| v.is_finite())
+            && self.rmse.is_finite()
+    }
+
+    /// Обратное преобразование: p = M⁻¹ (q - t), где M = scale * rot.
+    /// Нужно для безопасного отката привязки без копий облака в памяти.
+    pub fn apply_inverse(&self, q: [f64; 3]) -> [f64; 3] {
+        let s = if self.scale.abs() > 1e-12 { self.scale } else { 1.0 };
+        let r = &self.rot;
+        let m = [
+            [s * r[0][0], s * r[0][1], s * r[0][2]],
+            [s * r[1][0], s * r[1][1], s * r[1][2]],
+            [s * r[2][0], s * r[2][1], s * r[2][2]],
+        ];
+        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        if det.abs() < 1e-15 {
+            return q;
+        }
+        let id = 1.0 / det;
+        let inv = [
+            [
+                (m[1][1] * m[2][2] - m[1][2] * m[2][1]) * id,
+                (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * id,
+                (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * id,
+            ],
+            [
+                (m[1][2] * m[2][0] - m[1][0] * m[2][2]) * id,
+                (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * id,
+                (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * id,
+            ],
+            [
+                (m[1][0] * m[2][1] - m[1][1] * m[2][0]) * id,
+                (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * id,
+                (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * id,
+            ],
+        ];
+        let d = [q[0] - self.trans[0], q[1] - self.trans[1], q[2] - self.trans[2]];
+        [
+            inv[0][0] * d[0] + inv[0][1] * d[1] + inv[0][2] * d[2],
+            inv[1][0] * d[0] + inv[1][1] * d[1] + inv[1][2] * d[2],
+            inv[2][0] * d[0] + inv[2][1] * d[1] + inv[2][2] * d[2],
+        ]
+    }
+
     pub fn apply(&self, p: [f64; 3]) -> [f64; 3] {
         let r = &self.rot;
         let s = self.scale;
@@ -49,11 +104,109 @@ impl Fit {
     }
 }
 
+/// Снапшот привязки: только параметры для точного обратного преобразования,
+/// без копий облака (копия большого облака вызывала OOM и вылет).
 #[derive(Clone)]
 struct Snapshot {
-    cloud: crate::data::point_cloud::PointCloud,
-    full: crate::data::point_cloud::PointCloud,
+    fit: Fit,
     anchor: DVec3,
+    idx: usize,
+}
+
+/// Результат фоновой трансформации облака.
+pub struct GeorefJobResult {
+    pub idx: usize,
+    pub points: Vec<Point>,
+    pub lines: Vec<CadLine>,
+    pub texts: Vec<CadText>,
+    /// Трансформация доведена до конца (не отменена).
+    pub applied: bool,
+    pub cancelled: bool,
+    /// Обратное преобразование (кнопка «Сбросить»).
+    pub inverse: bool,
+    /// Новый якорь сцены.
+    pub anchor: DVec3,
+    pub rmse: f64,
+    pub scale: f64,
+}
+
+/// Размер чанка при пересчёте точек: меньше пик по памяти, чаще прогресс.
+const GEO_CHUNK: usize = 65_536;
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_georef_job(
+    idx: usize,
+    fit: Fit,
+    inverse: bool,
+    origin: DVec3,
+    anchor: DVec3,
+    mut points: Vec<Point>,
+    mut lines: Vec<CadLine>,
+    mut texts: Vec<CadText>,
+    ctx: TaskCtx,
+    tx: mpsc::Sender<GeorefJobResult>,
+) {
+    std::thread::spawn(move || {
+        let forward = |p: [f64; 3]| if inverse { fit.apply_inverse(p) } else { fit.apply(p) };
+        let backward = |p: [f64; 3]| if inverse { fit.apply(p) } else { fit.apply_inverse(p) };
+        let map_pt = |p: [f32; 3], f: &dyn Fn([f64; 3]) -> [f64; 3]| -> [f32; 3] {
+            let w = origin + DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+            let t = DVec3::from(f(w.to_array())) - origin;
+            if t.is_finite() {
+                [t.x as f32, t.y as f32, t.z as f32]
+            } else {
+                p
+            }
+        };
+        let total = points.len().max(1);
+        let mut processed = 0usize;
+        let mut cancelled = false;
+        for chunk in points.chunks_mut(GEO_CHUNK) {
+            if ctx.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+            for p in chunk.iter_mut() {
+                p.position = map_pt(p.position, &forward);
+            }
+            processed += chunk.len();
+            // 0..85% — пересчёт точек.
+            ctx.set(((processed * 85) / total).min(85) as u8);
+        }
+        if cancelled {
+            // Откат уже пересчитанных точек: облако остаётся исходным.
+            for p in points[..processed].iter_mut() {
+                p.position = map_pt(p.position, &backward);
+            }
+            ctx.set(100);
+        } else {
+            for l in &mut lines {
+                l.start = map_pt(l.start, &forward);
+                l.end = map_pt(l.end, &forward);
+            }
+            for t in &mut texts {
+                t.position = map_pt(t.position, &forward);
+                let k = if inverse { 1.0 / fit.scale.max(1e-9) } else { fit.scale };
+                t.height = (t.height as f64 * k) as f32;
+            }
+            // 85..95% — линии, подписи, подготовка габаритов.
+            ctx.set(90);
+            ctx.set(95);
+        }
+        let _ = tx.send(GeorefJobResult {
+            idx,
+            points,
+            lines,
+            texts,
+            applied: !cancelled,
+            cancelled,
+            inverse,
+            anchor,
+            rmse: fit.rmse,
+            scale: fit.scale,
+        });
+        ctx.set(100);
+    });
 }
 
 pub struct GeorefState {
@@ -74,6 +227,9 @@ pub struct GeorefState {
     dirty: bool,
     pub status: String,
     snapshot: Option<Snapshot>,
+    /// Снапшот, который станет активным только после успешного применения
+    /// (при отмене не сохраняем, чтобы «Сбросить» не испортил облако).
+    pending_snapshot: Option<Snapshot>,
     pub applied: bool,
 }
 
@@ -93,6 +249,7 @@ impl Default for GeorefState {
             dirty: true,
             status: String::new(),
             snapshot: None,
+            pending_snapshot: None,
             applied: false,
         }
     }
@@ -236,9 +393,22 @@ impl GeorefState {
     }
 
     fn recompute(&mut self) {
-        let pairs = self.pairs();
+        // Только полностью заполненные и конечные пары: иначе fit даёт NaN/inf.
+        let pairs: Vec<([f64; 3], [f64; 3])> = self
+            .points
+            .iter()
+            .filter(|p| p.has_cloud && p.has_target)
+            .filter(|p| {
+                p.cloud.iter().all(|v| v.is_finite()) && p.target.iter().all(|v| v.is_finite())
+            })
+            .map(|p| (p.cloud, p.target))
+            .collect();
         if pairs.len() < 3 {
             self.fit = None;
+            self.status = format!(
+                "Нужно минимум 3 полностью заполненные пары точек (сейчас {})",
+                pairs.len()
+            );
             for p in &mut self.points {
                 p.error = 0.0;
             }
@@ -264,7 +434,12 @@ impl GeorefState {
                 }
                 self.fit = Some(f);
             }
-            None => self.fit = None,
+            None => {
+                self.fit = None;
+                self.status =
+                    "Точки вырождены (совпадают или лежат на одной линии) — расчёт отклонён"
+                        .to_string();
+            }
         }
     }
 }
@@ -319,6 +494,16 @@ pub fn fit_transform(src: &[[f64; 3]], dst: &[[f64; 3]], use_scale: bool) -> Opt
         [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)],
     ];
 
+    // Вырожденность: все исходные точки в одной точке/на линии — масштаб
+    // и поворот не определены, вместо NaN возвращаем отказ.
+    let mut spread = 0.0;
+    for i in 0..n {
+        spread += (DVec3::from(src[i]) - cs).length_squared();
+    }
+    if spread < 1e-12 {
+        return None;
+    }
+
     let mut num = 0.0;
     let mut den = 0.0;
     for i in 0..n {
@@ -331,6 +516,9 @@ pub fn fit_transform(src: &[[f64; 3]], dst: &[[f64; 3]], use_scale: bool) -> Opt
         );
         num += b.dot(ra);
         den += a.length_squared();
+    }
+    if !num.is_finite() || !den.is_finite() || (use_scale && den.abs() < 1e-12) {
+        return None;
     }
     let scale = if use_scale && den > 1e-12 { (num / den).abs().max(1e-9) } else { 1.0 };
 
@@ -361,6 +549,9 @@ pub fn fit_transform(src: &[[f64; 3]], dst: &[[f64; 3]], use_scale: bool) -> Opt
     }
     fit.rmse = (sum / n as f64).sqrt();
     fit.max_err = max;
+    if !fit.is_valid() {
+        return None;
+    }
     Some(fit)
 }
 
@@ -395,6 +586,10 @@ pub fn fit_transform_2d(src: &[[f64; 3]], dst: &[[f64; 3]], use_scale: bool) -> 
         re += ax * bx + ay * by;
         im += ax * by - ay * bx;
         den += ax * ax + ay * ay;
+    }
+    if !den.is_finite() || den.abs() < 1e-12 || !re.is_finite() || !im.is_finite() {
+        // Совпадающие точки: поворот и масштаб не определены.
+        return None;
     }
     let (s, c) = im.atan2(re).sin_cos();
     let scale = if use_scale && den > 1e-12 {
@@ -439,6 +634,9 @@ pub fn fit_transform_2d(src: &[[f64; 3]], dst: &[[f64; 3]], use_scale: bool) -> 
     }
     fit.rmse = (sum / nf).sqrt();
     fit.max_err = max;
+    if !fit.is_valid() {
+        return None;
+    }
     Some(fit)
 }
 
@@ -827,9 +1025,37 @@ impl crate::app::App {
         }
     }
 
+    /// Запускает фоновое применение трансформации (без копий облака, с прогрессом).
     pub fn georef_apply(&mut self) {
-        let Some(fit) = self.georef.fit.clone() else {
-            self.say("Нужно минимум 3 пары точек");
+        if self.georef_job_rx.is_some() || self.task.active {
+            self.say("Дождитесь завершения текущей операции…");
+            return;
+        }
+        // Валидация: только полные пары с конечными координатами.
+        let pairs: Vec<([f64; 3], [f64; 3])> = self
+            .georef
+            .points
+            .iter()
+            .filter(|p| p.has_cloud && p.has_target)
+            .filter(|p| {
+                p.cloud.iter().all(|v| v.is_finite()) && p.target.iter().all(|v| v.is_finite())
+            })
+            .map(|p| (p.cloud, p.target))
+            .collect();
+        if pairs.len() < 3 {
+            self.georef.fit = None;
+            self.georef.status = format!(
+                "Нужно минимум 3 полностью заполненные пары точек (сейчас {})",
+                pairs.len()
+            );
+            self.say("Привязка не применена: нужно минимум 3 корректные пары точек");
+            return;
+        }
+        let Some(fit) = self.georef.fit.clone().filter(|f| f.is_valid()) else {
+            self.georef.status =
+                "Трансформация вырождена (совпадающие/коллинеарные точки) — привязка отклонена"
+                    .to_string();
+            self.say("Привязка не применена: точки вырождены, масштаб/поворот не определены");
             return;
         };
         let idx = self.active;
@@ -837,17 +1063,9 @@ impl crate::app::App {
             self.say("Нет активного облака");
             return;
         }
-        if self.clouds[idx].points.is_empty() {
+        if self.clouds[idx].points.is_empty() && self.clouds[idx].lines.is_empty() {
             self.say("Активный объект не содержит точек");
             return;
-        }
-        let anchor = DVec3::from(self.real_offset());
-        if self.georef.snapshot.is_none() {
-            self.georef.snapshot = Some(Snapshot {
-                cloud: self.clouds[idx].clone(),
-                full: self.full[idx].clone(),
-                anchor,
-            });
         }
 
         let origin = {
@@ -863,76 +1081,165 @@ impl crate::app::App {
             )
         };
         let new_anchor = DVec3::from(fit.apply((origin + center_local).to_array()));
-
-        // Координаты пересчитываются в мировых f64, затем локально вычитается
-        // новый якорь сцены — так f32-вершины остаются точными на больших
-        // координатах Росреестра.
-        for cloud in [&mut self.clouds[idx], &mut self.full[idx]] {
-            for p in &mut cloud.points {
-                let w = origin + DVec3::new(p.position[0] as f64, p.position[1] as f64, p.position[2] as f64);
-                let t = DVec3::from(fit.apply(w.to_array())) - origin;
-                p.position = [t.x as f32, t.y as f32, t.z as f32];
-            }
-            for l in &mut cloud.lines {
-                for v in [&mut l.start, &mut l.end] {
-                    let w = origin + DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64);
-                    let t = DVec3::from(fit.apply(w.to_array())) - origin;
-                    *v = [t.x as f32, t.y as f32, t.z as f32];
-                }
-            }
-            for t in &mut cloud.texts {
-                let w = origin + DVec3::new(t.position[0] as f64, t.position[1] as f64, t.position[2] as f64);
-                let n = DVec3::from(fit.apply(w.to_array())) - origin;
-                t.position = [n.x as f32, n.y as f32, n.z as f32];
-                t.height = (t.height as f64 * fit.scale) as f32;
-            }
+        if !new_anchor.is_finite() {
+            self.georef.status = "Расчёт дал NaN — привязка отклонена".to_string();
+            self.say("Привязка не применена: получены некорректные координаты");
+            return;
         }
-
-        self.global_offset = Some(new_anchor);
-        for i in 0..self.clouds.len() {
-            crate::app::App::rebase_cloud(&mut self.clouds[i], new_anchor);
-            self.clouds[i].build_octree();
-            if i < self.full.len() {
-                crate::app::App::rebase_cloud(&mut self.full[i], new_anchor);
-            }
+        // Снапшот без копий облака: только параметры для обратного преобразования.
+        // Активируется лишь после успешного завершения (при отмене — отбрасывается).
+        if self.georef.snapshot.is_none() && self.georef.pending_snapshot.is_none() {
+            self.georef.pending_snapshot = Some(Snapshot {
+                fit: fit.clone(),
+                anchor: DVec3::from(self.real_offset()),
+                idx,
+            });
         }
-
-        self.georef.applied = true;
-        self.georef.dirty = true;
-        self.cloud_dirty = true;
-        self.replan_all = true;
-        self.hist_key = (usize::MAX, 0);
-        self.view_cmd = Some(crate::app::ViewCmd::Fit);
-        self.say(format!(
-            "Трансформация применена (СКО {:.3}, масштаб {:.6})",
-            fit.rmse, fit.scale
-        ));
+        self.start_georef_job(idx, fit, false, origin, new_anchor, "Применение привязки");
+        self.georef.status = "Применение привязки: 0%".to_string();
     }
 
+    /// Сброс привязки: обратное преобразование в фоне (без копий облака).
     pub fn georef_reset(&mut self) {
-        let Some(snap) = self.georef.snapshot.take() else {
+        if self.georef_job_rx.is_some() || self.task.active {
+            self.say("Дождитесь завершения текущей операции…");
+            return;
+        }
+        let Some(snap) = self.georef.snapshot.clone() else {
             self.say("Нет применённой трансформации");
             return;
         };
-        let idx = self.active;
-        if idx < self.clouds.len() && idx < self.full.len() {
-            self.clouds[idx] = snap.cloud;
-            self.full[idx] = snap.full;
-            self.global_offset = Some(snap.anchor);
-            for i in 0..self.clouds.len() {
-                crate::app::App::rebase_cloud(&mut self.clouds[i], snap.anchor);
-                self.clouds[i].build_octree();
-                if i < self.full.len() {
-                    crate::app::App::rebase_cloud(&mut self.full[i], snap.anchor);
+        let idx = snap.idx;
+        if idx >= self.full.len() || idx >= self.clouds.len() {
+            self.say("Облако не найдено");
+            return;
+        }
+        if !snap.fit.is_valid() {
+            self.say("Откат невозможен: параметры трансформации некорректны");
+            return;
+        }
+        let origin = {
+            let c = &self.clouds[idx];
+            DVec3::new(c.origin[0], c.origin[1], c.origin[2])
+        };
+        self.start_georef_job(idx, snap.fit, true, origin, snap.anchor, "Отмена привязки");
+        self.georef.status = "Отмена привязки: 0%".to_string();
+    }
+
+    /// Запуск фонового пересчёта облака: данные уходят в поток, копий не создаём.
+    fn start_georef_job(
+        &mut self,
+        idx: usize,
+        fit: Fit,
+        inverse: bool,
+        origin: DVec3,
+        anchor: DVec3,
+        label: &str,
+    ) {
+        let Some(full) = self.full.get_mut(idx) else { return; };
+        let points = std::mem::take(&mut full.points);
+        let lines = std::mem::take(&mut full.lines);
+        let texts = std::mem::take(&mut full.texts);
+        let ctx = self.task.begin(format!("{label}…"));
+        if let Some(c) = &self.egui_ctx {
+            ctx.attach_repaint(c.clone());
+        }
+        let (tx, rx) = mpsc::channel();
+        self.georef_job_rx = Some(rx);
+        spawn_georef_job(idx, fit, inverse, origin, anchor, points, lines, texts, ctx, tx);
+    }
+
+    /// Приём результата фоновой трансформации (вызывается каждый кадр).
+    pub fn poll_georef_apply(&mut self) {
+        let Some(rx) = self.georef_job_rx.take() else { return; };
+        match rx.try_recv() {
+            Ok(res) => {
+                self.task.finish();
+                self.georef_job_rx = None;
+                let idx = res.idx;
+                if let Some(full) = self.full.get_mut(idx) {
+                    full.points = res.points;
+                    full.lines = res.lines;
+                    full.texts = res.texts;
+                    full.recalc_bounds();
+                }
+                if res.applied {
+                    self.global_offset = Some(res.anchor);
+                    for i in 0..self.clouds.len() {
+                        crate::app::App::rebase_cloud(&mut self.clouds[i], res.anchor);
+                        if i < self.full.len() {
+                            crate::app::App::rebase_cloud(&mut self.full[i], res.anchor);
+                        }
+                        self.clouds[i].build_octree();
+                    }
+                    if res.inverse {
+                        self.georef.snapshot = None;
+                    }
+                }
+                // Габариты не должны содержать inf/NaN (иначе «Z = inf» в свойствах).
+                if let Some(full) = self.full.get_mut(idx) {
+                    let mut mn = full.bounds_min;
+                    let mut mx = full.bounds_max;
+                    for a in 0..3 {
+                        if !mn[a].is_finite() {
+                            mn[a] = 0.0;
+                        }
+                        if !mx[a].is_finite() {
+                            mx[a] = 0.0;
+                        }
+                        if mx[a] < mn[a] {
+                            mx[a] = mn[a];
+                        }
+                    }
+                    full.bounds_min = mn;
+                    full.bounds_max = mx;
+                }
+                if idx < self.clouds.len() {
+                    self.active = idx;
+                    self.rebuild_display();
+                }
+                self.georef.applied = !res.inverse && res.applied;
+                self.georef.dirty = true;
+                self.cloud_dirty = true;
+                self.replan_all = true;
+                self.hist_key = (usize::MAX, 0);
+                self.view_cmd = Some(crate::app::ViewCmd::Fit);
+                if res.cancelled {
+                    self.georef.pending_snapshot = None;
+                    self.georef.status = "Отменено — облако не изменено".to_string();
+                    self.say("Применение привязки отменено, облако не изменено");
+                } else if res.inverse {
+                    self.georef.pending_snapshot = None;
+                    self.georef.status = "Привязка сброшена".to_string();
+                    self.say("Привязка сброшена — координаты восстановлены");
+                } else {
+                    if self.georef.snapshot.is_none() {
+                        self.georef.snapshot = self.georef.pending_snapshot.take();
+                    } else {
+                        self.georef.pending_snapshot = None;
+                    }
+                    self.georef.status = format!("Применено (СКО {:.4})", res.rmse);
+                    self.say(format!(
+                        "Трансформация применена (СКО {:.3}, масштаб {:.6})",
+                        res.rmse, res.scale
+                    ));
                 }
             }
-            self.georef.applied = false;
-            self.georef.dirty = true;
-            self.cloud_dirty = true;
-            self.replan_all = true;
-            self.hist_key = (usize::MAX, 0);
-            self.view_cmd = Some(crate::app::ViewCmd::Fit);
-            self.say("Координаты восстановлены");
+            Err(mpsc::TryRecvError::Empty) => {
+                self.georef_job_rx = Some(rx);
+                let p = self.task.ctx.get();
+                let label = if self.task.label.contains("Отмена") {
+                    "Отмена привязки"
+                } else {
+                    "Применение привязки"
+                };
+                self.georef.status = format!("{label}: {p}%");
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.task.finish();
+                self.georef_job_rx = None;
+                self.georef.status = "Операция прервана".to_string();
+            }
         }
     }
 }
@@ -1195,13 +1502,41 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
             } else {
                 ui.label("Задайте 3 и более пар точек — расчёт выполнится автоматически.");
             }
+            // Компактный прогресс применения привязки прямо в окне.
+            let busy = app.georef_job_rx.is_some() || app.task.active;
+            if busy {
+                let p = app.task.ctx.get();
+                let text = if app.georef_job_rx.is_some() {
+                    format!("Применение привязки: {p}%")
+                } else {
+                    format!("{}: {p}%", app.task.label.trim_end_matches('…'))
+                };
+                ui.add(
+                    egui::ProgressBar::new(p as f32 / 100.0)
+                        .show_percentage()
+                        .text(text),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Трансформация облака в фоне… «Отмена» — внизу слева.")
+                            .weak()
+                            .small(),
+                    );
+                    if ui.small_button("✖ Отмена").clicked() {
+                        app.task.ctx.cancel();
+                    }
+                });
+            }
             ui.horizontal(|ui| {
-                let can_apply = app.georef.fit.is_some();
+                let can_apply = app.georef.fit.is_some() && !busy;
                 if ui.add_enabled(can_apply, egui::Button::new("✅ Применить")).clicked() {
                     app.georef_apply();
                 }
                 if ui
-                    .add_enabled(app.georef.snapshot.is_some(), egui::Button::new("↩ Сбросить"))
+                    .add_enabled(
+                        app.georef.snapshot.is_some() && !busy,
+                        egui::Button::new("↩ Сбросить"),
+                    )
                     .clicked()
                 {
                     app.georef_reset();
