@@ -3,6 +3,7 @@ pub mod color;
 pub mod tools;
 pub mod ui;
 pub mod viewcube;
+pub mod axis_gizmo;
 pub mod properties;
 pub mod magnifier;
 pub mod poly_markers;

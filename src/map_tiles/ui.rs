@@ -634,7 +634,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             }
             ui.separator();
 
-            ui.label(egui::RichText::new("Ручная подгонка совмещения").strong());
+            ui.label(egui::RichText::new("Сдвиг карты относительно чертежа").strong());
+            ui.label(
+                egui::RichText::new(
+                    "Двигается растр (карта/НСПД), чертёж стоит на месте. Шаг не влияет на масштаб — только сдвиг.",
+                )
+                .weak()
+                .small(),
+            );
             ui.horizontal_wrapped(|ui| {
                 for step in [0.1f64, 1.0, 5.0, 20.0, 100.0] {
                     ui.selectable_value(&mut map.nudge_step, step, format!("{step} м"));
@@ -654,24 +661,37 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             });
             let step = map.nudge_step;
             ui.horizontal(|ui| {
-                ui.label("Крестовина:");
-                if ui.button("⬆").on_hover_text("Север").clicked() {
+                ui.label("Сдвинуть карту:");
+                // Каждое нажатие применяется сразу — пересчёт и кнопка не нужны.
+                if ui.button("⬆").on_hover_text("Карта на север").clicked() {
                     map.nudge_north += step;
+                    map.commit_nudge();
+                    ctx.request_repaint();
                 }
-                if ui.button("⬇").on_hover_text("Юг").clicked() {
+                if ui.button("⬇").on_hover_text("Карта на юг").clicked() {
                     map.nudge_north -= step;
+                    map.commit_nudge();
+                    ctx.request_repaint();
                 }
-                if ui.button("⬅").on_hover_text("Запад").clicked() {
+                if ui.button("⬅").on_hover_text("Карта на запад").clicked() {
                     map.nudge_east -= step;
+                    map.commit_nudge();
+                    ctx.request_repaint();
                 }
-                if ui.button("➡").on_hover_text("Восток").clicked() {
+                if ui.button("➡").on_hover_text("Карта на восток").clicked() {
                     map.nudge_east += step;
+                    map.commit_nudge();
+                    ctx.request_repaint();
                 }
-                ui.label(format!(
-                    "ожидает dE {:+.1}, dN {:+.1}",
-                    map.nudge_east, map.nudge_north
-                ));
             });
+            ui.label(
+                egui::RichText::new(format!(
+                    "карта сдвинута: dE {:+.1} м, dN {:+.1} м (относительно чертежа)",
+                    map.offset_east, map.offset_north
+                ))
+                .weak()
+                .small(),
+            );
             ui.separator();
 
             // Прогресс загрузки тайлов и диагностика.

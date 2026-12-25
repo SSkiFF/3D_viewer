@@ -187,9 +187,10 @@ fn fetch_map_tile(src: MapSource, key: TileKey) -> (Result<Vec<u8>, String>, u8,
 
 /// Скачивает прозрачный тайл WMS НСПД с автопонижением зума.
 ///
-/// Пробует пользовательский шаблон, затем запасные форматы портала. Кэш
-/// проверяется по сигнатуре PNG: WAF умеет отдавать HTML с кодом 200, и такой
-/// файл раньше «залипал» в кэше навсегда.
+/// Порядок попыток: запомненный рабочий вариант → встроенный шаблон → запасные
+/// форматы портала → имена слоёв из GetCapabilities. НСПД в `LAYERS` не всегда
+/// принимает числовой id: при ошибке WMS (`ServiceException`, HTTP 500) имя
+/// слоя подбирается автоматически по возможностям сервера.
 fn fetch_nspd_tile(
     template: &str,
     layer_id: u32,
@@ -201,33 +202,68 @@ fn fetch_nspd_tile(
     let mut y = key.y >> (key.z - z);
     let mut last_err = String::new();
     let mut last_url = String::new();
+
+    let try_url = |url: &str| -> Result<Vec<u8>, String> {
+        match download_nspd(url) {
+            Ok(bytes) if crate::map_tiles::is_png(&bytes) => Ok(bytes),
+            Ok(bytes) => Err(format!(
+                "не PNG ({} байт): {}",
+                bytes.len(),
+                brief_xml_error(&String::from_utf8_lossy(&bytes))
+            )),
+            Err(e) => Err(e),
+        }
+    };
+
     loop {
         if let Some(bytes) = cache::read_tile(dir, z, x, y) {
             if crate::map_tiles::is_png(&bytes) {
-                let url = crate::map_tiles::nspd_candidates(template, layer_id, z, x, y)
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default();
+                let url = crate::map_tiles::nspd_tile_url_tpl(template, layer_id, z, x, y);
                 return (Ok(bytes), z, url);
             }
-            // Битый кэш (HTML/JSON вместо PNG) — удаляем и качаем заново.
+            // Битый кэш (HTML/XML вместо PNG) — удаляем и качаем заново.
             cache::remove_tile(dir, z, x, y);
         }
-        for url in crate::map_tiles::nspd_candidates(template, layer_id, z, x, y) {
+
+        let base = crate::map_tiles::nspd_tile_url_tpl(template, layer_id, z, x, y);
+        let mut urls: Vec<String> = Vec::new();
+        if let Some(name) = nspd_working_layer(layer_id) {
+            urls.push(with_layers(&base, &name));
+        }
+        urls.push(base.clone());
+        for u in crate::map_tiles::nspd_candidates(template, layer_id, z, x, y) {
+            if !urls.iter().any(|v| *v == u) {
+                urls.push(u);
+            }
+        }
+
+        for url in &urls {
             last_url = url.clone();
-            match download_nspd(&url) {
-                Ok(bytes) if crate::map_tiles::is_png(&bytes) => {
-                    cache::write_tile(dir, z, x, y, &bytes);
-                    return (Ok(bytes), z, url);
-                }
+            match try_url(url) {
                 Ok(bytes) => {
-                    let head: String = String::from_utf8_lossy(&bytes[..bytes.len().min(120)])
-                        .replace(['\n', '\r'], " ");
-                    last_err = format!("не PNG ({} байт): {head}", bytes.len());
+                    cache::write_tile(dir, z, x, y, &bytes);
+                    return (Ok(bytes), z, url.clone());
                 }
                 Err(e) => last_err = e,
             }
         }
+
+        // Сервер понял запрос, но отверг параметры: подбираем имя слоя.
+        if is_wms_param_error(&last_err) {
+            for name in nspd_capability_layers(template, layer_id) {
+                let url = with_layers(&urls[0], &name);
+                last_url = url.clone();
+                match try_url(&url) {
+                    Ok(bytes) => {
+                        cache::write_tile(dir, z, x, y, &bytes);
+                        remember_nspd_layer(layer_id, &name);
+                        return (Ok(bytes), z, url);
+                    }
+                    Err(e) => last_err = format!("{e} · LAYERS={name}"),
+                }
+            }
+        }
+
         // НСПД на высоких зумах отдаёт пустые/403/404 тайлы.
         if soft_failure(&last_err) && z > 12 {
             z -= 1;
@@ -237,6 +273,125 @@ fn fetch_nspd_tile(
         }
         return (Err(last_err), z, last_url);
     }
+}
+
+/// Кэш имён слоёв из GetCapabilities по id слоя.
+static NSPD_CAPS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<u32, Vec<String>>>,
+> = std::sync::OnceLock::new();
+
+/// Подобранное рабочее имя слоя: следующие тайлы запрашиваются сразу с ним.
+static NSPD_WORKING: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<u32, String>>,
+> = std::sync::OnceLock::new();
+
+fn nspd_working_layer(layer_id: u32) -> Option<String> {
+    let m = NSPD_WORKING.get_or_init(Default::default).lock().ok()?;
+    m.get(&layer_id).cloned()
+}
+
+fn remember_nspd_layer(layer_id: u32, name: &str) {
+    if let Ok(mut m) = NSPD_WORKING.get_or_init(Default::default).lock() {
+        m.insert(layer_id, name.to_string());
+    }
+}
+
+/// Имена слоёв из `GetCapabilities` (кэшируются на процесс).
+fn nspd_capability_layers(template: &str, layer_id: u32) -> Vec<String> {
+    let cache = NSPD_CAPS.get_or_init(Default::default);
+    if let Ok(m) = cache.lock() {
+        if let Some(v) = m.get(&layer_id) {
+            return v.clone();
+        }
+    }
+    let base = template.split('?').next().unwrap_or(template).trim();
+    let base = base
+        .replace("{layer_id}", &layer_id.to_string())
+        .replace("{layer}", &layer_id.to_string());
+    let url = format!("{base}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabilities");
+    let mut names: Vec<String> = Vec::new();
+    if let Ok(bytes) = download_nspd(&url) {
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let mut rest = text.as_str();
+        while let Some(i) = rest.find("<Name>") {
+            rest = &rest[i + 6..];
+            let Some(j) = rest.find("</Name>") else { break };
+            let n = rest[..j].trim().to_string();
+            if !n.is_empty() && !names.iter().any(|x| *x == n) {
+                names.push(n);
+            }
+            rest = &rest[j + 7..];
+            if names.len() >= 24 {
+                break;
+            }
+        }
+    }
+    if let Ok(mut m) = cache.lock() {
+        m.insert(layer_id, names.clone());
+    }
+    names
+}
+
+/// Ошибка, из-за которой виноваты параметры запроса (а не сеть и не зум).
+fn is_wms_param_error(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("serviceexception")
+        || e.contains("http 500")
+        || e.contains("invalid")
+        || e.contains("layer")
+        || e.contains("srs")
+}
+
+/// Подменяет значение параметра `LAYERS` в готовом URL.
+fn with_layers(url: &str, name: &str) -> String {
+    for key in ["LAYERS=", "layers="] {
+        if let Some(i) = url.find(key) {
+            let start = i + key.len();
+            let end = url[start..]
+                .find('&')
+                .map(|j| start + j)
+                .unwrap_or(url.len());
+            return format!("{}{}{}", &url[..start], name, &url[end..]);
+        }
+    }
+    url.to_string()
+}
+
+/// Короткое читаемое сообщение из WMS-ответа об ошибке.
+///
+/// `ServiceException` из НСПД приходит как XML; вытаскиваем код, локатор и
+/// текст, иначе показываем начало тела — легче понять, что просит сервер.
+fn brief_xml_error(body: &str) -> String {
+    let b = body.replace(['\n', '\r'], " ");
+    let mut out = String::new();
+    for (attr, q) in [("code=\"", '"'), ("locator=\"", '"')] {
+        if let Some(i) = b.find(attr) {
+            let rest = &b[i + attr.len()..];
+            if let Some(j) = rest.find(q) {
+                out.push_str(rest[..j].trim());
+                out.push(' ');
+            }
+        }
+    }
+    if let Some(i) = b.find("ServiceException") {
+        let after = &b[i..];
+        if let Some(gt) = after.find('>') {
+            let rest = &after[gt + 1..];
+            if let Some(lt) = rest.find('<') {
+                let msg = rest[..lt].trim();
+                if !msg.is_empty() {
+                    out.push_str(msg);
+                }
+            }
+        }
+    }
+    let out = out.trim();
+    let out = if out.is_empty() {
+        b.chars().take(240).collect::<String>()
+    } else {
+        out.to_string()
+    };
+    out.chars().take(300).collect()
 }
 
 /// Ошибка, при которой имеет смысл понизить зум (нет тайла / нет доступа).
@@ -340,12 +495,8 @@ fn download_nspd(url: &str) -> Result<Vec<u8>, String> {
             Err(ureq::Error::Status(code, resp)) => {
                 let ct = resp.header("content-type").unwrap_or("").to_string();
                 let mut body = String::new();
-                let _ = resp.into_reader().take(4096).read_to_string(&mut body);
-                let body: String = body.chars().take(140).collect();
-                return Err(format!(
-                    "HTTP {code} ({ct}): {}",
-                    body.replace(['\n', '\r'], " ")
-                ));
+                let _ = resp.into_reader().take(8192).read_to_string(&mut body);
+                return Err(format!("HTTP {code} ({ct}): {}", brief_xml_error(&body)));
             }
             Err(e) => return Err(format!("{e}")),
         };

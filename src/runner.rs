@@ -1322,6 +1322,8 @@ impl ApplicationHandler for State {
                     }
                     let avail = ctx.available_rect();
                     self.app.viewcube(ctx, avail);
+                    // Гизмо осей X/Y/Z: клик по оси — вид вдоль этой оси.
+                    self.app.axis_gizmo(ctx, avail);
                 });
                 
                 let po = out.platform_output;
