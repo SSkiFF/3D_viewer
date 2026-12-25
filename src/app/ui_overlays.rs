@@ -63,11 +63,67 @@ fn paint_poly_fill(painter: &egui::Painter, poly: &[egui::Pos2], fill: egui::Col
     painter.add(egui::Shape::closed_line(ring, egui::Stroke::new(1.5_f32, outline)));
 }
 
+/// Контур выделения (рамка / полилиния) — ровно той же проекцией, что и
+/// проверка попадания точек в `compute_select`.
+fn draw_select_contour(app: &App, ctx: &egui::Context, clip: egui::Rect) {
+    let ppp = ctx.pixels_per_point();
+    let painter = ctx
+        .layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("select_contour"),
+        ))
+        .with_clip_rect(clip);
+    let col = egui::Color32::from_rgb(90, 235, 130);
+    let st = egui::Stroke::new(2.0_f32, col);
+    match &app.select_state {
+        SelectState::Frame { a, b } => {
+            let (Some(p0), Some(p1)) = (app.project_to_egui(a, ppp), app.project_to_egui(b, ppp)) else { return };
+            painter.rect_stroke(egui::Rect::from_two_pos(p0, p1), 0.0, st);
+        }
+        SelectState::Drawing(pts) => {
+            let ps: Vec<egui::Pos2> = pts
+                .iter()
+                .filter_map(|p| app.project_to_egui(p, ppp))
+                .collect();
+            if ps.len() >= 2 {
+                painter.add(egui::Shape::line(ps.clone(), st));
+            }
+            for q in &ps {
+                painter.circle_filled(*q, 3.0, col);
+            }
+            if let (Some(&last), Some(cur)) = (
+                ps.last(),
+                ctx.input(|i| i.pointer.latest_pos()),
+            ) {
+                painter.line_segment([last, cur], egui::Stroke::new(1.0_f32, col.gamma_multiply(0.5)));
+            }
+        }
+        SelectState::Closed(pts) => {
+            let mut ps: Vec<egui::Pos2> = pts
+                .iter()
+                .filter_map(|p| app.project_to_egui(p, ppp))
+                .collect();
+            if ps.len() >= 2 && ps.first() == ps.last() {
+                ps.pop();
+            }
+            if ps.len() >= 2 {
+                painter.add(egui::Shape::closed_line(ps, st));
+            }
+        }
+        SelectState::None => {}
+    }
+}
+
 /// Оверлеи поверх 3D-вида. clip_rect = available_rect, чтобы ничего не наползало на панели.
 pub fn draw_overlays(app: &mut App, ctx: &egui::Context) {
     // Clip: рисуем только в области 3D-вида (между панелями egui)
     let clip = ctx.input(|i| i.screen_rect()).intersect(ctx.available_rect());
     let modal_open = crate::file_browser::is_open() || app.exit_prompt.open;
+
+    // Контур выделения (та же проекция, что и для попадания точек).
+    if !modal_open {
+        draw_select_contour(app, ctx, clip);
+    }
 
     // 1. Координаты курсора (левый нижний угол 3D-вида)
     if !modal_open {

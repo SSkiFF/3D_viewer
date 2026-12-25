@@ -1265,6 +1265,7 @@ impl ApplicationHandler for State {
                 let shapes = out.shapes;
                 let td = out.textures_delta;
                 let ppp = out.pixels_per_point;
+                self.app.ui_ppp = ppp;
                 // Обрабатываем команды вьюпорта (включая Close / CancelClose).
                 let mut close_now = false;
                 for (_id, vo) in out.viewport_output.iter() {

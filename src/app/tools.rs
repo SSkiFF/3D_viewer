@@ -301,13 +301,14 @@ impl App {
         self.select_points.clear();
         let idx = self.active;
         let Some(c) = self.clouds.get(idx) else { return; };
-        // Выделение «как на экране»: и контур, и точки проверяются в экранных координатах
-        let vp = glam::Mat4::from_cols_array_2d(&self.view_proj);
-        let (sw, sh) = (self.screen_size[0], self.screen_size[1]);
+        // Выделение «как на экране»: и контур, и точки проверяются одной и той же
+        // проекцией (та же матрица ViewProj, тот же размер окна и DPI), что и
+        // зелёная линия контура в оверлее.
+        let ppp = self.ui_ppp;
+        let vp = self.view_proj;
+        let ss = self.screen_size;
         let to_screen = |p: &Vec3| -> Option<(f32, f32)> {
-            let clip = vp * glam::Vec4::new(p.x, p.y, p.z, 1.0);
-            if clip.w <= 0.0 { return None; }
-            Some(((clip.x / clip.w * 0.5 + 0.5) * sw, (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * sh))
+            Self::project_pt(&vp, ss, ppp, p).map(|q| (q.x, q.y))
         };
         let step = (c.points.len() / 1_200_000).max(1);
         match &self.select_state {
@@ -348,9 +349,7 @@ impl App {
             } else { false }
         };
         let cad_to_screen = |p: [f32; 3]| -> Option<(f32, f32)> {
-            let clip = vp * glam::Vec4::new(p[0], p[1], p[2], 1.0);
-            if clip.w <= 0.0 { return None; }
-            Some(((clip.x / clip.w * 0.5 + 0.5) * sw, (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * sh))
+            Self::project_pt(&vp, ss, ppp, &Vec3::from(p)).map(|q| (q.x, q.y))
         };
         let layer_on = |k: usize, arr: &[u16]| -> bool {
             let l = arr.get(k).copied().unwrap_or(0) as usize;

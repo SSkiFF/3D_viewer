@@ -37,6 +37,9 @@ anyhow = "1.0"          # Удобная обработка ошибок
 las = { version = "0.8", features = ["laz-parallel"] } # LAS/LAZ поддержка
 dxf = "0.6"
 acadrust = { version = "0.6.9", default-features = false }
+# КПТ Росреестра: XML и ZIP (чистый Rust, без C-зависимостей)
+roxmltree = "0.20"
+zip = { version = "0.6", default-features = false, features = ["deflate"] }
 
 # Логирование
 log = "0.4"

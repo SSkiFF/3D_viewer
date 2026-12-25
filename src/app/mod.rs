@@ -20,7 +20,7 @@ use glam::{Vec3, DVec3};
 use crate::data::point_cloud::{Point, PointCloud};
 use crate::data::wall::WallPolyline;
 use crate::loaders::format_detect::{self, PointCloudFormat};
-use crate::loaders::{las_laz, txt, e57, dxf, dwg};
+use crate::loaders::{las_laz, txt, e57, dxf, dwg, kpt};
 use crate::tools::{wall_finder, exporter, classify, dtm, dxf_reader};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -240,6 +240,8 @@ pub struct App {
     pub cursor_screen: Option<egui::Pos2>,
     pub view_proj: [[f32; 4]; 4],
     pub screen_size: [f32; 2],
+    /// Масштаб DPI (egui pixels_per_point) — для единой проекции 3D -> экран.
+    pub ui_ppp: f32,
     pub camera_distance: f32,
     pub section_axis: Option<SectionAxis>,
     pub show_section_axis_dialog: bool,
@@ -316,6 +318,7 @@ fn load_cloud(
         PointCloudFormat::E57 => e57::load_e57(path),
         PointCloudFormat::Dxf => dxf::load_dxf_ctx_off(path, ctx.clone(), scene_offset),
         PointCloudFormat::Dwg => dwg::load_dwg_ctx_off(path, ctx.clone(), scene_offset),
+        PointCloudFormat::Kpt => kpt::load_kpt_ctx_off(path, ctx.clone(), scene_offset),
         PointCloudFormat::Unknown => Err(anyhow::anyhow!("Неизвестный формат")),
     }.map_err(|e| {
         if e.to_string().contains("__CANCELLED__") { "__CANCELLED__".to_string() }
@@ -388,7 +391,7 @@ impl App {
             magnifier: magnifier::MagnifierState::default(),
             cursor_screen: None,
             view_proj: [[0.0; 4]; 4],
-            screen_size: [1280.0, 720.0],
+            screen_size: [1280.0, 720.0], ui_ppp: 1.0,
             camera_distance: 10.0,
             section_axis: Some(SectionAxis::Horizontal),
             show_section_axis_dialog: false,
@@ -1007,9 +1010,39 @@ impl App {
             self.selection.clear(); self.select_points.clear();
             self.rebuild_display();
         }
+        self.selected_cad_lines.clear();
+        self.selected_cad_texts.clear();
+        self.selected_triangles.clear();
+        self.selection.clear();
         self.selection_dirty = true;
         self.hist_key = (usize::MAX, 0);
         self.say("Облако удалено из проекта");
+    }
+
+    /// Проекция точки сцены в экранные координаты egui (логические пиксели).
+    ///
+    /// Одна и та же функция используется и для проверки попадания точек внутрь
+    /// контура, и для отрисовки самого контура — поэтому сдвига быть не может.
+    pub fn project_pt(
+        vp: &[[f32; 4]; 4],
+        screen_size: [f32; 2],
+        ppp: f32,
+        p: &Vec3,
+    ) -> Option<egui::Pos2> {
+        let m = glam::Mat4::from_cols_array_2d(vp);
+        let clip = m * glam::Vec4::new(p.x, p.y, p.z, 1.0);
+        if clip.w <= 0.0 { return None; }
+        let k = 1.0 / ppp.max(1e-3);
+        let sw = screen_size[0] * k;
+        let sh = screen_size[1] * k;
+        Some(egui::pos2(
+            (clip.x / clip.w * 0.5 + 0.5) * sw,
+            (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * sh,
+        ))
+    }
+
+    pub fn project_to_egui(&self, p: &Vec3, ppp: f32) -> Option<egui::Pos2> {
+        Self::project_pt(&self.view_proj, self.screen_size, ppp, p)
     }
 
     pub(crate) fn reset_select(&mut self) {

@@ -345,8 +345,10 @@ impl App {
             });
             if remove_idx.is_some() { break; }
         }
+        // Отложенное удаление: применяется после обхода списка.
         if let Some(i) = remove_idx {
-            self.remove_cloud(i);
+            self.tree_remove = Some(i);
+            self.apply_tree_removal();
         }
         let active = self.active;
         let layers_meta: Vec<(String, bool)> = self.clouds.get(active)

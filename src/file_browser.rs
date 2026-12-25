@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::app::App;
 
-const SUPPORTED_ALL: &[&str] = &["las", "laz", "txt", "xyz", "dwg", "dxf"];
+const SUPPORTED_ALL: &[&str] = &["las", "laz", "txt", "xyz", "dwg", "dxf", "xml", "zip"];
 const SUPPORTED_CAD: &[&str] = &["dwg", "dxf"];
 const SUPPORTED_LAS: &[&str] = &["las", "laz"];
 const SUPPORTED_TXT: &[&str] = &["txt", "xyz"];
@@ -377,6 +377,7 @@ fn file_card(ui: &mut egui::Ui, f: &FoundFile, selected: bool, is_mobile: bool) 
     let tag = match f.ext.as_str() {
         "dwg" => "[DWG]",
         "dxf" => "[DXF]",
+        "xml" | "zip" => "[КПТ]",
         "las" | "laz" => "[LAS]",
         _ => "[TXT]",
     };

@@ -4,3 +4,4 @@ pub mod txt; // Добавь это
 pub mod dxf;
 pub mod dwg;
 pub mod format_detect;
+pub mod kpt; // КПТ Росреестра (.xml/.zip)

@@ -401,14 +401,17 @@ ui.label("Облака точек:");
 if self.clouds.is_empty() { ui.label("(пусто)"); }
 for i in 0..self.clouds.len() {
 if i >= self.visible.len() { continue; }
-let is_cad = self.clouds[i].is_cad;
-let layers_n = self.clouds[i].cad_layers.len();
+// Безопасный доступ: облако могло быть удалено в этом же кадре.
+let Some((is_cad, layers_n)) = self.clouds.get(i).map(|c| (c.is_cad, c.cad_layers.len())) else { continue; };
 let _shown = ui.horizontal(|ui| {
 ui.checkbox(&mut self.visible[i], "");
+let (cname, npts, nlines) = self.clouds.get(i)
+    .map(|c| (c.name.clone(), c.points.len(), c.lines.len()))
+    .unwrap_or_default();
 let n = if is_cad {
-format!("{} ({} лин., {} сл.)", self.clouds[i].name, self.clouds[i].lines.len(), layers_n)
+format!("{} ({} лин., {} сл.)", cname, nlines, layers_n)
 } else {
-format!("{} ({} pts)", self.clouds[i].name, self.clouds[i].points.len())
+format!("{} ({} pts)", cname, npts)
 };
 let resp = ui.selectable_label(self.active == i, n);
 if resp.clicked() && self.active != i {
@@ -420,16 +423,16 @@ self.reset_section();
 self.rebuild_display();
 }
 resp.context_menu(|ui| {
-if ui.button("🗑 Удалить").clicked() { self.remove_cloud(i); ui.close_menu(); }
+if ui.button("🗑 Удалить").clicked() { self.tree_remove = Some(i); ui.close_menu(); }
 if ui.button("🔍 Приблизить").clicked() { self.view_cmd = Some(ViewCmd::FitCloud(i)); ui.close_menu(); }
 if ui.button("💾 Экспорт текущего отображения").clicked() { self.active = i; self.export_active(); ui.close_menu(); }
 });
 }).response;
 if is_cad && layers_n > 0 {
-let cloud_name = self.clouds[i].name.clone();
-let layers_meta: Vec<(String, [f32; 3], bool, usize)> = self.clouds[i].cad_layers.iter()
-.map(|l| (l.name.clone(), l.color, l.on, l.count))
-.collect();
+let cloud_name = self.clouds.get(i).map(|c| c.name.clone()).unwrap_or_default();
+let layers_meta: Vec<(String, [f32; 3], bool, usize)> = self.clouds.get(i)
+.map(|c| c.cad_layers.iter().map(|l| (l.name.clone(), l.color, l.on, l.count)).collect())
+.unwrap_or_default();
 let layer_vis = |app: &Self, k: usize| -> bool {
 app.cad_layer_visible.get(i).and_then(|v| v.get(k).copied())
     .unwrap_or(layers_meta[k].2)
@@ -488,6 +491,8 @@ if any_changed {
 }
 }
 }
+// Отложенное удаление: строго после обхода дерева и всех циклов кадра.
+self.apply_tree_removal();
 ui.separator();
 ui.label(egui::RichText::new("Подложки карт").strong());
 if self.map.instances.is_empty() {

@@ -5,7 +5,7 @@ use anyhow::Result;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointCloudFormat {
-    Las, Laz, E57, Txt, Dxf, Dwg, Unknown,
+    Las, Laz, E57, Txt, Dxf, Dwg, Kpt, Unknown,
 }
 
 pub fn detect_format(path: &Path) -> Result<PointCloudFormat> {
@@ -16,6 +16,8 @@ pub fn detect_format(path: &Path) -> Result<PointCloudFormat> {
         "e57" => return Ok(PointCloudFormat::E57),
         "dxf" => return Ok(PointCloudFormat::Dxf),
         "dwg" => return Ok(PointCloudFormat::Dwg),
+        // КПТ Росреестра: XML или ZIP с .xml/.sig
+        "xml" | "zip" => return Ok(PointCloudFormat::Kpt),
         _ => {}
     }
 
