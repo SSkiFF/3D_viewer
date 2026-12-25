@@ -171,11 +171,28 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             }
             if let Some(err) = &map.pkk_error {
                 ui.label(
-                    egui::RichText::new(format!("⚠ НСПД недоступен (слой {}): {err}", map.pkk_layer_id))
+                    egui::RichText::new(format!("⚠ НСПД недоступен (слой {})", map.pkk_layer_id))
                         .color(egui::Color32::from_rgb(240, 170, 90))
                         .small(),
                 );
-                ui.label(egui::RichText::new("Карта продолжает работать без оверлея. Проверьте интернет/ID слоя.").weak().small());
+                // Полный ответ сервера: по нему видно, что именно он просит.
+                ui.collapsing("Что ответил НСПД", |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(err.as_str()).small().monospace())
+                            .wrap(true)
+                            .selectable(true),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.small_button("📋 Копировать").clicked() {
+                            ui.ctx().copy_text(err.clone());
+                        }
+                        ui.label(
+                            egui::RichText::new("Карта работает и без оверлея")
+                                .weak()
+                                .small(),
+                        );
+                    });
+                });
             }
             if map.pkk {
                 let done = map.pkk_loaded.len();

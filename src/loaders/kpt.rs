@@ -95,6 +95,13 @@ fn layer_of_tag(tag: &str) -> Option<KptLayer> {
         "zones_and_territories_record" | "municipal_boundary" | "inhabited_locality_boundary" => {
             Some(KptLayer::Boundary)
         }
+        // В выписках встречаются «_record»-варианты и публичные сервитуты.
+        other if other.contains("boundary")
+            || other.contains("zone")
+            || other.contains("easement") =>
+        {
+            Some(KptLayer::Boundary)
+        }
         _ => None,
     }
 }
@@ -107,8 +114,16 @@ fn layer_of_tag(tag: &str) -> Option<KptLayer> {
 /// поэтому слой определяем подъёмом по всем предкам.
 fn record_of<'a, 'i>(node: Node<'a, 'i>) -> Option<(KptLayer, Node<'a, 'i>)> {
     for a in node.ancestors().filter(|a| a.is_element()) {
-        if let Some(layer) = layer_of_tag(a.tag_name().name()) {
+        let name = a.tag_name().name();
+        let tag = name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase();
+        if let Some(layer) = layer_of_tag(&tag) {
             return Some((layer, a));
+        }
+        // Первый же узел-запись решает слой. Иначе контуры вложенных в квартал
+        // границ и ЗОУИТ «поднимались» до cadastral_block и рисовались как
+        // квартал — отсюда лишние линии поверх участков.
+        if tag.ends_with("_record") {
+            return None;
         }
     }
     None
@@ -405,7 +420,14 @@ pub fn load_kpt_ctx_off(
     let z_default = 0.0f64;
     let mut layers: Vec<CadLayer> = KptLayer::ALL
         .iter()
-        .map(|l| CadLayer { name: l.name().to_string(), color: l.color(), count: 0, on: true })
+        // «Границы» (муниципальные, населённых пунктов, ЗОУИТ) по умолчанию
+        // выключены: в выписке их много, и они идут далеко за квартал.
+        .map(|l| CadLayer {
+            name: l.name().to_string(),
+            color: l.color(),
+            count: 0,
+            on: *l != KptLayer::Boundary,
+        })
         .collect();
     // Слой подписей кадастровых номеров.
     let label_layer = layers.len() as u16;

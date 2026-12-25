@@ -698,28 +698,42 @@ pub fn nspd_tile_url(layer_id: u32, z: u8, x: u32, y: u32) -> String {
 }
 
 /// Варианты URL тайла НСПД: сначала пользовательский/встроенный шаблон, затем
-/// запасные форматы того же портала (WMS 1.3.0 с `CRS` и растровые тайлы
-/// `/api/geoportal/v2/tiles/...`). Первый отдавший PNG и выигрывает.
+/// схемы, проверенные на живом портале сторонними клиентами:
+///   * WMS 1.3.0 + `CRS=EPSG:3857` — так запрашивает QGIS-плагин НСПД;
+///   * WMS 1.3.0 + `CRS=EPSG:4326` в градусах — схема клиента pynspd;
+///   * растровые тайлы `/api/geoportal/v2/tiles/...` и резерв ПКК.
+/// Первый ответивший PNG и выигрывает.
 pub fn nspd_candidates(template: &str, layer_id: u32, z: u8, x: u32, y: u32) -> Vec<String> {
     let mut out = vec![nspd_tile_url_tpl(template, layer_id, z, x, y)];
     if template.trim().is_empty() {
         let (min_x, min_y, max_x, max_y) = tile_mercator_bounds(z, x, y);
+        let (lat0, lon0) = crs::mercator_to_lonlat(min_x, min_y);
+        let (lat1, lon1) = crs::mercator_to_lonlat(max_x, max_y);
+        let base = format!("https://nspd.gov.ru/api/aeggis/v3/{layer_id}/wms");
+        let meters = format!("{min_x:.3},{min_y:.3},{max_x:.3},{max_y:.3}");
+        let degrees = format!("{lon0:.7},{lat0:.7},{lon1:.7},{lat1:.7}");
+        let tail = "&STYLES=&WIDTH=256&HEIGHT=256";
+        // WMS 1.3.0 в метрах — как в QGIS-плагине НСПД.
         out.push(format!(
-            "https://nspd.gov.ru/api/aeggis/v3/{layer_id}/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&FORMAT=image/png&TRANSPARENT=true&LAYERS={layer_id}&STYLES=&CRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX={min_x:.3},{min_y:.3},{max_x:.3},{max_y:.3}"
+            "{base}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&FORMAT=image/png&TRANSPARENT=true&LAYERS={layer_id}{tail}&CRS=EPSG:3857&BBOX={meters}"
         ));
+        // WMS 1.3.0 в градусах — как в клиенте pynspd.
+        out.push(format!(
+            "{base}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&FORMAT=image/png&TRANSPARENT=true&LAYERS={layer_id}{tail}&CRS=EPSG:4326&BBOX={degrees}"
+        ));
+        // WMS 1.1.1 в градусах (`SRS`, порядок осей x,y).
+        out.push(format!(
+            "{base}?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&FORMAT=image/png&TRANSPARENT=true&LAYERS={layer_id}{tail}&SRS=EPSG:4326&BBOX={degrees}"
+        ));
+        // Строчные имена параметров: прокси aeggis бывает чувствителен к регистру.
+        out.push(format!(
+            "{base}?service=WMS&version=1.3.0&request=GetMap&format=image/png&transparent=true&layers={layer_id}&styles=&width=256&height=256&crs=EPSG:3857&bbox={meters}"
+        ));
+        // Растровые тайлы портала.
         out.push(format!(
             "https://nspd.gov.ru/api/geoportal/v2/tiles/{layer_id}/{z}/{x}/{y}"
         ));
-        // Вариант в градусах: часть WMS-сервисов публикует только EPSG:4326
-        // (в WMS 1.1.1 порядок осей — долгота, широта).
-        {
-            let (lat0, lon0) = crs::mercator_to_lonlat(min_x, min_y);
-            let (lat1, lon1) = crs::mercator_to_lonlat(max_x, max_y);
-            out.push(format!(
-                "https://nspd.gov.ru/api/aeggis/v3/{layer_id}/wms?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&FORMAT=image/png&TRANSPARENT=true&LAYERS={layer_id}&STYLES=&SRS=EPSG:4326&WIDTH=256&HEIGHT=256&BBOX={lon0:.7},{lat0:.7},{lon1:.7},{lat1:.7}"
-            ));
-        }
-        // Последний резерв — растровые тайлы ПКК (ArcGIS) для участков.
+        // Резерв — растровые тайлы ПКК (ArcGIS) для участков.
         if layer_id == 36048 {
             out.push(format!(
                 "https://pkk.rosreestr.ru/arcgis/rest/services/PKKBase/Parcels/MapServer/tile/{z}/{y}/{x}"

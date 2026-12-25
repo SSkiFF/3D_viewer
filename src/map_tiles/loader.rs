@@ -23,6 +23,32 @@ const NSPD_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537
 const NSPD_REFERER: &str = "https://nspd.gov.ru/map";
 const NSPD_ORIGIN: &str = "https://nspd.gov.ru";
 
+/// `Referer` с активным слоем: так делает QGIS-плагин НСПД
+/// (`https://nspd.gov.ru/map?active_layers=<id>`), иначе WMS может отказать.
+fn nspd_referer(url: &str) -> String {
+    if let Some(i) = url.find("/v3/") {
+        let id: String = url[i + 4..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if !id.is_empty() {
+            return format!("{NSPD_REFERER}?active_layers={id}");
+        }
+    }
+    NSPD_REFERER.to_string()
+}
+
+/// Настоящая ли это картинка. WAF и зеркала умеют отдавать 200 с HTML или
+/// JSON; такой «тайл» раньше писался в кэш, считался загруженным и давал
+/// пустые квадраты вместо карты.
+pub fn is_image(b: &[u8]) -> bool {
+    b.starts_with(&[0xFF, 0xD8, 0xFF])                       // JPEG
+        || b.starts_with(&[0x89, b'P', b'N', b'G'])           // PNG
+        || (b.len() > 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP")
+        || b.starts_with(b"GIF8")
+        || b.starts_with(b"BM")
+}
+
 /// Максимум одновременных запросов тайлов за кадр.
 pub const MAX_PARALLEL_REQUESTS: usize = 16;
 
@@ -90,11 +116,15 @@ impl TileLoader {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             if let Some(bytes) = cache::read_tile(source_dir, key.z, key.x, key.y) {
-                let _ = tx.send(TileReply { key, bytes: Ok(bytes), data_z: key.z, url });
-                ctx.request_repaint();
-                return;
+                if is_image(&bytes) {
+                    let _ = tx.send(TileReply { key, bytes: Ok(bytes), data_z: key.z, url });
+                    ctx.request_repaint();
+                    return;
+                }
+                cache::remove_tile(source_dir, key.z, key.x, key.y);
             }
-            let result = download(&url, timeout_secs, referer.as_deref(), None);
+            let result = download(&url, timeout_secs, referer.as_deref(), None)
+                .and_then(|b| if is_image(&b) { Ok(b) } else { Err(format!("не картинка ({} байт)", b.len())) });
             if let Ok(bytes) = &result {
                 cache::write_tile(source_dir, key.z, key.x, key.y, bytes);
             }
@@ -164,9 +194,22 @@ fn fetch_map_tile(src: MapSource, key: TileKey) -> (Result<Vec<u8>, String>, u8,
         };
         last_url = url.clone();
         if let Some(bytes) = cache::read_tile(src.dir(), z, x, y) {
-            return (Ok(bytes), z, url);
+            if is_image(&bytes) {
+                return (Ok(bytes), z, url);
+            }
+            // В кэше лежал HTML/JSON вместо тайла — выбрасываем и качаем заново.
+            cache::remove_tile(src.dir(), z, x, y);
         }
-        match download(&url, 20, src.referer(), src.user_agent()) {
+        let res = download(&url, 20, src.referer(), src.user_agent()).and_then(|b| {
+            if is_image(&b) {
+                Ok(b)
+            } else {
+                let head: String = String::from_utf8_lossy(&b[..b.len().min(80)])
+                    .replace(['\n', '\r'], " ");
+                Err(format!("не картинка ({} байт): {head}", b.len()))
+            }
+        });
+        match res {
             Ok(bytes) => {
                 cache::write_tile(src.dir(), z, x, y, &bytes);
                 return (Ok(bytes), z, url);
@@ -312,12 +355,15 @@ fn nspd_capability_layers(template: &str, layer_id: u32) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     if let Ok(bytes) = download_nspd(&url) {
         let text = String::from_utf8_lossy(&bytes).to_string();
-        let mut rest = text.as_str();
+        // Служебное <Name>WMS</Name> стоит в блоке <Service>: разбираем только
+        // список слоёв из <Capability>.
+        let caps = text.find("<Capability").map(|i| &text[i..]).unwrap_or(&text);
+        let mut rest = caps;
         while let Some(i) = rest.find("<Name>") {
             rest = &rest[i + 6..];
             let Some(j) = rest.find("</Name>") else { break };
             let n = rest[..j].trim().to_string();
-            if !n.is_empty() && !names.iter().any(|x| *x == n) {
+            if !n.is_empty() && !n.eq_ignore_ascii_case("wms") && !names.iter().any(|x| *x == n) {
                 names.push(n);
             }
             rest = &rest[j + 7..];
@@ -478,7 +524,7 @@ fn download_nspd(url: &str) -> Result<Vec<u8>, String> {
         agent
             .get(url)
             .set("User-Agent", NSPD_UA)
-            .set("Referer", NSPD_REFERER)
+            .set("Referer", &nspd_referer(url))
             .set("Origin", NSPD_ORIGIN)
             .set("Accept", "image/png,image/*,*/*;q=0.8")
             .set("Accept-Language", "ru-RU,ru;q=0.9")
