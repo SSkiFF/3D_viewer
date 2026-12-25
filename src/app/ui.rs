@@ -489,6 +489,49 @@ if any_changed {
 }
 }
 ui.separator();
+ui.label(egui::RichText::new("Подложки карт").strong());
+if self.map.instances.is_empty() {
+    ui.label(egui::RichText::new("(нет — загрузите в окне «Подложка карты»)").weak());
+}
+let mut remove_inst: Option<usize> = None;
+for i in 0..self.map.instances.len() {
+    let mut vis = self.map.instances[i].visible;
+    ui.horizontal(|ui| {
+        if ui
+            .checkbox(&mut vis, "")
+            .on_hover_text("Показать/скрыть подложку")
+            .changed()
+        {
+            self.map.instances[i].visible = vis;
+        }
+        let name = self.map.instances[i].name.clone();
+        ui.label(name);
+        if ui
+            .small_button("🔍 К подложке")
+            .on_hover_text("Приблизиться к центру и габаритам подложки")
+            .clicked()
+        {
+            let off = self.real_offset();
+            let inst = &self.map.instances[i];
+            let center = [
+                (inst.center.0 - off[0]) as f32,
+                (inst.center.1 - off[1]) as f32,
+                (inst.z - off[2]) as f32,
+            ];
+            let size = (inst.half.0.max(inst.half.1) * 2.0) as f32;
+            self.view_cmd = Some(ViewCmd::FitBox(center, size));
+        }
+        if ui.small_button("🗑").on_hover_text("Удалить подложку").clicked() {
+            remove_inst = Some(i);
+        }
+    });
+}
+if let Some(i) = remove_inst {
+    if i < self.map.instances.len() {
+        self.map.instances.remove(i);
+    }
+}
+ui.separator();
 ui.checkbox(&mut self.walls_visible, "Стены (линии)");
 let wall_off = self.real_offset();
 for (i, w) in self.walls.iter().enumerate() {

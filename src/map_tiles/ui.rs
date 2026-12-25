@@ -4,7 +4,10 @@ use glam::Mat4;
 
 use crate::app::App;
 use crate::map_tiles::loader::TileKey;
-use crate::map_tiles::{cache, crs, tile_mercator_bounds, CrsKind, MapSource};
+use crate::map_tiles::{
+    cache, crs, pkk_tile_url, tile_mercator_bounds, AreaMode, CoordFormat, CrsKind, MapInstance,
+    MapSource, PkkLayer, TileMercator, INSTANCE_SRC, PKK_SRC,
+};
 
 /// Максимум тайлов на один экран.
 const MAX_TILES: usize = 64;
@@ -67,6 +70,35 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     ctx.request_repaint();
                 }
             });
+            ui.horizontal_wrapped(|ui| {
+                let mut pkk = map.pkk;
+                if ui
+                    .checkbox(&mut pkk, "Слой Росреестра (ПКК)")
+                    .on_hover_text("Прозрачный оверлей ПКК поверх подложки (ArcGIS, png32)")
+                    .changed()
+                {
+                    map.pkk = pkk;
+                    map.reset_pkk();
+                }
+                ui.add_enabled_ui(map.pkk, |ui| {
+                    for (label, layer) in PkkLayer::ALL {
+                        if ui.selectable_label(map.pkk_layer == layer, label).clicked()
+                            && map.pkk_layer != layer
+                        {
+                            map.pkk_layer = layer;
+                            map.reset_pkk();
+                        }
+                    }
+                    ui.add(egui::Slider::new(&mut map.pkk_opacity, 0.1..=1.0).text("ПКК"));
+                });
+            });
+            if let Some(err) = &map.pkk_error {
+                ui.label(
+                    egui::RichText::new(format!("⚠ ПКК недоступна: {err}"))
+                        .color(egui::Color32::from_rgb(240, 170, 90))
+                        .small(),
+                );
+            }
             ui.add(egui::Slider::new(&mut map.opacity, 0.0..=1.0).text("Прозрачность"));
             ui.horizontal(|ui| {
                 ui.checkbox(&mut map.auto_z, "Z по низу облака");
@@ -88,6 +120,85 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 if let Some(z) = bottom_z {
                     map.z_height = z as f32;
                 }
+            }
+            ui.separator();
+            ui.label(egui::RichText::new("Область загрузки подложки").strong());
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut map.area_mode, AreaMode::Scene, "По облаку / чертежу");
+                ui.selectable_value(&mut map.area_mode, AreaMode::Coord, "По координате и радиусу");
+            });
+            if map.area_mode == AreaMode::Coord {
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut map.coord_format, CoordFormat::Msk, "МСК (X, Y)");
+                    ui.selectable_value(
+                        &mut map.coord_format,
+                        CoordFormat::Wgs84,
+                        "WGS84 (Широта, Долгота)",
+                    );
+                });
+                ui.horizontal_wrapped(|ui| match map.coord_format {
+                    CoordFormat::Msk => {
+                        ui.label("X:");
+                        ui.add(egui::DragValue::new(&mut map.coord_x).speed(1.0).max_decimals(3));
+                        ui.label("Y:");
+                        ui.add(egui::DragValue::new(&mut map.coord_y).speed(1.0).max_decimals(3));
+                    }
+                    CoordFormat::Wgs84 => {
+                        ui.label("Широта:");
+                        ui.add(
+                            egui::DragValue::new(&mut map.coord_lat)
+                                .speed(0.000_01)
+                                .max_decimals(7),
+                        );
+                        ui.label("Долгота:");
+                        ui.add(
+                            egui::DragValue::new(&mut map.coord_lon)
+                                .speed(0.000_01)
+                                .max_decimals(7),
+                        );
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Радиус, м:");
+                    ui.add(egui::DragValue::new(&mut map.radius_m).speed(5.0).max_decimals(0));
+                    let can = map.source != MapSource::Off;
+                    if ui
+                        .add_enabled(can, egui::Button::new("📥 Загрузить подложку"))
+                        .on_hover_text(
+                            "Добавить отдельную подложку в дерево сцены (по центру и радиусу)",
+                        )
+                        .clicked()
+                    {
+                        let (cx, cy) = match map.coord_format {
+                            CoordFormat::Msk => (map.coord_x, map.coord_y),
+                            CoordFormat::Wgs84 => {
+                                map.latlon_to_xy(map.coord_lat, map.coord_lon)
+                            }
+                        };
+                        let r = map.radius_m.max(20.0);
+                        let id = map.next_instance;
+                        map.next_instance += 1;
+                        let name = format!("Подложка {} ({:.0} м)", id, r);
+                        let status = format!("Добавлена подложка: {name}");
+                        map.instances.push(MapInstance {
+                            id,
+                            name,
+                            source: map.source,
+                            center: (cx, cy),
+                            half: (r, r),
+                            radius: r,
+                            z: map.z_height as f64,
+                            visible: true,
+                            opacity: map.opacity,
+                            textures: Default::default(),
+                            loaded: Default::default(),
+                            pending: Default::default(),
+                            failed: Default::default(),
+                        });
+                        map.status = Some(status);
+                        ctx.request_repaint();
+                    }
+                });
             }
             ui.separator();
 
@@ -460,9 +571,13 @@ fn tile_uid(k: &TileKey) -> u64 {
 }
 
 pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
+    let Some(view) = app.map_view else { return };
+    let offset = app.real_offset();
+    let rect = ctx.available_rect();
+
     if !app.map.is_on() {
-        // «Выкл»: подложка гаснет сразу — освобождаем текстуры, GPU-квады и
-        // очередь загрузок, запоздавшие ответы канала mpsc отбрасываем.
+        // «Выкл»: основная подложка гаснет сразу — освобождаем текстуры,
+        // GPU-квады и очередь загрузок, запоздавшие ответы mpsc отбрасываем.
         let map = &mut app.map;
         // Текстуры, освобождённые в прошлом кадре, удаляем сейчас.
         map.graveyard.clear();
@@ -478,14 +593,9 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
             // Запоздавшие ответы фоновых загрузок не возвращают подложку.
             map.loader.discard();
         }
-        return;
-    }
-    let Some(view) = app.map_view else { return };
-    let offset = app.real_offset();
-    let Some((mn, mx)) = app.scene_bounds_real() else { return };
+    } else if let Some((mn, mx)) = app.scene_bounds_real() {
     let auto_bottom = app.cloud_bottom_real_z();
 
-    let rect = ctx.available_rect();
     let map = &mut app.map;
     // Освобождаем текстуры прошлого кадра: их меши уже отрисованы.
     map.graveyard.clear();
@@ -580,6 +690,7 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
 
     let src = map.source;
     let dir = src.dir();
+    let merc = src.mercator();
     let z_local = (map.z_height as f64 - offset[2]) as f32;
     map.last_zoom = z;
 
@@ -619,8 +730,51 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         }
     }
 
-    // Готовые тайлы -> текстуры.
+    // Готовые тайлы -> текстуры. Ключ источника различает основную подложку,
+    // оверлей ПКК и отдельные подложки сцены.
     for (key, result) in map.loader.poll() {
+        if key.src >= PKK_SRC {
+            map.pkk_pending.remove(&key);
+            match result {
+                Ok(bytes) => match make_texture(ctx, &key, &bytes, "pkk") {
+                    Ok(tex) => {
+                        map.pkk_loaded.insert(key);
+                        map.pkk_textures.insert(key, tex);
+                        map.pkk_error = None;
+                    }
+                    Err(e) => {
+                        map.pkk_failed.insert(key);
+                        map.pkk_error = Some(e);
+                    }
+                },
+                Err(e) => {
+                    map.pkk_failed.insert(key);
+                    map.pkk_error = Some(e);
+                }
+            }
+            continue;
+        }
+        if key.src >= INSTANCE_SRC {
+            let id = (key.src - INSTANCE_SRC) as u64;
+            if let Some(inst) = map.instances.iter_mut().find(|i| i.id == id) {
+                inst.pending.remove(&key);
+                match result {
+                    Ok(bytes) => match make_texture(ctx, &key, &bytes, "inst") {
+                        Ok(tex) => {
+                            inst.loaded.insert(key);
+                            inst.textures.insert(key, tex);
+                        }
+                        Err(_) => {
+                            inst.failed.insert(key);
+                        }
+                    },
+                    Err(_) => {
+                        inst.failed.insert(key);
+                    }
+                }
+            }
+            continue;
+        }
         map.pending.remove(&key);
         match result {
             Ok(bytes) => match image::load_from_memory(&bytes) {
@@ -678,7 +832,12 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     let swap = map.swap_xy;
     let nudge = (map.offset_east, map.offset_north);
     let local = |mx: f64, my: f64| -> [f32; 3] {
-        let (lat, lon) = crs::mercator_to_lonlat(mx, my);
+        // Яндекс отдаёт тайлы в эллиптическом Меркаторе (EPSG:3395) — без
+        // обратного пересчёта через него снимки уезжают по широте.
+        let (lat, lon) = match merc {
+            TileMercator::Elliptic => crs::mercator_3395_to_lonlat(mx, my),
+            TileMercator::Web => crs::mercator_to_lonlat(mx, my),
+        };
         let (e, n) = crs::wgs84_to_proj(&params, lat, lon);
         let (x, y) = if swap { (n, e) } else { (e, n) };
         [
@@ -739,7 +898,262 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         painter.add(egui::Shape::mesh(mesh));
     }
 
+    // --- Оверлей ПКК Росреестра поверх подложки ---
+    if map.pkk && !wanted.is_empty() {
+        let layer = map.pkk_layer;
+        let pkk_src = PKK_SRC + layer.id();
+        let mut req = 0usize;
+        for key in &wanted {
+            let pk = TileKey { src: pkk_src, z: key.z, x: key.x, y: key.y };
+            if map.pkk_loaded.contains(&pk)
+                || map.pkk_textures.contains_key(&pk)
+                || map.pkk_pending.contains(&pk)
+                || map.pkk_failed.contains(&pk)
+            {
+                continue;
+            }
+            if req >= 6 {
+                break;
+            }
+            map.pkk_pending.insert(pk);
+            map.loader.request_timeout(
+                pk,
+                pkk_tile_url(layer, pk.z, pk.x, pk.y),
+                layer.dir(),
+                ctx.clone(),
+                5,
+            );
+            req += 1;
+        }
+        for key in &wanted {
+            let pk = TileKey { src: pkk_src, z: key.z, x: key.x, y: key.y };
+            if let Some(tex) = map.pkk_textures.get(&pk) {
+                draw_tile_mesh(
+                    &painter,
+                    rect,
+                    &vp,
+                    offset,
+                    z_local,
+                    TileMercator::Web,
+                    &params,
+                    swap,
+                    nudge,
+                    map.pkk_opacity,
+                    &pk,
+                    tex,
+                );
+            }
+        }
+        if !map.pkk_pending.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
+    }
+
     if !map.cancel && (map.tiles_loaded < map.tiles_wanted || !map.pending.is_empty()) {
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
     }
+    }
+
+    // --- Отдельные подложки сцены (загружены по координате и радиусу) ---
+    let params_i = app.map.params();
+    let swap_i = app.map.swap_xy;
+    let nudge_i = (app.map.offset_east, app.map.offset_north);
+    let vp_i = Mat4::from_cols_array_2d(&view.vp);
+    let painter_i = ctx
+        .layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::new("map_tiles_layer"),
+        ))
+        .with_clip_rect(rect);
+    for ii in 0..app.map.instances.len() {
+        if !app.map.instances[ii].visible {
+            continue;
+        }
+        let (src, center, half, z_real, id) = {
+            let inst = &app.map.instances[ii];
+            (inst.source, inst.center, inst.half, inst.z, inst.id)
+        };
+        if src == MapSource::Off {
+            continue;
+        }
+        let merc = src.mercator();
+        let z_local = (z_real - offset[2]) as f32;
+        // Габариты подложки в метрах проекции её источника.
+        let mut m_min = (f64::INFINITY, f64::INFINITY);
+        let mut m_max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for (x, y) in [
+            (center.0 - half.0, center.1 - half.1),
+            (center.0 + half.0, center.1 - half.1),
+            (center.0 + half.0, center.1 + half.1),
+            (center.0 - half.0, center.1 + half.1),
+        ] {
+            let (e, n) = if swap_i { (y, x) } else { (x, y) };
+            let (lat, lon) = crs::proj_to_wgs84(&params_i, e, n);
+            let (mx_, my_) = match merc {
+                TileMercator::Elliptic => crs::lonlat_to_mercator_3395(lat, lon),
+                TileMercator::Web => crs::lonlat_to_mercator(lat, lon),
+            };
+            m_min.0 = m_min.0.min(mx_ + nudge_i.0);
+            m_min.1 = m_min.1.min(my_ + nudge_i.1);
+            m_max.0 = m_max.0.max(mx_ + nudge_i.0);
+            m_max.1 = m_max.1.max(my_ + nudge_i.1);
+        }
+        if !m_min.0.is_finite() || !m_min.1.is_finite() {
+            continue;
+        }
+        // Уровень детализации: не более 16 тайлов на одну подложку.
+        let mut z = 18u8;
+        let (mut tx0, mut tx1, mut ty0, mut ty1) = (0u32, 0u32, 0u32, 0u32);
+        loop {
+            let n = 2f64.powi(z as i32);
+            let size = crs::MERC_WORLD / n;
+            let limit = n - 1.0;
+            let x0 = ((m_min.0 + crs::MERC_WORLD / 2.0) / size).floor().clamp(0.0, limit);
+            let x1 = ((m_max.0 + crs::MERC_WORLD / 2.0) / size).floor().clamp(0.0, limit);
+            let y0 = ((crs::MERC_WORLD / 2.0 - m_max.1) / size).floor().clamp(0.0, limit);
+            let y1 = ((crs::MERC_WORLD / 2.0 - m_min.1) / size).floor().clamp(0.0, limit);
+            tx0 = x0 as u32;
+            tx1 = x1 as u32;
+            ty0 = y0 as u32;
+            ty1 = y1 as u32;
+            if (x1 - x0 + 1.0) * (y1 - y0 + 1.0) <= 16.0 || z <= 3 {
+                break;
+            }
+            z -= 1;
+        }
+        let inst_src = INSTANCE_SRC + (id % 64) as u8;
+        let mut keys: Vec<TileKey> = Vec::new();
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                keys.push(TileKey { src: inst_src, z, x: tx, y: ty });
+            }
+        }
+        let mut req = 0usize;
+        {
+            let inst = &mut app.map.instances[ii];
+            for key in &keys {
+                if inst.loaded.contains(key)
+                    || inst.textures.contains_key(key)
+                    || inst.pending.contains(key)
+                    || inst.failed.contains(key)
+                {
+                    continue;
+                }
+                if req >= 8 {
+                    break;
+                }
+                if let Some(url) = src.url(key.z, key.x, key.y) {
+                    inst.pending.insert(*key);
+                    app.map.loader.request(*key, url, src.dir(), ctx.clone());
+                }
+                req += 1;
+            }
+        }
+        let inst = &app.map.instances[ii];
+        for key in &keys {
+            if let Some(tex) = inst.textures.get(key) {
+                draw_tile_mesh(
+                    &painter_i,
+                    rect,
+                    &vp_i,
+                    offset,
+                    z_local,
+                    merc,
+                    &params_i,
+                    swap_i,
+                    nudge_i,
+                    inst.opacity,
+                    key,
+                    tex,
+                );
+            }
+        }
+        if !inst.pending.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
+    }
+}
+
+/// Текстура тайла из PNG/JPEG-ответа сервера.
+fn make_texture(
+    ctx: &egui::Context,
+    key: &TileKey,
+    bytes: &[u8],
+    tag: &str,
+) -> Result<egui::TextureHandle, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    let rgba = img.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+    Ok(ctx.load_texture(
+        format!("{tag}_{}_{}_{}_{}", key.src, key.z, key.x, key.y),
+        color,
+        egui::TextureOptions::LINEAR,
+    ))
+}
+
+/// Рисует один тайл подложки как текстурированный квад в экранных координатах.
+#[allow(clippy::too_many_arguments)]
+fn draw_tile_mesh(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    vp: &Mat4,
+    offset: [f64; 3],
+    z_local: f32,
+    merc: TileMercator,
+    params: &crs::ProjParams,
+    swap: bool,
+    nudge: (f64, f64),
+    opacity: f32,
+    key: &TileKey,
+    tex: &egui::TextureHandle,
+) {
+    let (bx0, by0, bx1, by1) = tile_mercator_bounds(key.z, key.x, key.y);
+    let local = |mx: f64, my: f64| -> [f32; 3] {
+        let (lat, lon) = match merc {
+            TileMercator::Elliptic => crs::mercator_3395_to_lonlat(mx, my),
+            TileMercator::Web => crs::mercator_to_lonlat(mx, my),
+        };
+        let (e, n) = crs::wgs84_to_proj(params, lat, lon);
+        let (x, y) = if swap { (n, e) } else { (e, n) };
+        [
+            (x + nudge.0 - offset[0]) as f32,
+            (y + nudge.1 - offset[1]) as f32,
+            z_local,
+        ]
+    };
+    let c3 = [
+        local(bx0, by1),
+        local(bx1, by1),
+        local(bx1, by0),
+        local(bx0, by0),
+    ];
+    let mut pts: [Option<egui::Pos2>; 4] = [None; 4];
+    for i in 0..4 {
+        let clip = *vp * glam::Vec3::from(c3[i]).extend(1.0);
+        if clip.w <= 1e-5 {
+            return;
+        }
+        let ndc = clip.truncate() / clip.w;
+        pts[i] = Some(egui::pos2(
+            rect.left() + (ndc.x * 0.5 + 0.5) * rect.width(),
+            rect.top() + (0.5 - ndc.y * 0.5) * rect.height(),
+        ));
+    }
+    let (Some(p0), Some(p1), Some(p2), Some(p3)) = (pts[0], pts[1], pts[2], pts[3]) else {
+        return;
+    };
+    let tint = egui::Color32::from_white_alpha((opacity.clamp(0.0, 1.0) * 255.0) as u8);
+    let uv = [
+        egui::pos2(0.0, 0.0),
+        egui::pos2(1.0, 0.0),
+        egui::pos2(1.0, 1.0),
+        egui::pos2(0.0, 1.0),
+    ];
+    let mut mesh = egui::Mesh::with_texture(tex.id());
+    for (pos, u) in [(p0, uv[0]), (p1, uv[1]), (p2, uv[2]), (p3, uv[3])] {
+        mesh.vertices.push(egui::epaint::Vertex { pos, uv: u, color: tint });
+    }
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(egui::Shape::mesh(mesh));
 }

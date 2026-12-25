@@ -191,6 +191,50 @@ impl GeorefState {
         self.dirty = true;
     }
 
+    /// Автоматическое сопоставление порядка исходных и целевых точек.
+    ///
+    /// Ищет перестановку целевых точек с минимальным плановым СКО после
+    /// жёсткого сдвига + поворота (правая ориентация, без отражения),
+    /// затем переписывает целевые координаты строго напротив исходных.
+    pub fn match_order(&mut self) -> Result<f64, String> {
+        let src_rows: Vec<usize> = (0..self.points.len())
+            .filter(|&i| self.points[i].has_cloud)
+            .collect();
+        let dst_rows: Vec<usize> = (0..self.points.len())
+            .filter(|&i| self.points[i].has_target)
+            .collect();
+        if src_rows.len() < 3 || dst_rows.len() < 3 {
+            return Err("Нужно минимум 3 исходных и 3 целевых точки".into());
+        }
+        let n = src_rows.len().min(dst_rows.len());
+        let src: Vec<[f64; 2]> = src_rows
+            .iter()
+            .take(n)
+            .map(|&i| [self.points[i].cloud[0], self.points[i].cloud[1]])
+            .collect();
+        let dst: Vec<[f64; 2]> = dst_rows
+            .iter()
+            .take(n)
+            .map(|&i| [self.points[i].target[0], self.points[i].target[1]])
+            .collect();
+        let perm = best_planar_permutation(&src, &dst);
+        let rmse = planar_perm_rmse(&src, &dst, &perm);
+        let targets: Vec<[f64; 3]> = perm
+            .iter()
+            .map(|&k| self.points[dst_rows[k]].target)
+            .collect();
+        for &i in &dst_rows {
+            self.points[i].has_target = false;
+        }
+        for k in 0..n {
+            let row = src_rows[k];
+            self.points[row].target = targets[k];
+            self.points[row].has_target = true;
+        }
+        self.dirty = true;
+        Ok(rmse)
+    }
+
     fn recompute(&mut self) {
         let pairs = self.pairs();
         if pairs.len() < 3 {
@@ -396,6 +440,145 @@ pub fn fit_transform_2d(src: &[[f64; 3]], dst: &[[f64; 3]], use_scale: bool) -> 
     fit.rmse = (sum / nf).sqrt();
     fit.max_err = max;
     Some(fit)
+}
+
+/// Центроид набора плановых точек.
+fn centroid(p: &[[f64; 2]]) -> (f64, f64) {
+    let n = p.len().max(1) as f64;
+    let (mut sx, mut sy) = (0.0, 0.0);
+    for q in p {
+        sx += q[0];
+        sy += q[1];
+    }
+    (sx / n, sy / n)
+}
+
+fn dist2(p: [f64; 2], c: (f64, f64)) -> f64 {
+    (p[0] - c.0).hypot(p[1] - c.1)
+}
+
+/// СКО планового жёсткого совмещения (сдвиг + поворот без отражения и масштаба)
+/// для заданной перестановки целевых точек.
+fn planar_perm_rmse(src: &[[f64; 2]], dst: &[[f64; 2]], perm: &[usize]) -> f64 {
+    let n = src.len().min(dst.len()).min(perm.len());
+    if n < 2 {
+        return f64::INFINITY;
+    }
+    let nf = n as f64;
+    let (mut csx, mut csy, mut cdx, mut cdy) = (0.0, 0.0, 0.0, 0.0);
+    for i in 0..n {
+        csx += src[i][0];
+        csy += src[i][1];
+        let d = dst[perm[i]];
+        cdx += d[0];
+        cdy += d[1];
+    }
+    csx /= nf;
+    csy /= nf;
+    cdx /= nf;
+    cdy /= nf;
+    let (mut dot, mut cross) = (0.0, 0.0);
+    for i in 0..n {
+        let ax = src[i][0] - csx;
+        let ay = src[i][1] - csy;
+        let d = dst[perm[i]];
+        let bx = d[0] - cdx;
+        let by = d[1] - cdy;
+        dot += ax * bx + ay * by;
+        cross += ax * by - ay * bx;
+    }
+    let (s, c) = cross.atan2(dot).sin_cos();
+    let tx = cdx - (c * csx - s * csy);
+    let ty = cdy - (s * csx + c * csy);
+    let mut sum = 0.0;
+    for i in 0..n {
+        let x = c * src[i][0] - s * src[i][1] + tx;
+        let y = s * src[i][0] + c * src[i][1] + ty;
+        let d = dst[perm[i]];
+        sum += (x - d[0]).powi(2) + (y - d[1]).powi(2);
+    }
+    (sum / nf).sqrt()
+}
+
+/// Все перестановки (Heap) — до 8 точек; иначе жадный поиск + 2-opt.
+fn best_planar_permutation(src: &[[f64; 2]], dst: &[[f64; 2]]) -> Vec<usize> {
+    let n = src.len().min(dst.len());
+    if n == 0 {
+        return Vec::new();
+    }
+    if n <= 8 {
+        let mut best = f64::INFINITY;
+        let mut best_perm: Vec<usize> = (0..n).collect();
+        let mut cur: Vec<usize> = (0..n).collect();
+        heap_permute(n, &mut cur, &mut |p: &[usize]| {
+            let cost = planar_perm_rmse(src, dst, p);
+            if cost < best {
+                best = cost;
+                best_perm.clear();
+                best_perm.extend_from_slice(p);
+            }
+        });
+        return best_perm;
+    }
+    let c_src = centroid(src);
+    let c_dst = centroid(dst);
+    let mut si: Vec<usize> = (0..n).collect();
+    let mut di: Vec<usize> = (0..n).collect();
+    si.sort_by(|&a, &b| {
+        dist2(src[a], c_src)
+            .partial_cmp(&dist2(src[b], c_src))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    di.sort_by(|&a, &b| {
+        dist2(dst[a], c_dst)
+            .partial_cmp(&dist2(dst[b], c_dst))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut perm = vec![0usize; n];
+    for k in 0..n {
+        perm[si[k]] = di[k];
+    }
+    let mut best = planar_perm_rmse(src, dst, &perm);
+    let mut improved = true;
+    let mut guard = 0;
+    while improved && guard < 32 {
+        improved = false;
+        guard += 1;
+        for i in 0..n {
+            for j in (i + 1)..n {
+                perm.swap(i, j);
+                let cost = planar_perm_rmse(src, dst, &perm);
+                if cost + 1e-12 < best {
+                    best = cost;
+                    improved = true;
+                } else {
+                    perm.swap(i, j);
+                }
+            }
+        }
+    }
+    perm
+}
+
+fn heap_permute(n: usize, a: &mut Vec<usize>, f: &mut dyn FnMut(&[usize])) {
+    fn rec(k: usize, a: &mut Vec<usize>, f: &mut dyn FnMut(&[usize])) {
+        if k <= 1 {
+            f(a);
+            return;
+        }
+        for i in 0..k {
+            rec(k - 1, a, f);
+            if k % 2 == 0 {
+                a.swap(i, k - 1);
+            } else {
+                a.swap(0, k - 1);
+            }
+        }
+    }
+    if n == 0 {
+        return;
+    }
+    rec(n, a, f);
 }
 
 /// Собственные числа/векторы симметричной матрицы 4×4 (метод Якоби).
@@ -1022,6 +1205,26 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
                     .clicked()
                 {
                     app.georef_reset();
+                }
+                let n_src = app.georef.points.iter().filter(|p| p.has_cloud).count();
+                let n_dst = app.georef.points.iter().filter(|p| p.has_target).count();
+                if ui
+                    .add_enabled(
+                        n_src >= 3 && n_dst >= 3,
+                        egui::Button::new("🔗 Сопоставить"),
+                    )
+                    .on_hover_text(
+                        "Автоматически сопоставить порядок исходных и целевых точек \
+                         (минимальное плановое СКО)",
+                    )
+                    .clicked()
+                {
+                    match app.georef.match_order() {
+                        Ok(rmse) => {
+                            app.georef.status = format!("Сопоставлено, плановое СКО {rmse:.4} м")
+                        }
+                        Err(e) => app.georef.status = e,
+                    }
                 }
                 if !app.georef.status.is_empty() {
                     ui.label(&app.georef.status);

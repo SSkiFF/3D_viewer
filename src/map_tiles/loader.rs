@@ -37,6 +37,18 @@ impl TileLoader {
         source_dir: &'static str,
         ctx: egui::Context,
     ) {
+        self.request_timeout(key, url, source_dir, ctx, 20);
+    }
+
+    /// То же, но с явным таймаутом сети (ПКК Росреестра — 5 с).
+    pub fn request_timeout(
+        &self,
+        key: TileKey,
+        url: String,
+        source_dir: &'static str,
+        ctx: egui::Context,
+        timeout_secs: u64,
+    ) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             if let Some(bytes) = cache::read_tile(source_dir, key.z, key.x, key.y) {
@@ -44,7 +56,7 @@ impl TileLoader {
                 ctx.request_repaint();
                 return;
             }
-            let result = download(&url);
+            let result = download(&url, timeout_secs);
             if let Ok(bytes) = &result {
                 cache::write_tile(source_dir, key.z, key.x, key.y, bytes);
             }
@@ -70,10 +82,10 @@ impl TileLoader {
     }
 }
 
-fn download(url: &str) -> Result<Vec<u8>, String> {
+fn download(url: &str, timeout_secs: u64) -> Result<Vec<u8>, String> {
     let resp = ureq::get(url)
         .set("User-Agent", USER_AGENT)
-        .timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(timeout_secs.max(1)))
         .call()
         .map_err(|e| format!("{e}"))?;
     let mut buf = Vec::new();

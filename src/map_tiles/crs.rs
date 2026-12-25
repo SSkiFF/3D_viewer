@@ -460,6 +460,45 @@ pub fn mercator_to_lonlat(x: f64, y: f64) -> (f64, f64) {
     (lat, lon)
 }
 
+/// Эксцентриситет эллипсоида WGS-84 (EPSG:3395).
+pub const WGS84_E: f64 = 0.081_819_190_842_6;
+
+/// WGS84 (lat, lon) -> эллиптический Меркатор EPSG:3395, метры.
+///
+/// y = a * ln( tan(pi/4 + lat/2) * ((1 - e*sin(lat)) / (1 + e*sin(lat)))^(e/2) )
+pub fn lonlat_to_mercator_3395(lat: f64, lon: f64) -> (f64, f64) {
+    let e = WGS84_E;
+    let la = lat.to_radians().clamp(-89.9, 89.9);
+    let x = MERC_R * lon.to_radians();
+    let s = la.sin();
+    let y = MERC_R
+        * ((std::f64::consts::PI / 4.0 + la / 2.0).tan()
+            * ((1.0 - e * s) / (1.0 + e * s)).powf(e / 2.0))
+        .ln();
+    (x, y)
+}
+
+/// Эллиптический Меркатор EPSG:3395 -> WGS84 (lat, lon).
+///
+/// Обратная задача решается итерациями по широте (обратной формулы нет).
+pub fn mercator_3395_to_lonlat(x: f64, y: f64) -> (f64, f64) {
+    let e = WGS84_E;
+    let lon = x / MERC_R * 180.0 / std::f64::consts::PI;
+    let t = (-y / MERC_R).exp();
+    let mut phi = std::f64::consts::PI / 2.0 - 2.0 * t.atan();
+    for _ in 0..15 {
+        let es = e * phi.sin();
+        let next = std::f64::consts::PI / 2.0
+            - 2.0 * (t * ((1.0 - es) / (1.0 + es)).powf(e / 2.0)).atan();
+        if (next - phi).abs() < 1e-12 {
+            phi = next;
+            break;
+        }
+        phi = next;
+    }
+    (phi.to_degrees(), lon)
+}
+
 /// Полная ширина мира в Web Mercator на уровне z=0.
 pub const MERC_WORLD: f64 = 40_075_016.685_578_5;
 

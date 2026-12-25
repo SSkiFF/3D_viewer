@@ -487,7 +487,60 @@ impl State {
         best.map(|(_, p)| Vec3::from(p))
     }
 
+    /// Пересечение луча камеры с плоскостью загруженной подложки: точные
+    /// реальные координаты под курсором (для привязки по углам зданий и границам).
+    fn pick_map_plane(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
+        let (o, d) = self.ray_through(sx, sy, ww, wh);
+        if d.z.abs() < 1e-6 {
+            return None;
+        }
+        let off = self.app.real_offset();
+        let eye = self.camera.eye;
+        let fwd = (self.camera.target - self.camera.eye).normalize_or_zero();
+        let mut best: Option<(f32, Vec3)> = None;
+        let mut hit = |plane_z: f64, bounds: Option<((f64, f64), (f64, f64))>| {
+            let zl = (plane_z - off[2]) as f32;
+            let t = (zl - o.z) / d.z;
+            if t <= 0.0 {
+                return;
+            }
+            let p = o + d * t;
+            if let Some((mn, mx)) = bounds {
+                let x = p.x as f64 + off[0];
+                let y = p.y as f64 + off[1];
+                if x < mn.0 || x > mx.0 || y < mn.1 || y > mx.1 {
+                    return;
+                }
+            }
+            let depth = (p - eye).dot(fwd);
+            if depth <= 0.0 {
+                return;
+            }
+            if best.map(|(b, _)| depth < b).unwrap_or(true) {
+                best = Some((depth, p));
+            }
+        };
+        for inst in &self.app.map.instances {
+            if !inst.visible || inst.source == crate::map_tiles::MapSource::Off {
+                continue;
+            }
+            let mn = (inst.center.0 - inst.half.0, inst.center.1 - inst.half.1);
+            let mx = (inst.center.0 + inst.half.0, inst.center.1 + inst.half.1);
+            hit(inst.z, Some((mn, mx)));
+        }
+        if self.app.map.is_on() {
+            hit(self.app.map.z_height as f64, None);
+        }
+        best.map(|(_, p)| p)
+    }
+
     fn pick_georef_point(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Vec3 {
+        // В режиме целевых точек клик по подложке читает координаты её плоскости.
+        if self.app.georef.pick_target {
+            if let Some(p) = self.pick_map_plane(sx, sy, ww, wh) {
+                return p;
+            }
+        }
         if self.app.georef.snap {
             if let Some(p) = self.snap_georef(sx, sy, ww, wh) {
                 return p;
@@ -932,6 +985,7 @@ impl ApplicationHandler for State {
                     match cmd {
                         ViewCmd::Fit => { if let Some((c, s)) = self.app.fit_all_visible() { self.camera.fit(c, s); } }
                         ViewCmd::FitCloud(i) => { if let Some(c) = self.app.clouds.get(i) { let center = c.center(); let size = c.size().length().max(1.0); self.camera.fit(center, size); } }
+                        ViewCmd::FitBox(c, size) => { self.camera.fit(Vec3::from(c), size.max(1.0)); }
                         ViewCmd::Top => self.camera.set_orientation(0.0, 89.0),
                         ViewCmd::Bottom => self.camera.set_orientation(0.0, -89.0),
                         ViewCmd::Front => self.camera.set_orientation(-90.0, 0.0),

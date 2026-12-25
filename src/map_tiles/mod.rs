@@ -21,17 +21,38 @@ pub enum MapSource {
     GoogleHybrid,
     EsriSat,
     OpenTopo,
+    /// Яндекс Спутник — тайлы в эллиптическом Меркаторе (EPSG:3395).
+    YandexSat,
+    /// Яндекс Схема — тайлы в эллиптическом Меркаторе (EPSG:3395).
+    YandexMap,
+}
+
+/// Проекция тайлов источника: всё, кроме Яндекса, — сферический Web Mercator.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TileMercator {
+    Web,
+    Elliptic,
 }
 
 impl MapSource {
-    pub const ALL: [(&'static str, MapSource); 6] = [
+    pub const ALL: [(&'static str, MapSource); 8] = [
         ("🚫 Выкл", MapSource::Off),
         ("OpenStreetMap", MapSource::Osm),
         ("Google Спутник", MapSource::GoogleSat),
         ("Google Гибрид", MapSource::GoogleHybrid),
         ("Esri Спутник", MapSource::EsriSat),
         ("OpenTopoMap", MapSource::OpenTopo),
+        ("Яндекс Спутник", MapSource::YandexSat),
+        ("Яндекс Схема", MapSource::YandexMap),
     ];
+
+    /// Проекция тайловых координат источника.
+    pub fn mercator(self) -> TileMercator {
+        match self {
+            MapSource::YandexSat | MapSource::YandexMap => TileMercator::Elliptic,
+            _ => TileMercator::Web,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         for (label, value) in Self::ALL {
@@ -50,6 +71,8 @@ impl MapSource {
             MapSource::GoogleHybrid => "google_hybrid",
             MapSource::EsriSat => "esri_sat",
             MapSource::OpenTopo => "opentopo",
+            MapSource::YandexSat => "yandex_sat",
+            MapSource::YandexMap => "yandex_map",
         }
     }
 
@@ -61,6 +84,8 @@ impl MapSource {
             MapSource::GoogleHybrid => 3,
             MapSource::EsriSat => 4,
             MapSource::OpenTopo => 5,
+            MapSource::YandexSat => 6,
+            MapSource::YandexMap => 7,
         }
     }
 
@@ -76,6 +101,12 @@ impl MapSource {
                 "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
             ),
             MapSource::OpenTopo => format!("https://a.tile.opentopomap.org/{z}/{x}/{y}.png"),
+            MapSource::YandexSat => {
+                format!("https://sat01.maps.yandex.net/tiles?l=sat&x={x}&y={y}&z={z}")
+            }
+            MapSource::YandexMap => format!(
+                "https://core-renderer-tiles.maps.yandex.net/tiles?l=map&x={x}&y={y}&z={z}"
+            ),
         })
     }
 }
@@ -108,6 +139,99 @@ impl CrsKind {
         }
         "МСК"
     }
+}
+
+/// Слой ПКК Росреестра (прозрачный оверлей).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PkkLayer {
+    #[default]
+    Parcels,
+    Buildings,
+    Quarters,
+    Borders,
+}
+
+impl PkkLayer {
+    pub const ALL: [(&'static str, PkkLayer); 4] = [
+        ("Земельные участки", PkkLayer::Parcels),
+        ("Здания / ОКС", PkkLayer::Buildings),
+        ("Кадастровые кварталы", PkkLayer::Quarters),
+        ("Границы", PkkLayer::Borders),
+    ];
+
+    pub fn label(self) -> &'static str {
+        for (label, value) in Self::ALL {
+            if value == self {
+                return label;
+            }
+        }
+        "Земельные участки"
+    }
+
+    pub fn id(self) -> u8 {
+        match self {
+            PkkLayer::Parcels => 0,
+            PkkLayer::Buildings => 1,
+            PkkLayer::Quarters => 2,
+            PkkLayer::Borders => 3,
+        }
+    }
+
+    /// Сервис ArcGIS ПКК (EPSG:102100) и каталог дискового кэша.
+    pub fn service(self) -> &'static str {
+        match self {
+            PkkLayer::Parcels => "PKKBase/Parcels/MapServer",
+            PkkLayer::Buildings => "PKKBase/Buildings/MapServer",
+            PkkLayer::Quarters => "PKKBase/Quarters/MapServer",
+            PkkLayer::Borders => "PKKBase/Boundaries/MapServer",
+        }
+    }
+
+    pub fn dir(self) -> &'static str {
+        match self {
+            PkkLayer::Parcels => "pkk_parcels",
+            PkkLayer::Buildings => "pkk_buildings",
+            PkkLayer::Quarters => "pkk_quarters",
+            PkkLayer::Borders => "pkk_borders",
+        }
+    }
+}
+
+/// Область загрузки подложки.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum AreaMode {
+    /// По габаритам облака точек / чертежа.
+    #[default]
+    Scene,
+    /// По введённой координате и радиусу.
+    Coord,
+}
+
+/// Формат ручного ввода координаты.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CoordFormat {
+    #[default]
+    Msk,
+    Wgs84,
+}
+
+/// Отдельная подложка сцены (загружена по координате и радиусу).
+pub struct MapInstance {
+    pub id: u64,
+    pub name: String,
+    pub source: MapSource,
+    /// Центр и половина габаритов в реальных координатах сцены (x, y).
+    pub center: (f64, f64),
+    pub half: (f64, f64),
+    pub radius: f64,
+    /// Высота плоскости подложки, реальные метры.
+    pub z: f64,
+    pub visible: bool,
+    pub opacity: f32,
+    pub textures: HashMap<TileKey, TextureHandle>,
+    pub loaded: HashSet<TileKey>,
+    pub pending: HashSet<TileKey>,
+    pub failed: HashSet<TileKey>,
 }
 
 /// Состояние подложки карты.
@@ -152,6 +276,26 @@ pub struct MapState {
     pub gpu_tiles: Vec<(u64, u32, u32, Vec<u8>)>,
     /// Поколение тайлов: при смене источника старые GPU-текстуры сбрасываются.
     pub gpu_epoch: u64,
+    /// Прозрачный оверлей ПКК Росреестра поверх подложки.
+    pub pkk: bool,
+    pub pkk_layer: PkkLayer,
+    pub pkk_opacity: f32,
+    pub pkk_textures: HashMap<TileKey, TextureHandle>,
+    pub pkk_loaded: HashSet<TileKey>,
+    pub pkk_pending: HashSet<TileKey>,
+    pub pkk_failed: HashSet<TileKey>,
+    pub pkk_error: Option<String>,
+    /// Область загрузки подложки и формат ручного ввода координаты.
+    pub area_mode: AreaMode,
+    pub coord_format: CoordFormat,
+    pub coord_x: f64,
+    pub coord_y: f64,
+    pub coord_lat: f64,
+    pub coord_lon: f64,
+    pub radius_m: f64,
+    /// Подложки, загруженные по координате и радиусу (отдельные объекты сцены).
+    pub instances: Vec<MapInstance>,
+    pub next_instance: u64,
     pub pending: HashSet<TileKey>,
     pub loader: TileLoader,
     pub last_error: Option<String>,
@@ -198,6 +342,23 @@ impl MapState {
             gpu_quads: Vec::new(),
             gpu_tiles: Vec::new(),
             gpu_epoch: 1,
+            pkk: false,
+            pkk_layer: PkkLayer::Parcels,
+            pkk_opacity: 0.75,
+            pkk_textures: HashMap::new(),
+            pkk_loaded: HashSet::new(),
+            pkk_pending: HashSet::new(),
+            pkk_failed: HashSet::new(),
+            pkk_error: None,
+            area_mode: AreaMode::Scene,
+            coord_format: CoordFormat::Msk,
+            coord_x: 0.0,
+            coord_y: 0.0,
+            coord_lat: 55.75,
+            coord_lon: 37.61,
+            radius_m: 300.0,
+            instances: Vec::new(),
+            next_instance: 1,
             z_height: 0.0,
             auto_z: true,
             crs_kind: CrsKind::Msk,
@@ -256,6 +417,23 @@ impl MapState {
         self.gpu_epoch = self.gpu_epoch.wrapping_add(1);
         self.tiles_failed = 0;
         self.last_error = None;
+    }
+
+    /// Сброс оверлея ПКК (смена слоя / включение-выключение).
+    pub fn reset_pkk(&mut self) {
+        self.pkk_textures.clear();
+        self.pkk_loaded.clear();
+        self.pkk_pending.clear();
+        self.pkk_failed.clear();
+        self.pkk_error = None;
+    }
+
+    /// Габариты подложки в реальных координатах сцены.
+    pub fn instance_bounds(&self, inst: &MapInstance) -> ((f64, f64), (f64, f64)) {
+        (
+            (inst.center.0 - inst.half.0, inst.center.1 - inst.half.1),
+            (inst.center.0 + inst.half.0, inst.center.1 + inst.half.1),
+        )
     }
 
     /// Активная проекция.
@@ -344,6 +522,24 @@ pub fn tile_mercator_bounds(z: u8, x: u32, y: u32) -> (f64, f64, f64, f64) {
     let min_x = -world / 2.0 + (x as f64) * size;
     let max_y = world / 2.0 - (y as f64) * size;
     (min_x, max_y - size, min_x + size, max_y)
+}
+
+/// Ключ-источник тайлов ПКК Росреестра в общем канале загрузчика.
+pub const PKK_SRC: u8 = 200;
+/// Ключ-источник тайлов отдельных подложек сцены (0..63 — id).
+pub const INSTANCE_SRC: u8 = 64;
+
+/// URL прозрачного тайла ПКК: ArcGIS Export, EPSG:102100 (Web Mercator), PNG32.
+pub fn pkk_tile_url(layer: PkkLayer, z: u8, x: u32, y: u32) -> String {
+    let (x0, y0, x1, y1) = tile_mercator_bounds(z, x, y);
+    format!(
+        "https://pkk.rosreestr.ru/arcgis/rest/services/{}/export?bbox={:.3},{:.3},{:.3},{:.3}         &bboxSR=102100&imageSR=102100&size=256,256&format=png32&transparent=true&f=image",
+        layer.service(),
+        x0,
+        y0,
+        x1,
+        y1
+    )
 }
 
 /// Номер тайла по долготе/широте.
