@@ -826,7 +826,7 @@ impl App {
         let mesh = crate::stl_walls::mesh::build_wall_mesh(&seg, &params);
         if mesh.tris.is_empty() { self.say("Пустой меш стен"); return; }
         let mm = params.mm_per_meter.max(1e-6);
-        let anchor = seg.walls.first().map(|w| w.start.to_array()).unwrap_or([0.0; 3]);
+        let anchor = seg.walls.first().map(|w| w.start).unwrap_or([0.0; 3]);
         let name = format!("Плиты стен ({} треуг.)", fmt_tris(mesh.tris.len()));
         self.add_project_mesh(MeshSourceKind::WallStl, name, mesh.tris, Vec::new(), 1.0 / mm, anchor);
         self.say("Модель стен добавлена в «3D-модели (меши)»");
