@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>3D Point Cloud Viewer — КПТ Росреестра и картографические подложки</title>
+<style>
+  body{margin:0;padding:32px 20px 80px;background:#fff;color:#1c1f26;
+       font:15px/1.6 -apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+  main{max-width:900px;margin:0 auto}
+  h1{font-size:28px;line-height:1.25;margin:0 0 6px}
+  h2{font-size:21px;margin:38px 0 10px;padding-bottom:6px;border-bottom:2px solid #d5dae2}
+  h3{font-size:16px;margin:22px 0 6px}
+  code{background:#f6f8fb;border:1px solid #d5dae2;border-radius:4px;padding:0 4px;
+       font:13px/1.4 Consolas,Menlo,monospace}
+  pre{background:#f6f8fb;border:1px solid #d5dae2;border-radius:8px;padding:12px;
+      overflow:auto;font:13px/1.5 Consolas,Menlo,monospace}
+  table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px}
+  th,td{border:1px solid #d5dae2;padding:7px 9px;vertical-align:top;text-align:left}
+  th{background:#f6f8fb}
+  figure{margin:16px 0 22px}
+  figcaption{color:#5b6472;font-size:13px;margin-top:6px}
+  svg{width:100%;height:auto;background:#fff;border:1px solid #d5dae2;border-radius:8px}
+  .note{background:#eef4ff;border-left:4px solid #2d6cdf;padding:10px 14px;margin:14px 0;border-radius:0 6px 6px 0}
+  .warn{background:#fff6e5;border-left:4px solid #c8811a;padding:10px 14px;margin:14px 0;border-radius:0 6px 6px 0}
+  .mut{color:#5b6472}
+  ol,ul{margin:8px 0 8px 22px;padding:0}
+  li{margin:4px 0}
+  .toc{background:#f6f8fb;border:1px solid #d5dae2;border-radius:8px;padding:12px 16px}
+  .toc ol{margin:4px 0 0 20px}
+</style>
+</head>
+<body>
+<main>
+
+<h1>КПТ Росреестра и картографические подложки</h1>
+<p class="mut">3D Point Cloud Viewer 0.2.1 — руководство пользователя. Сборка 132 и новее (Windows).</p>
+
+<div class="toc">
+<strong>Содержание</strong>
+<ol>
+  <li><a href="#s1">Что умеет программа</a></li>
+  <li><a href="#s2">Экран целиком</a></li>
+  <li><a href="#s3">Дерево «Проект»</a></li>
+  <li><a href="#s4">Загрузка КПТ (.xml и .zip)</a></li>
+  <li><a href="#s5">Координаты и ось Z</a></li>
+  <li><a href="#s6">Слои КПТ и «левые» линии</a></li>
+  <li><a href="#s7">Подложка карты: источник и привязка СК</a></li>
+  <li><a href="#s8">Чёткость и зум тайлов</a></li>
+  <li><a href="#s9">Слой НСПД Росреестра</a></li>
+  <li><a href="#s10">Порядок по глубине (Z-fighting)</a></li>
+  <li><a href="#s11">Кэш тайлов</a></li>
+  <li><a href="#s12">Диагностика и типовые проблемы</a></li>
+</ol>
+</div>
+
+<h2 id="s1">1. Что умеет программа</h2>
+<ul>
+  <li>Открывать КПТ Росреестра прямо из <code>.xml</code> и из <code>.zip</code> (внутри zip — xml и подпись <code>.sig</code>).</li>
+  <li>Класть КПТ на подложку карты и на облако точек, совмещая по координатам (МСК/UTM).</li>
+  <li>Показывать прозрачный оверлей НСПД Росреестра (участки, здания, кварталы, границы) поверх спутникового снимка.</li>
+  <li>Показывать всё это в 3D: подложка и оверлей лежат плоскостью под чертежом и не мерцают с линиями.</li>
+</ul>
+
+<h2 id="s2">2. Экран целиком</h2>
+<figure>
+<svg viewBox="0 0 900 460" role="img" aria-label="Схема главного окна">
+  <rect x="6" y="6" width="888" height="448" rx="8" fill="#fbfcfe" stroke="#c9cfd8"/>
+  <rect x="6" y="6" width="888" height="30" rx="8" fill="#eef1f6" stroke="#c9cfd8"/>
+  <text x="20" y="26" font-size="12" fill="#37404d">Файл · Правка · Вид · Инструменты · 3D-печать · Справка</text>
+  <rect x="6" y="36" width="888" height="30" fill="#e7ebf2" stroke="#c9cfd8"/>
+  <text x="20" y="56" font-size="12" fill="#37404d">Открыть · Сохранить · Карта · Автоплан · Стены · Гладкий STL · Плиты STL</text>
+  <rect x="16" y="76" width="210" height="290" rx="6" fill="#fff" stroke="#c9cfd8"/>
+  <text x="26" y="94" font-size="12" font-weight="700">Проект</text>
+  <text x="26" y="116" font-size="11" fill="#37404d">Облака точек</text>
+  <rect x="26" y="122" width="190" height="16" rx="3" fill="#eaf1ff" stroke="#c9d8f5"/>
+  <text x="30" y="134" font-size="10" fill="#2d6cdf">51 20 0001147.zip (6418 лин., 7 сл.)</text>
+  <text x="38" y="152" font-size="10" fill="#37404d">Слои: Участки, Здания, Кварталы…</text>
+  <text x="26" y="174" font-size="11" fill="#37404d">Подложки карт</text>
+  <rect x="26" y="180" width="190" height="16" rx="3" fill="#f2f7ff" stroke="#cddff5"/>
+  <text x="30" y="192" font-size="10" fill="#2d6cdf">Google Спутник</text>
+  <rect x="26" y="200" width="190" height="16" rx="3" fill="#f2f7ff" stroke="#cddff5"/>
+  <text x="30" y="212" font-size="10" fill="#2d6cdf">НСПД Росреестр (36048)</text>
+  <text x="26" y="236" font-size="11" fill="#37404d">3D-модели · Стены · Модели</text>
+  <rect x="236" y="76" width="452" height="290" rx="6" fill="#8a8f98" stroke="#c9cfd8"/>
+  <text x="250" y="96" font-size="12" fill="#eef1f6">3D-сцена: облако, КПТ, подложка, оверлей НСПД</text>
+  <polygon points="300,300 380,180 520,150 610,240 560,330 380,340" fill="#6f7a68" stroke="#d8e0c8"/>
+  <polyline points="320,270 400,200 500,190 560,250 520,310 380,320 320,270" fill="none" stroke="#ffd966" stroke-width="2"/>
+  <polyline points="300,150 360,120 640,140 700,200" fill="none" stroke="#9fc0ff" stroke-width="1.5"/>
+  <rect x="698" y="76" width="190" height="290" rx="6" fill="#fff" stroke="#c9cfd8"/>
+  <text x="708" y="94" font-size="12" font-weight="700">Свойства</text>
+  <text x="708" y="114" font-size="10" fill="#37404d">Тип: CAD (6418 линий)</text>
+  <text x="708" y="130" font-size="10" fill="#37404d">Min X/Y/Z · Max X/Y/Z</text>
+  <text x="708" y="146" font-size="10" fill="#37404d">Z, м = 0.000</text>
+  <text x="708" y="162" font-size="10" fill="#37404d">Видимость · Габариты</text>
+  <rect x="236" y="290" width="300" height="150" rx="6" fill="#fff" stroke="#2d6cdf" stroke-width="2"/>
+  <text x="246" y="308" font-size="11" font-weight="700" fill="#2d6cdf">Подложка карты и привязка СК</text>
+  <text x="246" y="326" font-size="10" fill="#37404d">Источник · Слой НСПД · Чёткость/Z</text>
+  <text x="246" y="342" font-size="10" fill="#37404d">МСК/UTM · Сдвиги</text>
+  <text x="246" y="358" font-size="10" fill="#5b6472">ширина 340 px, высота до 760 px, скролл</text>
+  <rect x="6" y="426" width="888" height="28" fill="#eef1f6" stroke="#c9cfd8"/>
+  <text x="20" y="444" font-size="11" fill="#37404d">Загружено: 0 точек, 6418 CAD-линий, 26 подписей, 7 слоёв</text>
+  <text x="700" y="444" font-size="11" fill="#37404d">Показано: 6418</text>
+</svg>
+<figcaption>Рис. 1. Слева — дерево «Проект» (облако/чертёж и автоматически добавленные «Подложки карт»), в центре — 3D-сцена, справа — свойства, снизу — плавающее окно «Подложка карты и привязка СК».</figcaption>
+</figure>
+
+<h2 id="s3">3. Дерево «Проект»</h2>
+<p>Дерево — это список всего, что есть в сцене. Ветка <b>«Облака точек»</b> содержит облако и загруженный чертёж КПТ; ветка <b>«Подложки карт»</b> заполняется автоматически.</p>
+<figure>
+<svg viewBox="0 0 900 300" role="img" aria-label="Схема дерева Проект">
+  <rect x="6" y="6" width="430" height="288" rx="8" fill="#fff" stroke="#c9cfd8"/>
+  <text x="22" y="30" font-size="13" font-weight="700">Проект</text>
+  <text x="30" y="54" font-size="12" fill="#5b6472">▾ Облака точек</text>
+  <text x="46" y="76" font-size="12">▾ 51 20 0001147.zip <tspan fill="#5b6472">(6418 линий, 7 слоёв)</tspan></text>
+  <text x="62" y="98" font-size="12" fill="#37404d">▾ Слои (7)</text>
+  <text x="78" y="118" font-size="12"><tspan fill="#e0b300">■</tspan> § Участки (15)</text>
+  <text x="78" y="136" font-size="12"><tspan fill="#e8745b">■</tspan> § Здания (0)</text>
+  <text x="78" y="154" font-size="12"><tspan fill="#f2a0e0">■</tspan> § Сооружения (0)</text>
+  <text x="78" y="172" font-size="12"><tspan fill="#99ccff">■</tspan> § ОНС (0)</text>
+  <text x="78" y="190" font-size="12"><tspan fill="#73f09a">■</tspan> § Кварталы (1)</text>
+  <text x="78" y="208" font-size="12"><tspan fill="#80b3ff">■</tspan> § Границы (6)</text>
+  <text x="78" y="226" font-size="12">■ § Подписи (26)</text>
+  <text x="30" y="252" font-size="12" fill="#5b6472">▾ Подложки карт</text>
+  <text x="46" y="272" font-size="12" fill="#2d6cdf">§ Google Спутник</text>
+  <rect x="454" y="6" width="440" height="288" rx="8" fill="#fbfcfe" stroke="#c9cfd8"/>
+  <text x="470" y="30" font-size="13" font-weight="700">Что делает каждый элемент</text>
+  <text x="470" y="58" font-size="12">Галочка у слоя — показать или скрыть слой КПТ.</text>
+  <text x="470" y="86" font-size="12">«Подложки карт» появляются сами: при выборе</text>
+  <text x="470" y="106" font-size="12">источника карты и при включении НСПД.</text>
+  <text x="470" y="134" font-size="12">Кнопка с лупой — приблизить камеру к подложке.</text>
+  <text x="470" y="162" font-size="12">Галочка у подложки скрывает её в сцене,</text>
+  <text x="470" y="182" font-size="12">не прекращая загрузку тайлов.</text>
+</svg>
+<figcaption>Рис. 2. Ветка «Подложки карт» появляется автоматически — вручную добавлять ничего не нужно.</figcaption>
+</figure>
+
+<h2 id="s4">4. Загрузка КПТ (.xml и .zip)</h2>
+<ol>
+  <li>Кнопка <b>«Открыть»</b> на верхней панели — или просто перетащите файл в окно программы.</li>
+  <li>Выберите <code>.xml</code> выписки КПТ либо <code>.zip</code> архив, который скачивает Росреестр.</li>
+  <li>Чертёж появится в сцене, в дереве — запись с числом линий и слоёв, камера сама встанет на габариты квартала.</li>
+</ol>
+<figure>
+<svg viewBox="0 0 900 260" role="img" aria-label="Схема обработки файла КПТ">
+  <defs><marker id="a1" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">
+    <path d="M0,0 L0,6 L7,3 z" fill="#37404d"/></marker></defs>
+  <g font-size="11" fill="#1c1f26">
+    <rect x="8" y="40" width="120" height="60" rx="6" fill="#eef4ff" stroke="#9fc0ff"/>
+    <text x="18" y="62">.zip или .xml</text>
+    <text x="18" y="80" fill="#5b6472">из ЛК Росреестра</text>
+    <rect x="148" y="40" width="132" height="60" rx="6" fill="#fff" stroke="#c9cfd8"/>
+    <text x="158" y="60">Распаковка</text>
+    <text x="158" y="78" fill="#5b6472">.sig, .p7s,</text>
+    <text x="158" y="94" fill="#5b6472">__MACOSX — мимо</text>
+    <rect x="300" y="40" width="140" height="60" rx="6" fill="#fff" stroke="#c9cfd8"/>
+    <text x="310" y="60">Текст XML</text>
+    <text x="310" y="78" fill="#5b6472">BOM снять,</text>
+    <text x="310" y="94" fill="#5b6472">cp1251 → UTF-8</text>
+    <rect x="460" y="40" width="150" height="60" rx="6" fill="#fff" stroke="#c9cfd8"/>
+    <text x="470" y="60">Декларация</text>
+    <text x="470" y="78" fill="#5b6472">&lt;?xml … ?&gt;</text>
+    <text x="470" y="94" fill="#5b6472">чинится или убирается</text>
+    <rect x="630" y="40" width="130" height="60" rx="6" fill="#fff" stroke="#c9cfd8"/>
+    <text x="640" y="60">Контуры</text>
+    <text x="640" y="78" fill="#5b6472">contour,</text>
+    <text x="640" y="94" fill="#5b6472">spatial_element</text>
+    <rect x="780" y="40" width="112" height="60" rx="6" fill="#eef4ff" stroke="#9fc0ff"/>
+    <text x="790" y="60">Слои КПТ</text>
+    <text x="790" y="78" fill="#5b6472">по предкам</text>
+    <text x="790" y="94" fill="#5b6472">XML-узла</text>
+    <rect x="300" y="160" width="150" height="60" rx="6" fill="#fff6e5" stroke="#e0b86a"/>
+    <text x="310" y="182">Координаты</text>
+    <text x="310" y="200" fill="#5b6472">x = Север, y = Восток</text>
+    <text x="310" y="216" fill="#5b6472">Z = 0.0 (строго)</text>
+    <rect x="470" y="160" width="150" height="60" rx="6" fill="#e9f7ee" stroke="#8ccfa6"/>
+    <text x="480" y="182">Сцена</text>
+    <text x="480" y="200" fill="#5b6472">GPU-буфер линий,</text>
+    <text x="480" y="216" fill="#5b6472">подписи кад. номеров</text>
+    <rect x="640" y="160" width="252" height="60" rx="6" fill="#eef4ff" stroke="#9fc0ff"/>
+    <text x="650" y="182">Камера: fit_to_bounds</text>
+    <text x="650" y="200" fill="#5b6472">весь квартал виден целиком,</text>
+    <text x="650" y="216" fill="#5b6472">Z чертежа = 0.000</text>
+  </g>
+  <g stroke="#37404d" stroke-width="1.4" fill="none">
+    <line x1="128" y1="70" x2="146" y2="70" marker-end="url(#a1)"/>
+    <line x1="280" y1="70" x2="298" y2="70" marker-end="url(#a1)"/>
+    <line x1="440" y1="70" x2="458" y2="70" marker-end="url(#a1)"/>
+    <line x1="610" y1="70" x2="628" y2="70" marker-end="url(#a1)"/>
+    <line x1="760" y1="70" x2="778" y2="70" marker-end="url(#a1)"/>
+    <path d="M845,100 L845,130 L375,130 L375,158" marker-end="url(#a1)"/>
+    <line x1="450" y1="190" x2="468" y2="190" marker-end="url(#a1)"/>
+    <line x1="620" y1="190" x2="638" y2="190" marker-end="url(#a1)"/>
+  </g>
+</svg>
+<figcaption>Рис. 3. Что происходит с файлом: от архива до картинки в сцене.</figcaption>
+</figure>
+
+<div class="note">
+<b>Подпись (.sig) не проверяется.</b> Она нужна Росреестру, парсеру — нет: файл просто пропускается. Если в архиве несколько xml, берётся первый подходящий.
+</div>
+
+<h2 id="s5">5. Координаты и ось Z</h2>
+<p>В XML Росреестра оси геодезические: <code>&lt;x&gt;</code> — Север (Northing), <code>&lt;y&gt;</code> — Восток (Easting). В сцене оси другие, поэтому программа переставляет их и всегда кладёт чертёж на плоскость <code>Z = 0</code>.</p>
+<figure>
+<svg viewBox="0 0 900 300" role="img" aria-label="Схема осей КПТ и сцены">
+  <rect x="10" y="20" width="250" height="150" rx="8" fill="#fbfcfe" stroke="#c9cfd8"/>
+  <text x="24" y="42" font-size="12" font-weight="700">в XML КПТ</text>
+  <text x="24" y="70" font-size="12">&lt;ordinate x="633781.555"</text>
+  <text x="24" y="88" font-size="12">&nbsp;&nbsp;&nbsp;&nbsp;y="1436280.165" /&gt;</text>
+  <text x="24" y="118" font-size="12" fill="#5b6472">x — Север (Northing)</text>
+  <text x="24" y="138" font-size="12" fill="#5b6472">y — Восток (Easting)</text>
+  <text x="24" y="158" font-size="12" fill="#5b6472">поля &lt;z&gt; в КПТ нет</text>
+  <g stroke="#37404d" stroke-width="2" fill="none">
+    <line x1="272" y1="95" x2="330" y2="95"/>
+    <path d="M330,95 L322,91 L322,99 z" fill="#37404d"/>
+  </g>
+  <text x="272" y="84" font-size="11" fill="#5b6472">перестановка</text>
+  <g stroke="#1c1f26" stroke-width="2" fill="none">
+    <line x1="470" y1="230" x2="640" y2="230"/><path d="M640,230 L630,225 L630,235 z" fill="#1c1f26"/>
+    <line x1="470" y1="230" x2="470" y2="90"/><path d="M470,90 L465,100 L475,100 z" fill="#1c1f26"/>
+    <line x1="470" y1="230" x2="390" y2="270"/><path d="M390,270 L400,266 L401,274 z" fill="#1c1f26"/>
+  </g>
+  <text x="646" y="234" font-size="12">X сцены = Восток (y)</text>
+  <text x="478" y="86" font-size="12">Y сцены = Север (x)</text>
+  <text x="330" y="284" font-size="12">Z = 0.0</text>
+  <rect x="380" y="150" width="120" height="80" fill="none" stroke="#e0b300" stroke-width="2"/>
+  <text x="392" y="196" font-size="11" fill="#8a6b00">участок</text>
+  <rect x="660" y="30" width="232" height="150" rx="8" fill="#eef4ff" stroke="#9fc0ff"/>
+  <text x="672" y="52" font-size="12" font-weight="700">Почему Z = 0</text>
+  <text x="672" y="74" font-size="11">КПТ — плоский документ.</text>
+  <text x="672" y="92" font-size="11">Выдумывать высоту нельзя:</text>
+  <text x="672" y="110" font-size="11">«бесконечность» или сдвиг</text>
+  <text x="672" y="128" font-size="11">уводили чертёж из вида.</text>
+  <text x="672" y="152" font-size="11" fill="#2d6cdf">Если загружено облако точек —</text>
+  <text x="672" y="170" font-size="11" fill="#2d6cdf">Z подтягивается к низу облака.</text>
+</svg>
+<figcaption>Рис. 4. Перестановка осей и плоскость Z = 0. Подтяжка к подошве облака делается при загрузке облака.</figcaption>
+</figure>
+
+<div class="warn">
+<b>Порядок загрузки.</b> Удобнее сначала облако, потом КПТ — чертёж сразу ляжет на подошву облака. Если КПТ загружен первым, он будет на <code>Z = 0</code> и подтянется автоматически, когда появится облако.
+</div>
+
+<h2 id="s6">6. Слои КПТ и «левые» линии</h2>
+<p>Слой определяется подъёмом по предкам XML-узла с координатами, поэтому участок не может случайно попасть в «Границы».</p>
+<table>
+<tr><th>Тег записи в XML</th><th>Слой в программе</th><th>Цвет</th></tr>
+<tr><td><code>land_record</code>, <code>parcel</code></td><td>Участки (в подписи — кадастровый номер)</td><td>жёлтый</td></tr>
+<tr><td><code>build_record</code>, <code>building</code></td><td>Здания</td><td>оранжевый</td></tr>
+<tr><td><code>construction_record</code>, <code>construction</code></td><td>Сооружения</td><td>розовый</td></tr>
+<tr><td><code>object_under_construction_record</code></td><td>ОНС</td><td>голубой</td></tr>
+<tr><td><code>cadastral_block</code></td><td>Кварталы</td><td>зелёный</td></tr>
+<tr><td><code>zones_and_territories_record</code>, <code>municipal_boundary</code>, <code>inhabited_locality_boundary</code></td><td>Границы</td><td>светло-синий</td></tr>
+</table>
+<div class="note">
+<b>Голубая линия, пересекающая квартал.</b> Это слой <b>«Границы»</b> — ЗОУИТ, границы муниципальных образований и населённых пунктов. В выписке они есть и часто выходят далеко за квартал. Снимите галочку «Границы» в дереве — линия исчезнет. Это данные КПТ, а не ошибка отрисовки.
+</div>
+<div class="note">
+<b>Скелет подписи.</b> В XML у подписи есть служебная «линия размещения» (<code>&lt;skel&gt;</code>). Её точки похожи на координаты контура и раньше попадали в границу объекта, давая случайные длинные отрезки. Теперь они отбрасываются.
+</div>
+
+<h2 id="s7">7. Подложка карты: источник и привязка СК</h2>
+<figure>
+<svg viewBox="0 0 900 420" role="img" aria-label="Схема панели подложки">
+  <rect x="10" y="10" width="330" height="400" rx="8" fill="#1c1f26"/>
+  <text x="26" y="34" font-size="12" fill="#eef1f6" font-weight="700">Подложка карты и привязка СК</text>
+  <text x="26" y="60" font-size="11" fill="#c8cfda">Источник:</text>
+  <g font-size="10">
+    <rect x="88" y="48" width="34" height="16" rx="3" fill="#2b3444" stroke="#46536a"/><text x="94" y="60" fill="#c8cfda">Выкл</text>
+    <rect x="126" y="48" width="42" height="16" rx="3" fill="#2b3444" stroke="#46536a"/><text x="130" y="60" fill="#c8cfda">OSM</text>
+    <rect x="172" y="48" width="82" height="16" rx="3" fill="#2d6cdf"/><text x="177" y="60" fill="#fff">Google Спут</text>
+    <rect x="258" y="48" width="42" height="16" rx="3" fill="#2b3444" stroke="#46536a"/><text x="262" y="60" fill="#c8cfda">ESRI</text>
+  </g>
+  <text x="26" y="86" font-size="11" fill="#c8cfda">§ Слой НСПД Росреестр &nbsp; Участки</text>
+  <text x="26" y="104" font-size="11" fill="#c8cfda">ID слоя НСПД: 36048</text>
+  <text x="26" y="122" font-size="11" fill="#c8cfda">▸ Шаблон URL WMS (НСПД)</text>
+  <rect x="26" y="130" width="298" height="44" rx="4" fill="#131720" stroke="#2d6cdf"/>
+  <text x="34" y="146" font-size="9" fill="#8fb4ff">Активный шаблон: …/aeggis/v3/36048/wms?</text>
+  <text x="34" y="160" font-size="9" fill="#8fb4ff">SERVICE=WMS&amp;VERSION=1.1.1&amp;…&amp;BBOX={min_x},…</text>
+  <text x="26" y="192" font-size="11" fill="#c8cfda">НСПД: загружено 484, в очереди 0, ошибок 0</text>
+  <text x="26" y="208" font-size="9" fill="#7f8b9d">OK 11 КБ · z15 19480/25960 · https://…</text>
+  <text x="26" y="228" font-size="11" fill="#c8cfda">Прозрачность ▬▬▬▬●▬▬▬ 0.75</text>
+  <line x1="26" y1="240" x2="324" y2="240" stroke="#46536a"/>
+  <text x="26" y="260" font-size="11" fill="#eef1f6" font-weight="700">Чёткость / Зум тайлов</text>
+  <text x="26" y="278" font-size="11" fill="#c8cfda">☐ Авто-зум &nbsp; Детализация (Z) ▬▬●▬ 18</text>
+  <text x="26" y="294" font-size="10" fill="#9aa6b6">Z = 15 (авто) ~4.8 м/пикс · тайлов 484/484</text>
+  <text x="26" y="310" font-size="10" fill="#e0b86a">Зум понижен до 15 — иначе квартал не влез.</text>
+  <text x="26" y="330" font-size="11" fill="#c8cfda">[ Обновить тайлы ] [ Максимум ]</text>
+  <line x1="26" y1="342" x2="324" y2="342" stroke="#46536a"/>
+  <text x="26" y="362" font-size="11" fill="#c8cfda">МСК / UTM · пояс · ±FN · сдвиги</text>
+  <text x="26" y="380" font-size="11" fill="#c8cfda">[ По облаку / центру ] [ По координате ]</text>
+  <text x="26" y="398" font-size="11" fill="#c8cfda">[ Сместить ] [ Сбросить сдвиги ]</text>
+  <rect x="360" y="10" width="530" height="120" rx="8" fill="#eef4ff" stroke="#9fc0ff"/>
+  <text x="374" y="34" font-size="12" font-weight="700">Источник</text>
+  <text x="374" y="56" font-size="11">Спутник и схема: Google, ESRI, OSM, OpenTopoMap, Яндекс (спутник, схема, гибрид).</text>
+  <text x="374" y="76" font-size="11">«Выкл» — только КПТ и облако; оверлей НСПД при этом можно оставить включённым.</text>
+  <text x="374" y="96" font-size="11">Смена источника сразу сбрасывает старые тайлы: мешанины из двух карт не будет.</text>
+  <rect x="360" y="140" width="530" height="120" rx="8" fill="#fff6e5" stroke="#e0b86a"/>
+  <text x="374" y="164" font-size="12" font-weight="700">Привязка СК</text>
+  <text x="374" y="186" font-size="11">Координаты сцены (X/Y) переводятся в широту и долготу: МСК (пояс, FE/FN) или UTM,</text>
+  <text x="374" y="206" font-size="11">плюс сдвиг «Восток/Север» в метрах и ручная подгонка совмещения.</text>
+  <text x="374" y="226" font-size="11">«По облаку / центру» — привязать карту к центру облака.</text>
+  <text x="374" y="246" font-size="11">«По координате и радиусу» — загрузить кусок карты вокруг заданной точки.</text>
+  <rect x="360" y="270" width="530" height="130" rx="8" fill="#e9f7ee" stroke="#8ccfa6"/>
+  <text x="374" y="294" font-size="12" font-weight="700">Как проверить, что карта «села» на КПТ</text>
+  <text x="374" y="316" font-size="11">1) Загрузите КПТ (жёлтые участки), включите Google Спутник.</text>
+  <text x="374" y="336" font-size="11">2) Если кварталы смещены — поправьте пояс и сдвиги, пока границы не совпадут.</text>
+  <text x="374" y="356" font-size="11">3) Сдвиги запоминаются в проекте, повторять не нужно.</text>
+  <text x="374" y="378" font-size="11" fill="#2d6cdf">Если подложки не грузятся вообще — проверьте сеть: карты могут быть заблокированы.</text>
+</svg>
+<figcaption>Рис. 5. Слева — реальное расположение блоков в окне (сверху вниз), справа — пояснения.</figcaption>
+</figure>
+
+<h2 id="s8">8. Чёткость и зум тайлов</h2>
+<p>Блок <b>«Чёткость / Зум тайлов»</b> управляет тем, насколько подробную карту тянет программа и сколько тайлов держит в памяти.</p>
+<ul>
+  <li><b>Авто-зум</b> — программа сама подбирает самый крупный зум, при котором весь квартал покрыт целиком.</li>
+  <li><b>Детализация (Z): 12 … 19</b> — ручной выбор. Любое движение ползунка выключает «Авто-зум».</li>
+  <li>Под ползунком видно: активный зум, разрешение (м/пиксель) и сколько тайлов загружено из нужных.</li>
+  <li><b>«Обновить тайлы»</b> — перекачать область с новой детализацией (дисковый кэш не стирается).</li>
+  <li><b>«Максимум»</b> — сразу максимальный зум источника.</li>
+</ul>
+<figure>
+<svg viewBox="0 0 900 330" role="img" aria-label="Схема сетки тайлов и бюджета">
+  <rect x="10" y="14" width="420" height="300" rx="8" fill="#fbfcfe" stroke="#c9cfd8"/>
+  <text x="22" y="36" font-size="12" font-weight="700">Бюджет 484 тайла на весь квартал</text>
+  <rect x="40" y="60" width="360" height="220" fill="#eef4ff" stroke="#9fc0ff"/>
+  <g stroke="#b9cdee">
+    <line x1="40" y1="104" x2="400" y2="104"/><line x1="40" y1="148" x2="400" y2="148"/>
+    <line x1="40" y1="192" x2="400" y2="192"/><line x1="40" y1="236" x2="400" y2="236"/>
+    <line x1="112" y1="60" x2="112" y2="280"/><line x1="184" y1="60" x2="184" y2="280"/>
+    <line x1="256" y1="60" x2="256" y2="280"/><line x1="328" y1="60" x2="328" y2="280"/>
+  </g>
+  <text x="192" y="176" font-size="13" fill="#2d6cdf">камера</text>
+  <g stroke="#e08a00" stroke-width="2" fill="none">
+    <path d="M220,170 L256,170"/><path d="M220,170 L184,170"/>
+    <path d="M220,170 L220,148"/><path d="M220,170 L220,192"/>
+  </g>
+  <text x="22" y="300" font-size="11" fill="#5b6472">Обход от центра камеры к краям: первым приходит видимое.</text>
+  <rect x="446" y="14" width="444" height="140" rx="8" fill="#fff6e5" stroke="#e0b86a"/>
+  <text x="458" y="36" font-size="12" font-weight="700">Если на выбранном Z тайлов больше бюджета</text>
+  <text x="458" y="60" font-size="11">Зум понижается сам, пока весь квартал не влезет в 484 тайла,</text>
+  <text x="458" y="80" font-size="11">и в панели пишется: «Зум понижен до Z = 15 — иначе весь</text>
+  <text x="458" y="100" font-size="11">квартал не влез бы в 484 тайлов (был бы «кусок» карты)».</text>
+  <text x="458" y="126" font-size="11" fill="#8a6b00">Квартал 14×20 км: Z=18 — это ~8000 тайлов (около 2 ГБ). Z=15 — 484.</text>
+  <text x="458" y="144" font-size="11" fill="#8a6b00">Площадка 300×300 м спокойно рисуется и на Z=19.</text>
+  <rect x="446" y="168" width="444" height="146" rx="8" fill="#e9f7ee" stroke="#8ccfa6"/>
+  <text x="458" y="190" font-size="12" font-weight="700">Автопонижение при 404 и 403</text>
+  <text x="458" y="214" font-size="11">Если сервер ответил «нет тайла» или «нет доступа» на высоком зуме,</text>
+  <text x="458" y="234" font-size="11">запрос повторяется уровнем ниже (z → z−1), пока не найдётся</text>
+  <text x="458" y="254" font-size="11">реальный снимок (до z = 12). Тот же приём для НСПД и Яндекса.</text>
+  <text x="458" y="278" font-size="11" fill="#2f6b45">Максимум для НСПД и Яндекс Спутника — Z = 18.</text>
+  <text x="458" y="298" font-size="11" fill="#2f6b45">Кэш тайлов: до 2 ГБ, старые чистятся автоматически.</text>
+</svg>
+<figcaption>Рис. 6. Слева — как обходится сетка, справа — правила бюджета и понижения зума.</figcaption>
+</figure>
+
+<h2 id="s9">9. Слой НСПД Росреестра</h2>
+<p>Оверлей НСПД — это прозрачные PNG с карты <code>nspd.gov.ru</code>, наложенные на снимок. Альфа-канал сохраняется, поэтому поверх спутника видна только заливка и обводка объектов.</p>
+<ol>
+  <li>Включите <b>«Слой НСПД Росреестр»</b>.</li>
+  <li>Выберите слой: <b>36048</b> земельные участки, <b>36049</b> здания и ОКС, <b>36071</b> кадастровые кварталы, <b>36940</b> границы и ЗОУИТ — или впишите свой ID.</li>
+  <li>Ползунок «НСПД» — прозрачность оверлея.</li>
+  <li>Если портал поменяет адрес API: раскройте <b>«Шаблон URL WMS (НСПД)»</b>, вставьте свой URL; кнопка «Сброс» вернёт встроенный.</li>
+</ol>
+<figure>
+<svg viewBox="0 0 900 340" role="img" aria-label="Схема запроса НСПД">
+  <g font-size="11">
+    <rect x="10" y="60" width="140" height="84" rx="6" fill="#eef4ff" stroke="#9fc0ff"/>
+    <text x="22" y="84">Программа</text>
+    <text x="22" y="104" fill="#5b6472">WMS 1.1.1,</text>
+    <text x="22" y="120" fill="#5b6472">BBOX тайла,</text>
+    <text x="22" y="136" fill="#5b6472">EPSG:3857</text>
+    <rect x="176" y="48" width="150" height="108" rx="6" fill="#fff" stroke="#c9cfd8"/>
+    <text x="188" y="70">TLS по-русски</text>
+    <text x="188" y="90" fill="#5b6472">системное хранилище</text>
+    <text x="188" y="106" fill="#5b6472">сертификатов Windows</text>
+    <text x="188" y="126" fill="#5b6472">(НУЦ Минцифры)</text>
+    <text x="188" y="146" fill="#2d6cdf">запасной вариант без</text>
+    <text x="188" y="160" fill="#2d6cdf">строгой проверки корня</text>
+    <rect x="352" y="48" width="160" height="108" rx="6" fill="#fff6e5" stroke="#e0b86a"/>
+    <text x="364" y="70">WAF портала</text>
+    <text x="364" y="90" fill="#5b6472">нужны браузерные</text>
+    <text x="364" y="106" fill="#5b6472">заголовки: UA, Referer,</text>
+    <text x="364" y="122" fill="#5b6472">Origin, Sec-Fetch-*</text>
+    <rect x="538" y="60" width="150" height="84" rx="6" fill="#e9f7ee" stroke="#8ccfa6"/>
+    <text x="550" y="84">Прозрачный PNG</text>
+    <text x="550" y="104" fill="#5b6472">альфа-канал</text>
+    <text x="550" y="120" fill="#5b6472">поверх снимка</text>
+    <rect x="714" y="48" width="176" height="108" rx="6" fill="#eef4ff" stroke="#9fc0ff"/>
+    <text x="726" y="70">Диагностика в панели</text>
+    <text x="726" y="90" fill="#5b6472">НСПД: загружено,</text>
+    <text x="726" y="106" fill="#5b6472">в очереди, ошибок</text>
+    <text x="726" y="126" fill="#5b6472">последний ответ:</text>
+    <text x="726" y="142" fill="#5b6472">OK 11 КБ · z15 …</text>
+  </g>
+  <g stroke="#37404d" stroke-width="1.6" fill="none">
+    <line x1="150" y1="102" x2="172" y2="102"/><path d="M172,102 L164,98 L164,106 z" fill="#37404d"/>
+    <line x1="326" y1="102" x2="348" y2="102"/><path d="M348,102 L340,98 L340,106 z" fill="#37404d"/>
+    <line x1="512" y1="102" x2="534" y2="102"/><path d="M534,102 L526,98 L526,106 z" fill="#37404d"/>
+    <line x1="688" y1="102" x2="710" y2="102"/><path d="M710,102 L702,98 L702,106 z" fill="#37404d"/>
+  </g>
+  <rect x="10" y="196" width="880" height="128" rx="8" fill="#f6f8fb" stroke="#c9cfd8"/>
+  <text x="24" y="220" font-size="12" font-weight="700">Формат запроса (встроенный шаблон)</text>
+  <text x="24" y="244" font-size="10" font-family="Consolas,monospace">https://nspd.gov.ru/api/aeggis/v3/{layer}/wms?SERVICE=WMS&amp;VERSION=1.1.1&amp;REQUEST=GetMap</text>
+  <text x="24" y="262" font-size="10" font-family="Consolas,monospace">&amp;FORMAT=image/png&amp;TRANSPARENT=true&amp;LAYERS={layer}&amp;STYLES=&amp;SRS=EPSG:3857</text>
+  <text x="24" y="280" font-size="10" font-family="Consolas,monospace">&amp;WIDTH=256&amp;HEIGHT=256&amp;BBOX={min_x},{min_y},{max_x},{max_y}</text>
+  <text x="24" y="304" font-size="11" fill="#5b6472">Подстановки: {layer}/{layer_id}, {z}, {x}, {y}, {min_x}, {min_y}, {max_x}, {max_y}, {bbox}.</text>
+  <text x="24" y="318" font-size="11" fill="#5b6472">Если WMS не отвечает, программа по очереди пробует резервные адреса того же портала.</text>
+</svg>
+<figcaption>Рис. 7. Путь одного тайла НСПД и место, где смотреть результат.</figcaption>
+</figure>
+
+<div class="note">
+<b>Оверлей виден и без спутника.</b> Поставьте источник «Выкл» и оставьте «Слой НСПД Росреестр» — участки будут рисоваться на сером фоне рядом с КПТ.
+</div>
+
+<h2 id="s10">10. Порядок по глубине (Z-fighting)</h2>
+<figure>
+<svg viewBox="0 0 900 250" role="img" aria-label="Схема расположения плоскостей по Z">
+  <line x1="60" y1="40" x2="60" y2="220" stroke="#1c1f26" stroke-width="2"/>
+  <text x="30" y="34" font-size="11">Z вверх</text>
+  <line x1="60" y1="90" x2="620" y2="90" stroke="#e0b300" stroke-width="3"/>
+  <text x="630" y="94" font-size="12">линии КПТ и DWG — Z = 0.000 (плоскость чертежа)</text>
+  <line x1="60" y1="130" x2="620" y2="130" stroke="#9fc0ff" stroke-width="3" stroke-dasharray="6 3"/>
+  <text x="630" y="134" font-size="12">оверлей НСПД — на 4 см ниже (Z = −0.04)</text>
+  <line x1="60" y1="170" x2="620" y2="170" stroke="#73f09a" stroke-width="3"/>
+  <text x="630" y="174" font-size="12">подложка карты — на 5 см ниже (Z = −0.05)</text>
+  <text x="60" y="205" font-size="11" fill="#5b6472">Обе плоскости смещаются вместе с ползунком высоты подложки («Z, м» в свойствах).</text>
+  <text x="60" y="224" font-size="11" fill="#5b6472">Так линии не мерцают и не проваливаются в карту при повороте камеры.</text>
+</svg>
+<figcaption>Рис. 8. Подложка и оверлей всегда чуть ниже чертежа — мерцания (Z-fighting) нет.</figcaption>
+</figure>
+<p>Подложка и оверлей рисуются в 3D-сцене даже если облако точек не загружено — достаточно КПТ или CAD-чертежа, а без них карта ляжет на <code>Z = 0</code>.</p>
+
+<h2 id="s11">11. Кэш тайлов</h2>
+<p>Скачанные тайлы хранятся на диске и второй раз не качаются:</p>
+<pre>3d_viewer_tiles/            системный каталог кэша Windows
+  google_sat/15/19480/25960.img      обычные подложки
+  nspd_parcels/15/19480/25960.img    НСПД: земельные участки
+  nspd_buildings/  nspd_quarters/  nspd_borders/  nspd_custom/</pre>
+<ul>
+  <li>Общий лимит кэша — 2 ГБ; при переполнении удаляются самые старые файлы.</li>
+  <li>Кнопка <b>«Очистить карты и выйти»</b> удаляет кэш полностью.</li>
+  <li>Файлы НСПД проверяются по сигнатуре PNG: если вместо картинки когда-то сохранилась страница ошибки, файл удаляется и качается заново.</li>
+</ul>
+
+<h2 id="s12">12. Диагностика и типовые проблемы</h2>
+<table>
+<tr><th>Что видно</th><th>Причина</th><th>Что делать</th></tr>
+<tr>
+  <td>Карта «кусок» вокруг центра, дальше пусто</td>
+  <td>Слишком крупный зум для большой площади</td>
+  <td>Включите «Авто-зум» или уменьшите «Детализацию (Z)». Под ползунком появится строка «Зум понижен до Z = …»</td>
+</tr>
+<tr>
+  <td>НСПД: «ошибок 0», но слоя не видно</td>
+  <td>Тайлы ещё грузятся, либо слой пуст на этом участке</td>
+  <td>Смотрите строку «НСПД: загружено …». Растёт — подождите; стоит 0 — смотрите строку последнего ответа</td>
+</tr>
+<tr>
+  <td>НСПД: <code>ERR … HTTP 403</code></td>
+  <td>WAF портала блокирует запрос (сеть или провайдер)</td>
+  <td>Откройте <code>https://nspd.gov.ru/map</code> в браузере. Не открывается и там — блокировка сети</td>
+</tr>
+<tr>
+  <td>НСПД: <code>ERR … HTTP 404</code></td>
+  <td>Неверный ID слоя</td>
+  <td>Другой ID слоя (36048, 36049, 36071, 36940) или включите «Авто-зум»: зум понизится</td>
+</tr>
+<tr>
+  <td>НСПД: <code>не PNG (… байт): &lt;html&gt;…</code></td>
+  <td>Сервер вернул страницу ошибки вместо картинки</td>
+  <td>Кэш очищается сам; нажмите «Обновить тайлы»</td>
+</tr>
+<tr>
+  <td>Линии КПТ исчезли, «Показано: 0», Z = inf</td>
+  <td>Ошибка старых сборок (129 и раньше)</td>
+  <td>Обновитесь на сборку 130 и новее: Z всегда конечный, 0.0</td>
+</tr>
+<tr>
+  <td>Голубая линия режет квартал</td>
+  <td>Слой «Границы» (ЗОУИТ, муниципальные границы)</td>
+  <td>Снимите галочку «Границы» в дереве</td>
+</tr>
+<tr>
+  <td>Карта не совпадает с КПТ по сдвигу</td>
+  <td>Другой пояс МСК или не тот сдвиг</td>
+  <td>Проверьте пояс и FE/FN, поля «Восток/Север», затем «Сместить»</td>
+</tr>
+<tr>
+  <td>Подложка мерцает сквозь линии</td>
+  <td>Плоскость карты совпала с Z чертежа</td>
+  <td>Сборка 132 и новее смещает её на −0.05 м автоматически</td>
+</tr>
+<tr>
+  <td>Подложки вообще не грузятся</td>
+  <td>Нет сети или карты заблокированы</td>
+  <td>Проверьте интернет; включите другой источник; смотрите счётчик «Ошибок»</td>
+</tr>
+</table>
+
+<h3>Короткий чек-лист «всё видно»</h3>
+<ol>
+  <li>Открыли облако (или CAD/КПТ) — сцена не пустая, Z = 0.000.</li>
+  <li>Открыли <code>.zip</code> КПТ — в дереве «Слои (7)», камера на квартале.</li>
+  <li>Включили Google Спутник — в дереве «Подложки карт» появилась строка; тайлов 484/484.</li>
+  <li>Включили Слой НСПД — строка «загружено» растёт, поверх снимка появились участки.</li>
+  <li>Сняли «Границы» — лишние голубые линии пропали.</li>
+</ol>
+
+<p class="mut" style="margin-top:36px">Руководство относится к сборке 132 (25.12.2026). Схемы нарисованы по реальному расположению элементов интерфейса.</p>
+
+</main>
+</body>
+</html>
