@@ -23,7 +23,7 @@ use crate::loaders::format_detect::{self, PointCloudFormat};
 use crate::loaders::{las_laz, txt, e57, dxf, dwg};
 use crate::tools::{wall_finder, exporter, classify, dtm, dxf_reader};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum ViewCmd {
     Fit,
     FitCloud(usize),
