@@ -393,6 +393,7 @@ fn load_cloud(
     path: &Path,
     ctx: Option<crate::task_guard::TaskCtx>,
     scene_offset: Option<[f64; 3]>,
+    kpt_z_hint: f64,
 ) -> Result<PointCloud, String> {
     let format = format_detect::detect_format(path).map_err(|e| e.to_string())?;
     if let Some(c) = &ctx { c.set(2); }
@@ -402,7 +403,7 @@ fn load_cloud(
         PointCloudFormat::E57 => e57::load_e57(path),
         PointCloudFormat::Dxf => dxf::load_dxf_ctx_off(path, ctx.clone(), scene_offset),
         PointCloudFormat::Dwg => dwg::load_dwg_ctx_off(path, ctx.clone(), scene_offset),
-        PointCloudFormat::Kpt => kpt::load_kpt_ctx_off(path, ctx.clone(), scene_offset),
+        PointCloudFormat::Kpt => kpt::load_kpt_ctx_off(path, ctx.clone(), scene_offset, kpt_z_hint),
         PointCloudFormat::Mesh =>
             Err(anyhow::anyhow!("Полигональный меш (.stl/.obj/.ply) загружается в «3D-модели (меши)»")),
         PointCloudFormat::Unknown => Err(anyhow::anyhow!("Неизвестный формат")),
@@ -851,7 +852,16 @@ impl App {
         let ctx2 = ctx.clone();
         // Якорь сцены передаём в загрузчик, чтобы DWG/DXF вычитали его в f64
         // до приведения координат к f32 (иначе шаг f32 даёт сдвиг ~0.16 м).
-        let scene_offset = self.global_offset.map(|o| o.to_array());
+        let scene_offset = self.global_offset.filter(|o| o.is_finite()).map(|o| o.to_array());
+        // Нижняя отметка загруженного облака (реальные метры) — подставляется в КПТ
+        // вместо отсутствующего <z>, чтобы квартал лёг на подошву облака.
+        let kpt_z_hint = if self.clouds.is_empty() {
+            0.0
+        } else {
+            let off = self.real_offset();
+            let z = off[2] + self.ground_z as f64;
+            if z.is_finite() { z } else { 0.0 }
+        };
         let ext = path.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()).unwrap_or_default();
         if matches!(ext.as_str(), "stl" | "obj" | "ply") {
             // Полигональный меш попадает не в облака точек, а в «3D-модели (меши)».
@@ -868,7 +878,7 @@ impl App {
             return;
         }
         std::thread::spawn(move || {
-            let res = load_cloud(&path, Some(ctx2.clone()), scene_offset);
+            let res = load_cloud(&path, Some(ctx2.clone()), scene_offset, kpt_z_hint);
             ctx2.tick(100);
             let _ = tx.send((seq, res));
         });
@@ -1170,9 +1180,13 @@ impl App {
 
     pub fn add_cloud(&mut self, mut cloud: PointCloud) -> (Vec3, f32) {
         let offset = match self.global_offset {
-            Some(o) => o,
-            None => {
-                let o = Self::cloud_abs_center(&cloud);
+            // Якорь сцены обязан быть конечным: inf/NaN ломает f32-вершины и wgpu.
+            Some(o) if o.is_finite() => o,
+            _ => {
+                let mut o = Self::cloud_abs_center(&cloud);
+                if !o.is_finite() {
+                    o = DVec3::ZERO;
+                }
                 self.global_offset = Some(o);
                 o
             }

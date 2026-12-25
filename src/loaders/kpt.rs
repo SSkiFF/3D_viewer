@@ -70,7 +70,8 @@ impl KptLayer {
 
 /// Контур объекта: внешний (`hole == false`) или вырез.
 struct Ring {
-    pts: Vec<[f64; 2]>,
+    /// x — Север (Northing), y — Восток (Easting), z — отметка (NaN если нет).
+    pts: Vec<[f64; 3]>,
     hole: bool,
 }
 
@@ -132,36 +133,44 @@ fn number_of(node: &Node) -> String {
     String::new()
 }
 
-fn ordinate(node: &Node) -> Option<[f64; 2]> {
-    let mut x = None;
-    let mut y = None;
+fn ordinate(node: &Node) -> Option<[f64; 3]> {
+    let (mut x, mut y, mut z) = (None, None, None);
     for c in node.children().filter(|c| c.is_element()) {
+        let txt = c.text().map(|t| t.trim().to_string()).unwrap_or_default();
         match c.tag_name().name() {
-            "x" => x = c.text().and_then(|t| t.trim().parse::<f64>().ok()),
-            "y" => y = c.text().and_then(|t| t.trim().parse::<f64>().ok()),
+            "x" => x = txt.parse::<f64>().ok(),
+            "y" => y = txt.parse::<f64>().ok(),
+            "z" => z = txt.parse::<f64>().ok(),
             _ => {}
         }
     }
-    Some([x?, y?])
+    let x = x.filter(|v| v.is_finite())?;
+    let y = y.filter(|v| v.is_finite())?;
+    // Отметки Z в КПТ обычно нет: помечаем NaN, ниже подставим cloud_min_z или 0.0.
+    Some([x, y, z.filter(|v| v.is_finite()).unwrap_or(f64::NAN)])
 }
 
 /// Все замкнутые контуры одной записи (с учётом внутренних вырезов).
 fn rings_of(record: &Node) -> Vec<Ring> {
-    let contours: Vec<Node> = record
-        .descendants()
-        .filter(|n| n.is_element() && n.tag_name().name() == "contour")
-        .collect();
-    let units: Vec<Node> = if contours.is_empty() {
+    // Ветки КПТ: contours_location -> contours -> contour ->
+    // entity_spatial -> spatials_elements -> spatial_element -> ordinates, а также
+    // entity_spatial -> spatial_element -> spelement_unit -> ordinate.
+    let by_name = |name: &'static str| -> Vec<Node> {
         record
             .descendants()
-            .filter(|n| n.is_element() && n.tag_name().name() == "spelement_unit")
+            .filter(|n| n.is_element() && n.tag_name().name() == name)
             .collect()
-    } else {
-        contours
     };
+    let mut units = by_name("contour");
+    if units.is_empty() {
+        units = by_name("spelement_unit");
+    }
+    if units.is_empty() {
+        units = by_name("spatial_element");
+    }
     let mut out = Vec::new();
     for unit in units {
-        let mut pts: Vec<[f64; 2]> = unit
+        let mut pts: Vec<[f64; 3]> = unit
             .descendants()
             .filter(|n| n.is_element() && n.tag_name().name() == "ordinate")
             .filter_map(|n| ordinate(&n))
@@ -182,6 +191,21 @@ fn rings_of(record: &Node) -> Vec<Ring> {
             .any(|t| t.trim() == "2");
         out.push(Ring { pts, hole });
     }
+    if out.is_empty() {
+        // Резерв: нестандартная вложенность — берём все ordinate записи подряд.
+        let mut pts: Vec<[f64; 3]> = record
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "ordinate")
+            .filter_map(|n| ordinate(&n))
+            .collect();
+        if pts.len() >= 3 {
+            if pts.first() != pts.last() {
+                let first = pts[0];
+                pts.push(first);
+            }
+            out.push(Ring { pts, hole: false });
+        }
+    }
     out
 }
 
@@ -198,23 +222,56 @@ fn read_xml_text(path: &Path, ctx: &Option<crate::task_guard::TaskCtx>) -> Resul
             c.tick(10);
         }
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
-        let mut xml: Option<String> = None;
+        let mut xml: Option<(u64, String)> = None;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
-            let name = entry.name().to_ascii_lowercase();
-            if !name.ends_with(".xml") {
-                continue; // .sig и прочее пропускаем
+            let full = entry.name().to_ascii_lowercase();
+            let base = full.rsplit('/').next().unwrap_or("").to_string();
+            // .sig / .p7s / скрытые ресурсы macOS и прочий мусор пропускаем.
+            if !base.ends_with(".xml")
+                || full.contains("__macosx")
+                || base.starts_with("._")
+                || base.starts_with('.')
+            {
+                continue;
             }
+            let size = entry.size();
             let mut buf = Vec::new();
             entry.read_to_end(&mut buf)?;
-            xml = Some(String::from_utf8_lossy(&buf).to_string());
-            break;
+            let text = String::from_utf8_lossy(&buf).to_string();
+            // В архиве может быть несколько .xml — берём самый крупный (сам КПТ).
+            if xml.as_ref().map(|(s, _)| size >= *s).unwrap_or(true) {
+                xml = Some((size, text));
+            }
         }
-        xml.ok_or_else(|| anyhow::anyhow!("В архиве нет .xml КПТ"))
+        xml.map(|(_, t)| t)
+            .ok_or_else(|| anyhow::anyhow!("В архиве нет .xml КПТ"))
     } else {
         let bytes = std::fs::read(path)?;
         Ok(String::from_utf8_lossy(&bytes).to_string())
     }
+}
+
+/// Убирает `encoding="..."` из XML-декларации: файлы Росреестра часто в
+/// windows-1251, а мы читаем их как UTF-8 (lossy) — иначе roxmltree ругается.
+fn strip_encoding_decl(text: &str) -> String {
+    let Some(start) = text.find("<?xml") else { return text.to_string(); };
+    let Some(end_rel) = text[start..].find("?>") else { return text.to_string(); };
+    let end = start + end_rel;
+    let decl = &text[start..end];
+    let mut clean = decl.to_string();
+    if let Some(ep) = decl.find("encoding") {
+        let after = &decl[ep..];
+        if let Some(q1) = after.find(['"', '\'']) {
+            let quote = after.as_bytes()[q1] as char;
+            if let Some(q2) = after[q1 + 1..].find(quote) {
+                let a = ep + q1;
+                let b = ep + q1 + 1 + q2 + 1;
+                clean = format!("{}{}", &decl[..a], &decl[b..]);
+            }
+        }
+    }
+    format!("{}{}{}", &text[..start], clean, &text[end..])
 }
 
 /// Загружает КПТ в сцену как векторный (CAD) объект со слоями.
@@ -222,12 +279,13 @@ pub fn load_kpt_ctx_off(
     path: &Path,
     ctx: Option<crate::task_guard::TaskCtx>,
     scene_offset: Option<[f64; 3]>,
+    z_hint: f64,
 ) -> Result<PointCloud> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "КПТ".into());
-    let text = read_xml_text(path, &ctx)?;
+    let text = strip_encoding_decl(&read_xml_text(path, &ctx)?);
     if let Some(c) = &ctx {
         c.tick(20);
     }
@@ -296,7 +354,16 @@ pub fn load_kpt_ctx_off(
     };
 
     // 3. Слои и геометрия в реальных координатах.
-    let z_real = scene_offset.map(|o| o[2]).unwrap_or(0.0);
+    // Отметка по умолчанию: нижняя отметка загруженного облака (если валидна),
+    // иначе Z якоря сцены, иначе строго 0.0 — никаких inf/NaN.
+    let z_default = if z_hint.is_finite() {
+        z_hint
+    } else {
+        scene_offset
+            .map(|o| o[2])
+            .filter(|z| z.is_finite())
+            .unwrap_or(0.0)
+    };
     let mut layers: Vec<CadLayer> = KptLayer::ALL
         .iter()
         .map(|l| CadLayer { name: l.name().to_string(), color: l.color(), count: 0, on: true })
@@ -316,10 +383,22 @@ pub fn load_kpt_ctx_off(
         let mut cys = 0.0f64;
         let mut cn = 0.0f64;
         for r in &o.rings {
-            let pts: Vec<[f64; 2]> = r.pts.iter().map(|p| to_scene(*p)).collect();
+            let pts: Vec<[f64; 3]> = r
+                .pts
+                .iter()
+                .map(|p| {
+                    let (sx, sy) = to_scene([p[0], p[1]]);
+                    // Нет <z> (или он битый) — подставляем отметку облака / 0.0.
+                    let z = if p[2].is_finite() { p[2] } else { z_default };
+                    [sx, sy, z]
+                })
+                .collect();
             for w in pts.windows(2) {
-                let a = [w[0][0], w[0][1], z_real];
-                let b = [w[1][0], w[1][1], z_real];
+                let a = w[0];
+                let b = w[1];
+                if !a.iter().all(|v| v.is_finite()) || !b.iter().all(|v| v.is_finite()) {
+                    continue;
+                }
                 abs_lines.push((a, b, color, li));
                 mn[0] = mn[0].min(a[0]).min(b[0]);
                 mn[1] = mn[1].min(a[1]).min(b[1]);
@@ -334,26 +413,43 @@ pub fn load_kpt_ctx_off(
             }
         }
         if !o.cad_number.is_empty() && cn > 0.0 {
-            abs_texts.push(([cxs / cn, cys / cn, z_real], o.cad_number.clone(), label_layer));
+            let lx = if (cxs / cn).is_finite() { cxs / cn } else { 0.0 };
+            let ly = if (cys / cn).is_finite() { cys / cn } else { 0.0 };
+            abs_texts.push(([lx, ly, z_default], o.cad_number.clone(), label_layer));
         }
     }
 
     // 4. Якорь сцены (f64) -> локальные f32.
-    let origin = match scene_offset {
-        Some(o) => o,
-        None if abs_lines.is_empty() => [0.0; 3],
-        None => [
-            ((mn[0] + mxb[0]) * 0.5).round(),
-            ((mn[1] + mxb[1]) * 0.5).round(),
-            0.0,
-        ],
-    };
-    let to_local = |p: [f64; 3]| -> [f32; 3] {
+    // Якорь сцены: если global_offset не задан или не конечен — считаем по КПТ
+    // (z якоря строго 0.0), чтобы не получить inf/NaN в координатах.
+    let finite_offset = scene_offset.filter(|o| o.iter().all(|v| v.is_finite()));
+    let mut origin = if abs_lines.is_empty() {
+        finite_offset.unwrap_or([0.0; 3])
+    } else if let Some(o) = finite_offset {
+        o
+    } else {
+        let cx = (mn[0] + mxb[0]) * 0.5;
+        let cy = (mn[1] + mxb[1]) * 0.5;
         [
-            (p[0] - origin[0]) as f32,
-            (p[1] - origin[1]) as f32,
-            (p[2] - origin[2]) as f32,
+            if cx.is_finite() { cx.round() } else { 0.0 },
+            if cy.is_finite() { cy.round() } else { 0.0 },
+            0.0,
         ]
+    };
+    if !origin.iter().all(|v| v.is_finite()) {
+        origin = [0.0; 3];
+    }
+    origin[2] = if origin[2].is_finite() { origin[2] } else { 0.0 };
+    let to_local = |p: [f64; 3]| -> [f32; 3] {
+        let f = |v: f64, o: f64| -> f32 {
+            let d = v - o;
+            if d.is_finite() {
+                d as f32
+            } else {
+                0.0
+            }
+        };
+        [f(p[0], origin[0]), f(p[1], origin[1]), f(p[2], origin[2])]
     };
 
     let mut cloud = PointCloud::new(name);
@@ -389,7 +485,7 @@ pub fn load_kpt_ctx_off(
         let mut bmax = [f32::NEG_INFINITY; 3];
         for l in &cloud.lines {
             for p in [l.start, l.end] {
-                for a in 0..2 {
+                for a in 0..3 {
                     if p[a].is_finite() {
                         bmin[a] = bmin[a].min(p[a]);
                         bmax[a] = bmax[a].max(p[a]);
@@ -398,7 +494,7 @@ pub fn load_kpt_ctx_off(
             }
         }
         for t in &cloud.texts {
-            for a in 0..2 {
+            for a in 0..3 {
                 let v = t.position[a];
                 if v.is_finite() {
                     bmin[a] = bmin[a].min(v);
@@ -406,8 +502,8 @@ pub fn load_kpt_ctx_off(
                 }
             }
         }
-        for a in 0..2 {
-            if !bmin[a].is_finite() || !bmax[a].is_finite() {
+        for a in 0..3 {
+            if !bmin[a].is_finite() || !bmax[a].is_finite() || bmin[a].abs() > 1.0e30 || bmax[a].abs() > 1.0e30 {
                 bmin[a] = 0.0;
                 bmax[a] = 0.0;
             }
@@ -415,8 +511,6 @@ pub fn load_kpt_ctx_off(
                 bmax[a] = bmin[a];
             }
         }
-        bmin[2] = 0.0;
-        bmax[2] = 0.0;
         cloud.bounds_min = glam::Vec3::from(bmin);
         cloud.bounds_max = glam::Vec3::from(bmax);
     }

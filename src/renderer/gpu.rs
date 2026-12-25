@@ -703,7 +703,12 @@ impl RenderState {
             // превращались в белый и «раскладка по цветам» терялась).
             if max_c < 0.55 { let k = 0.55 / max_c; [c[0] * k, c[1] * k, c[2] * k] } else { c }
         };
-        let v: Vec<LineVertex> = lines.iter()
+        let v: Vec<LineVertex> = lines
+            .iter()
+            // Ни одна координата вершины не должна быть NaN/inf (КПТ/битые файлы).
+            .filter(|l| {
+                l.start.iter().all(|c| c.is_finite()) && l.end.iter().all(|c| c.is_finite())
+            })
             .map(|l| seg(Vec3::from(l.start), Vec3::from(l.end), brighten(l.color)))
             .collect();
         if i < self.cloud_lines.len() { self.cloud_lines[i] = self.lines_buf(&v); }
