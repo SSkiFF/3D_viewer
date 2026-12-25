@@ -57,8 +57,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         // Непрозрачный фон: карта и кнопки тулбара не просвечивают сквозь текст.
         .frame(egui::Frame::window(&ctx.style()).fill(egui::Color32::from_rgb(28, 31, 38)))
         .show(ctx, |ui| {
+            ui.label("Источник");
             ui.horizontal_wrapped(|ui| {
-                ui.label("Источник:");
                 let mut changed = false;
                 for (label, source) in MapSource::ALL {
                     if ui.selectable_label(map.source == source, label).clicked() {
@@ -82,43 +82,57 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     ctx.request_repaint();
                 }
             });
-            ui.horizontal_wrapped(|ui| {
-                let mut pkk = map.pkk;
-                if ui
-                    .checkbox(&mut pkk, "Слой НСПД Росреестр")
-                    .on_hover_text("Прозрачный WMS-оверлей портала НСПД (nspd.gov.ru, EPSG:3857)")
-                    .changed()
-                {
-                    map.pkk = pkk;
-                    map.reset_pkk();
-                }
-                ui.add_enabled_ui(map.pkk, |ui| {
-                    for (label, layer) in PkkLayer::ALL {
-                        if ui.selectable_label(map.pkk_layer_id == layer.nspd_id(), label).clicked()
-                            && map.pkk_layer_id != layer.nspd_id()
-                        {
-                            map.pkk_layer = layer;
-                            map.pkk_layer_id = layer.nspd_id();
-                            map.reset_pkk();
-                        }
-                    }
-                    ui.add(egui::Slider::new(&mut map.pkk_opacity, 0.1..=1.0).text("НСПД"));
+            ui.separator();
+            // --- Слой НСПД: каждый элемент своей строкой (панель узкая) ---
+            let mut pkk = map.pkk;
+            if ui
+                .checkbox(&mut pkk, "Слой НСПД Росреестр")
+                .on_hover_text("Прозрачный WMS-оверлей портала НСПД (nspd.gov.ru, EPSG:3857)")
+                .changed()
+            {
+                map.pkk = pkk;
+                map.reset_pkk();
+            }
+            if map.pkk {
+                ui.indent("nspd_block", |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("ID слоя НСПД:");
+                        for (label, layer) in PkkLayer::ALL {
+                            if ui
+                                .selectable_label(map.pkk_layer_id == layer.nspd_id(), label)
+                                .clicked()
+                                && map.pkk_layer_id != layer.nspd_id()
+                            {
+                                map.pkk_layer = layer;
+                                map.pkk_layer_id = layer.nspd_id();
+                                map.reset_pkk();
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("ID слоя:");
                         let mut id = map.pkk_layer_id;
                         if ui
                             .add(egui::DragValue::new(&mut id).speed(1.0).clamp_range(1..=9_999_999u32))
+                            .on_hover_text("Номер слоя сервиса НСПД (36048, 36049, 36071, 36940…)")
                             .changed()
                             && id != map.pkk_layer_id
                         {
                             map.pkk_layer_id = id;
                             map.reset_pkk();
                         }
-                        if ui.small_button("↺").on_hover_text("Сбросить к «Земельные участки» (36048)").clicked() {
+                        if ui
+                            .small_button("↺")
+                            .on_hover_text("Сбросить к «Земельные участки» (36048)")
+                            .clicked()
+                        {
                             map.pkk_layer = PkkLayer::Parcels;
                             map.pkk_layer_id = PkkLayer::Parcels.nspd_id();
                             map.reset_pkk();
                         }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Прозрачность НСПД:");
+                        ui.add(egui::Slider::new(&mut map.pkk_opacity, 0.1..=1.0).show_value(true));
                     });
                     ui.collapsing("Шаблон URL WMS (НСПД)", |ui| {
                         let mut tpl = map.nspd_template.clone();
@@ -137,26 +151,24 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             map.nspd_template = tpl;
                             map.reset_pkk();
                         }
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                egui::RichText::new(
-                                    "Пусто — встроенный WMS 1.1.1 nspd.gov.ru (EPSG:3857, PNG)",
-                                )
-                                .weak()
-                                .small(),
-                            );
-                            if ui
-                                .small_button("Сброс")
-                                .on_hover_text("Вернуть встроенный шаблон WMS НСПД")
-                                .clicked()
-                            {
-                                map.nspd_template.clear();
-                                map.reset_pkk();
-                            }
-                        });
+                        ui.label(
+                            egui::RichText::new(
+                                "Пусто — встроенный WMS 1.1.1 nspd.gov.ru (EPSG:3857, PNG)",
+                            )
+                            .weak()
+                            .small(),
+                        );
+                        if ui
+                            .small_button("Сброс шаблона")
+                            .on_hover_text("Вернуть встроенный шаблон WMS НСПД")
+                            .clicked()
+                        {
+                            map.nspd_template.clear();
+                            map.reset_pkk();
+                        }
                     });
                 });
-            });
+            }
             if let Some(err) = &map.pkk_error {
                 ui.label(
                     egui::RichText::new(format!("⚠ НСПД недоступен (слой {}): {err}", map.pkk_layer_id))
@@ -177,31 +189,39 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     .small(),
                 );
                 if let Some(last) = &map.pkk_last {
-                    let short: String = last.chars().take(160).collect();
-                    ui.label(egui::RichText::new(short).weak().small());
+                    let short: String = last.chars().take(70).collect();
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(short).weak().small())
+                            .truncate(true),
+                    )
+                    .on_hover_text(last);
                 }
             }
-            ui.add(egui::Slider::new(&mut map.opacity, 0.0..=1.0).text("Прозрачность"));
+            ui.horizontal(|ui| {
+                ui.label("Прозрачность подложки:");
+                ui.add(egui::Slider::new(&mut map.opacity, 0.0..=1.0).show_value(true));
+            });
             ui.separator();
             ui.label(egui::RichText::new("Чёткость / Зум тайлов").strong());
-            ui.horizontal_wrapped(|ui| {
-                let mut auto = map.zoom_auto;
+            let mut auto = map.zoom_auto;
+            if ui
+                .checkbox(&mut auto, "Авто-зум")
+                .on_hover_text("Подбирать зум по размеру области (иначе — вручную ползунком)")
+                .changed()
+            {
+                map.zoom_auto = auto;
+            }
+            // НСПД отдаёт WMS только до z = 18 — не даём уехать глубже.
+            let max_z = if map.pkk {
+                map.source.max_zoom().min(NSPD_MAX_ZOOM).max(12)
+            } else {
+                map.source.max_zoom().max(12)
+            };
+            let mut z_sel = map.zoom_manual.clamp(12, max_z);
+            ui.horizontal(|ui| {
+                ui.label("Детализация (Z):");
                 if ui
-                    .checkbox(&mut auto, "Авто-зум")
-                    .on_hover_text("Подбирать зум по размеру области (иначе — вручную ползунком)")
-                    .changed()
-                {
-                    map.zoom_auto = auto;
-                }
-                // НСПД отдаёт WMS только до z = 18 — не даём уехать глубже.
-                let max_z = if map.pkk {
-                    map.source.max_zoom().min(NSPD_MAX_ZOOM).max(12)
-                } else {
-                    map.source.max_zoom().max(12)
-                };
-                let mut z_sel = map.zoom_manual.clamp(12, max_z);
-                if ui
-                    .add(egui::Slider::new(&mut z_sel, 12..=max_z).text("Детализация (Z)"))
+                    .add(egui::Slider::new(&mut z_sel, 12..=max_z).show_value(true))
                     .on_hover_text("Чем больше Z, тем детальнее и читаемее тайлы (12..19)")
                     .changed()
                 {
@@ -642,51 +662,41 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 .weak()
                 .small(),
             );
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
+                ui.label("Шаг:");
                 for step in [0.1f64, 1.0, 5.0, 20.0, 100.0] {
                     ui.selectable_value(&mut map.nudge_step, step, format!("{step} м"));
                 }
             });
-            ui.horizontal(|ui| {
-                if ui.button("⏫ Сместить").clicked() {
-                    map.commit_nudge();
-                }
-                ui.label(format!(
-                    "dE {:+.1} м, dN {:+.1} м",
-                    map.offset_east, map.offset_north
-                ));
-                if ui.button("↺ Сбросить сдвиг").clicked() {
-                    map.reset_nudge();
-                }
-            });
             let step = map.nudge_step;
+            // Каждое нажатие применяется сразу: пересчёт и кнопка «Сместить» не нужны.
             ui.horizontal(|ui| {
-                ui.label("Сдвинуть карту:");
-                // Каждое нажатие применяется сразу — пересчёт и кнопка не нужны.
-                if ui.button("⬆").on_hover_text("Карта на север").clicked() {
-                    map.nudge_north += step;
-                    map.commit_nudge();
-                    ctx.request_repaint();
+                ui.label("Сдвинуть:");
+                for (glyph, hint, east, north) in [
+                    ("⬆", "Карта на север", 0.0, 1.0),
+                    ("⬇", "Карта на юг", 0.0, -1.0),
+                    ("⬅", "Карта на запад", -1.0, 0.0),
+                    ("➡", "Карта на восток", 1.0, 0.0),
+                ] {
+                    if ui.button(glyph).on_hover_text(hint).clicked() {
+                        map.nudge_east += step * east;
+                        map.nudge_north += step * north;
+                        map.commit_nudge();
+                        ctx.request_repaint();
+                    }
                 }
-                if ui.button("⬇").on_hover_text("Карта на юг").clicked() {
-                    map.nudge_north -= step;
-                    map.commit_nudge();
-                    ctx.request_repaint();
-                }
-                if ui.button("⬅").on_hover_text("Карта на запад").clicked() {
-                    map.nudge_east -= step;
-                    map.commit_nudge();
-                    ctx.request_repaint();
-                }
-                if ui.button("➡").on_hover_text("Карта на восток").clicked() {
-                    map.nudge_east += step;
-                    map.commit_nudge();
+                if ui
+                    .button("↺ Сбросить")
+                    .on_hover_text("Вернуть карту в исходное положение (все сдвиги = 0)")
+                    .clicked()
+                {
+                    map.reset_nudge();
                     ctx.request_repaint();
                 }
             });
             ui.label(
                 egui::RichText::new(format!(
-                    "карта сдвинута: dE {:+.1} м, dN {:+.1} м (относительно чертежа)",
+                    "карта сдвинута: dE {:+.1} м, dN {:+.1} м",
                     map.offset_east, map.offset_north
                 ))
                 .weak()
