@@ -4,15 +4,16 @@ use glam::Mat4;
 
 use crate::app::App;
 use crate::map_tiles::loader::TileKey;
+use crate::map_tiles::loader::{MAX_PARALLEL_REQUESTS, MAX_TILES_PER_PASS};
 use crate::map_tiles::{
     cache, crs, nspd_dir, nspd_tile_url, tile_mercator_bounds, AreaMode, CoordFormat, CrsKind, MapInstance,
-    MapSource, PkkLayer, TileMercator, INSTANCE_SRC, LABELS_SRC, PKK_SRC,
+    MapSource, PkkLayer, TileMercator, INSTANCE_SRC, LABELS_SRC, PKK_SRC, ZOOM_WINDOW_TILES,
 };
 
-/// Максимум тайлов на один экран.
-const MAX_TILES: usize = 64;
+/// Максимум тайлов на один проход (окно вокруг центра при ручном зуме).
+const MAX_TILES: usize = MAX_TILES_PER_PASS;
 /// Максимум новых запросов за кадр.
-const MAX_REQUESTS: usize = 12;
+const MAX_REQUESTS: usize = MAX_PARALLEL_REQUESTS;
 
 /// Каталог рядом с исполняемым файлом (на Android — кэш приложения).
 fn exe_dir() -> std::path::PathBuf {
@@ -119,6 +120,73 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 ui.label(egui::RichText::new("Карта продолжает работать без оверлея. Проверьте интернет/ID слоя.").weak().small());
             }
             ui.add(egui::Slider::new(&mut map.opacity, 0.0..=1.0).text("Прозрачность"));
+            ui.separator();
+            ui.label(egui::RichText::new("Чёткость / Зум тайлов").strong());
+            ui.horizontal_wrapped(|ui| {
+                let mut auto = map.zoom_auto;
+                if ui
+                    .checkbox(&mut auto, "Авто-зум")
+                    .on_hover_text("Подбирать зум по размеру области (иначе — вручную ползунком)")
+                    .changed()
+                {
+                    map.zoom_auto = auto;
+                }
+                let max_z = map.source.max_zoom().max(12);
+                let mut z_sel = map.zoom_manual.clamp(12, max_z);
+                if ui
+                    .add(egui::Slider::new(&mut z_sel, 12..=max_z).text("Детализация (Z)"))
+                    .on_hover_text("Чем больше Z, тем детальнее и читаемее тайлы (12..19)")
+                    .changed()
+                {
+                    map.zoom_manual = z_sel;
+                    // Ручная подстройка чёткости сама выключает авто-режим.
+                    map.zoom_auto = false;
+                }
+            });
+            let active_z = if map.zoom_auto { map.last_zoom } else { map.zoom_manual };
+            let res = map.zoom_resolution_m(active_z);
+            ui.label(
+                egui::RichText::new(format!(
+                    "Z = {} ({}) ~{:.2} м/пикс · тайлов: {}/{}",
+                    active_z,
+                    if map.zoom_auto { "авто" } else { "вручную" },
+                    res,
+                    map.tiles_loaded,
+                    map.tiles_wanted
+                ))
+                .small(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button("🔄 Обновить тайлы")
+                    .on_hover_text(
+                        "Перезагрузить видимую область с новой детализацией (дисковый кэш сохраняется)",
+                    )
+                    .clicked()
+                {
+                    map.reset_tiles();
+                    ctx.request_repaint();
+                }
+                if ui
+                    .small_button("🔎 Максимум")
+                    .on_hover_text("Максимальная детализация источника")
+                    .clicked()
+                {
+                    map.zoom_auto = false;
+                    map.zoom_manual = map.source.max_zoom();
+                    map.reset_tiles();
+                    ctx.request_repaint();
+                }
+                if ui
+                    .small_button("🔭 Авто")
+                    .on_hover_text("Вернуть авто-подбор зума по области")
+                    .clicked()
+                {
+                    map.zoom_auto = true;
+                    map.reset_tiles();
+                    ctx.request_repaint();
+                }
+            });
             ui.horizontal(|ui| {
                 ui.checkbox(&mut map.auto_z, "Z по низу облака");
                 ui.add_enabled_ui(!map.auto_z, |ui| {
@@ -715,10 +783,8 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     map.center = Some((clat, clon));
     map.warn = crs::validate_latlon(clat, clon);
 
-    // Подбор уровня Z: не больше MAX_TILES тайлов.
-    let mut z = map.source.max_zoom().max(2);
-    let (mut tx0, mut tx1, mut ty0, mut ty1) = (0u32, 0u32, 0u32, 0u32);
-    loop {
+    // Габариты сетки тайлов на заданном зуме.
+    let tiles_at = |z: u8| -> (u32, u32, u32, u32, f64) {
         let n = 2f64.powi(z as i32);
         let size = crs::MERC_WORLD / n;
         let limit = n - 1.0;
@@ -726,33 +792,58 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         let x1 = ((m_max.0 + crs::MERC_WORLD / 2.0) / size).floor().clamp(0.0, limit);
         let y0 = ((crs::MERC_WORLD / 2.0 - m_max.1) / size).floor().clamp(0.0, limit);
         let y1 = ((crs::MERC_WORLD / 2.0 - m_min.1) / size).floor().clamp(0.0, limit);
-        let count = (x1 - x0 + 1.0) * (y1 - y0 + 1.0);
-        tx0 = x0 as u32;
-        tx1 = x1 as u32;
-        ty0 = y0 as u32;
-        ty1 = y1 as u32;
-        if count <= MAX_TILES as f64 || z <= 2 {
-            break;
-        }
-        z -= 1;
-    }
+        (
+            x0 as u32,
+            x1 as u32,
+            y0 as u32,
+            y1 as u32,
+            (x1 - x0 + 1.0) * (y1 - y0 + 1.0),
+        )
+    };
 
     let src = map.source;
+    let max_z = src.max_zoom().max(2);
+    // Авто-подбор: максимальный зум, при котором вся площадь влезает в MAX_TILES.
+    let mut z_auto = max_z;
+    while z_auto > 2 {
+        let (_, _, _, _, count) = tiles_at(z_auto);
+        if count <= MAX_TILES as f64 {
+            break;
+        }
+        z_auto -= 1;
+    }
+    // Ручной зум: детальные читаемые тайлы (сетка ограничивается окном ниже).
+    let z = if map.zoom_auto { z_auto } else { map.zoom_manual.clamp(12, max_z) };
+    let (tx0, tx1, ty0, ty1, _area_count) = tiles_at(z);
+
     let merc = src.mercator();
     let z_local = (map.z_height as f64 - offset[2]) as f32;
     map.last_zoom = z;
 
-    // Запрос недостающих тайлов.
+    // Окно подгрузки: не более ZOOM_WINDOW_TILES x ZOOM_WINDOW_TILES тайлов
+    // вокруг центра области, от центра к краям (при ручном зуме 17..19 на
+    // большой площади иначе получились бы тысячи запросов).
     let mut requested = 0usize;
-    let mut wanted: Vec<TileKey> = Vec::new();
-    for ty in ty0..=ty1 {
-        for tx in tx0..=tx1 {
-            if wanted.len() >= MAX_TILES {
-                break;
-            }
-            wanted.push(TileKey { src: src.id(), z, x: tx, y: ty });
+    let cx_tile = (tx0 + tx1) / 2;
+    let cy_tile = (ty0 + ty1) / 2;
+    let half = ZOOM_WINDOW_TILES / 2;
+    let wx0 = tx0.max(cx_tile.saturating_sub(half));
+    let wx1 = tx1.min(cx_tile.saturating_add(half));
+    let wy0 = ty0.max(cy_tile.saturating_sub(half));
+    let wy1 = ty1.min(cy_tile.saturating_add(half));
+    let mut cells: Vec<(u32, u32, u32)> = Vec::new();
+    for ty in wy0..=wy1 {
+        for tx in wx0..=wx1 {
+            let d = (tx as i64 - cx_tile as i64).abs() + (ty as i64 - cy_tile as i64).abs();
+            cells.push((d as u32, tx, ty));
         }
     }
+    cells.sort_by_key(|c| c.0);
+    let wanted: Vec<TileKey> = cells
+        .iter()
+        .take(MAX_TILES)
+        .map(|(_, tx, ty)| TileKey { src: src.id(), z, x: *tx, y: *ty })
+        .collect();
     map.tiles_wanted = wanted.len();
     map.tiles_loaded = wanted
         .iter()

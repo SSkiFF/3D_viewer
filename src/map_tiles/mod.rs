@@ -328,6 +328,10 @@ pub struct MapState {
     pub pkk_layer: PkkLayer,
     /// Текущий ID слоя НСПД (может быть введён вручную).
     pub pkk_layer_id: u32,
+    /// Авто-подбор зума тайлов по размеру области.
+    pub zoom_auto: bool,
+    /// Ручной уровень детализации (Z), когда авто-зум выключен.
+    pub zoom_manual: u8,
     pub pkk_opacity: f32,
     pub pkk_textures: HashMap<TileKey, TextureHandle>,
     pub pkk_loaded: HashSet<TileKey>,
@@ -404,6 +408,8 @@ impl MapState {
             pkk: false,
             pkk_layer: PkkLayer::Parcels,
             pkk_layer_id: PkkLayer::Parcels.nspd_id(),
+            zoom_auto: true,
+            zoom_manual: 18,
             pkk_opacity: 0.75,
             pkk_textures: HashMap::new(),
             pkk_loaded: HashSet::new(),
@@ -497,6 +503,14 @@ impl MapState {
         self.pkk_pending.clear();
         self.pkk_failed.clear();
         self.pkk_error = None;
+    }
+
+    /// Примерное разрешение подложки на выбранном зуме, м/пиксель
+    /// (256-пиксельные тайлы в Меркаторе, с поправкой на широту центра).
+    pub fn zoom_resolution_m(&self, z: u8) -> f64 {
+        let lat = self.center.map(|(la, _)| la).unwrap_or(55.0);
+        let world = crs::MERC_WORLD * lat.to_radians().cos().abs().max(0.02);
+        world / (256.0 * 2f64.powi(z as i32))
     }
 
     /// Габариты подложки в реальных координатах сцены.
@@ -601,6 +615,8 @@ pub const PKK_SRC: u8 = 200;
 pub const INSTANCE_SRC: u8 = 64;
 /// Ключ-источник слоя подписей «Яндекс Гибрид».
 pub const LABELS_SRC: u8 = 201;
+/// Окно подгрузки высоких зумов: не более 12 x 12 тайлов за один проход.
+pub const ZOOM_WINDOW_TILES: u32 = 12;
 
 /// Каталог дискового кэша тайлов НСПД для слоя.
 pub fn nspd_dir(layer_id: u32) -> &'static str {

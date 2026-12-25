@@ -18,6 +18,13 @@ pub struct TileKey {
 /// OSM и Google блокируют запросы без внятного User-Agent.
 const USER_AGENT: &str = "Mozilla/5.0 (compatible; 3DPointCloudViewer/0.2.1)";
 
+/// Максимум одновременных запросов тайлов за кадр: при ручном зуме 17..19 на
+/// большой площади нельзя просить тысячи тайлов — грузим окно вокруг центра.
+pub const MAX_PARALLEL_REQUESTS: usize = 12;
+
+/// Максимум тайлов, которые запрашиваются за один проход при ручном зуме.
+pub const MAX_TILES_PER_PASS: usize = 144;
+
 /// Ответ загрузчика тайла.
 pub struct TileReply {
     /// Запрошенный ключ (z, x, y — как их просил рендер).
