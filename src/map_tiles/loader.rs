@@ -576,20 +576,60 @@ fn download_nspd(url: &str) -> Result<Vec<u8>, String> {
     read(headers(&ureq::AgentBuilder::new().build()))
 }
 
+/// Ошибка про сертификат (а не про сеть и не про HTTP-код).
+fn is_cert_error(e: &str) -> bool {
+    let e = e.to_ascii_lowercase();
+    e.contains("certificate")
+        || e.contains("unknownissuer")
+        || e.contains("tls")
+        || e.contains("ssl")
+}
+
+/// Ошибка «сервер ответил кодом» — второй раз с другим TLS смысла нет.
+fn is_status_error(e: &str) -> bool {
+    e.starts_with("HTTP ") || e.contains("status code")
+}
+
+/// Загрузка тайла подложки.
+///
+/// Сначала — системное хранилище сертификатов Windows: корпоративный прокси,
+/// антивирусный MITM и корни НУЦ Минцифры есть только там, а bundled
+/// `webpki-roots` их не знает (иначе Google/OSM падают с `UnknownIssuer`).
+/// Затем обычный агент, и в крайнем случае — без строгой проверки цепочки.
 fn download(
     url: &str,
     timeout_secs: u64,
     referer: Option<&str>,
     user_agent: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    let agent = ureq::AgentBuilder::new().build();
-    fetch_with_agent(
-        &agent,
-        url,
-        timeout_secs,
-        referer,
-        user_agent.unwrap_or(USER_AGENT),
-    )
+    let ua = user_agent.unwrap_or(USER_AGENT);
+    let mut first_err: Option<String> = None;
+
+    if let Some(agent) = system_agent(false) {
+        match fetch_with_agent(&agent, url, timeout_secs, referer, ua) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) if is_status_error(&e) => return Err(e),
+            Err(e) => first_err = Some(e),
+        }
+    }
+
+    let plain = ureq::AgentBuilder::new().build();
+    match fetch_with_agent(&plain, url, timeout_secs, referer, ua) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) => {
+            if is_status_error(&e) {
+                return Err(e);
+            }
+            if is_cert_error(&e) {
+                if let Some(agent) = system_agent(true) {
+                    if let Ok(bytes) = fetch_with_agent(&agent, url, timeout_secs, referer, ua) {
+                        return Ok(bytes);
+                    }
+                }
+            }
+            Err(first_err.unwrap_or(e))
+        }
+    }
 }
 
 #[cfg(test)]
