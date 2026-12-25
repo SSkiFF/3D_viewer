@@ -385,16 +385,11 @@ pub fn load_kpt_ctx_off(
     };
 
     // 3. Слои и геометрия в реальных координатах.
-    // Отметка по умолчанию: нижняя отметка загруженного облака (если валидна),
-    // иначе Z якоря сцены, иначе строго 0.0 — никаких inf/NaN.
-    let z_default = if z_hint.is_finite() {
-        z_hint
-    } else {
-        scene_offset
-            .map(|o| o[2])
-            .filter(|z| z.is_finite())
-            .unwrap_or(0.0)
-    };
+    // Отметка Z по умолчанию — строго 0.0: в КПТ координаты плоские (поля <z>
+    // нет), а подтяжку к подошве облака точек делает auto_align_cad_z().
+    // Никаких inf/NaN: иначе Z уезжает в бесконечность и чертёж исчезает.
+    let _ = z_hint;
+    let z_default = 0.0f64;
     let mut layers: Vec<CadLayer> = KptLayer::ALL
         .iter()
         .map(|l| CadLayer { name: l.name().to_string(), color: l.color(), count: 0, on: true })
@@ -502,6 +497,22 @@ pub fn load_kpt_ctx_off(
             height: 2.0,
         })
         .collect();
+    // Импортированные координаты без поля <z> получают строго Z = 0.0, а любая
+    // не-конечная компонента принудительно обнуляется (никаких inf/NaN в сцене).
+    let san = |p: [f32; 3]| -> [f32; 3] {
+        [
+            if p[0].is_finite() { p[0] } else { 0.0 },
+            if p[1].is_finite() { p[1] } else { 0.0 },
+            if p[2].is_finite() { p[2] } else { 0.0 },
+        ]
+    };
+    for l in &mut cloud.lines {
+        l.start = san(l.start);
+        l.end = san(l.end);
+    }
+    for t in &mut cloud.texts {
+        t.position = san(t.position);
+    }
     // Счётчики объектов по слоям.
     for o in &objects {
         layers[o.layer.index()].count += 1;

@@ -165,7 +165,10 @@ impl Camera {
     }
 
     pub fn fit(&mut self, center: Vec3, size: f32) {
-        let size = size.max(1e-3);
+        // Битые габариты (inf/NaN) давали distance = inf: пустая сцена и
+        // масштабная линейка в 0.1 м. Центр и размер обязаны быть конечными.
+        let center = if center.is_finite() { center } else { Vec3::ZERO };
+        let size = if size.is_finite() { size.max(1e-3) } else { 1.0 };
         self.target = center;
         self.distance = (size * 1.2).max(0.1);
         self.fly_step = (size * 0.02).max(0.05);

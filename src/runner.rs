@@ -219,14 +219,7 @@ impl State {
                         if !crate::virtual_cursor::is_parked() {
                             let tool_pt = self.pick_tool(tx, ty, ww, wh);
                             self.app.cursor_local = Some(tool_pt.to_array());
-                            self.app.cursor_world = if self.app.clouds.get(self.app.active).is_some() {
-                                let o = self.app.real_offset();
-                                Some([
-                                    tool_pt.x as f64 + o[0],
-                                    tool_pt.y as f64 + o[1],
-                                    tool_pt.z as f64 + o[2],
-                                ])
-                            } else { None };
+                            self.app.cursor_world = self.cursor_world_of(tool_pt);
                         }
                     }
                     self.win().request_redraw();
@@ -335,9 +328,23 @@ impl State {
         (eye, dir)
     }
 
+    /// Координаты курсора в реальных метрах. Ни одна компонента не должна быть
+    /// inf/NaN (плоский КПТ/CAD без Z): битую приводим к 0.0.
+    fn cursor_world_of(&self, tool_pt: Vec3) -> Option<[f64; 3]> {
+        self.app.clouds.get(self.app.active)?;
+        let o = self.app.real_offset();
+        let fin = |v: f64| -> f64 { if v.is_finite() { v } else { 0.0 } };
+        Some([
+            fin(tool_pt.x as f64 + o[0]),
+            fin(tool_pt.y as f64 + o[1]),
+            fin(tool_pt.z as f64 + o[2]),
+        ])
+    }
+
     fn ray_ground(&self, o: Vec3, d: Vec3) -> Vec3 {
+        let gz = if self.app.ground_z.is_finite() { self.app.ground_z } else { 0.0 };
         if d.z.abs() > 1e-5 {
-            let t = (self.app.ground_z - o.z) / d.z;
+            let t = (gz - o.z) / d.z;
             if t > 0.0 && t < 1.0e7 { return o + d * t; }
         }
         let n = (self.camera.target - self.camera.eye).normalize_or_zero();
@@ -382,12 +389,22 @@ impl State {
     fn clamp_to_grid(&self, p: Vec3) -> Vec3 {
         let Some(c) = self.app.clouds.get(self.app.active) else { return p };
         let (mn, mx) = (c.bounds_min, c.bounds_max);
-        if p.x >= mn.x && p.x <= mx.x && p.y >= mn.y && p.y <= mx.y { return p; }
+        if !p.is_finite() {
+            // Битая точка (плоский КПТ/CAD): отдаём центр габаритов на Z плоскости.
+            let gz = if self.app.ground_z.is_finite() { self.app.ground_z } else { 0.0 };
+            let cx = if (mn.x + mx.x).is_finite() { (mn.x + mx.x) * 0.5 } else { 0.0 };
+            let cy = if (mn.y + mx.y).is_finite() { (mn.y + mx.y) * 0.5 } else { 0.0 };
+            return Vec3::new(cx, cy, gz);
+        }
+        if p.x >= mn.x && p.x <= mx.x && p.y >= mn.y && p.y <= mx.y {
+            return Vec3::new(p.x, p.y, if p.z.is_finite() { p.z } else { c.bounds_min.z });
+        }
         let ext = (mx.x - mn.x).max(mx.y - mn.y).max(1.0);
         let cell = ext / GRID;
         let cx = (((p.x - mn.x) / cell).floor() + 0.5) * cell + mn.x;
         let cy = (((p.y - mn.y) / cell).floor() + 0.5) * cell + mn.y;
-        Vec3::new(cx, cy, self.app.ground_z)
+        let gz = if self.app.ground_z.is_finite() { self.app.ground_z } else { c.bounds_min.z };
+        Vec3::new(cx, cy, if gz.is_finite() { gz } else { 0.0 })
     }
 
     /// Ближайшая к курсору точка облака. Точки всех видимых облаков
@@ -779,14 +796,7 @@ impl ApplicationHandler for State {
                     self.last_cursor_pick = Instant::now();
                     let tool_pt = self.pick_tool(position.x, position.y, ww, wh);
                     self.app.cursor_local = Some(tool_pt.to_array());
-                    self.app.cursor_world = if self.app.clouds.get(self.app.active).is_some() {
-                        let o = self.app.real_offset();
-                        Some([
-                            tool_pt.x as f64 + o[0],
-                            tool_pt.y as f64 + o[1],
-                            tool_pt.z as f64 + o[2],
-                        ])
-                    } else { None };
+                    self.app.cursor_world = self.cursor_world_of(tool_pt);
                     self.app.snap_marker = None;
                     if self.app.georef.open && self.app.georef.picking {
                         let snapped = if self.app.georef.snap {

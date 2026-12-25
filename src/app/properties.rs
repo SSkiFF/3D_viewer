@@ -193,9 +193,11 @@ row(ui, "Тип", type_str);
                         let target_cloud_z = self.clouds.iter().enumerate()
                             .filter(|(j, c)| *j != idx && !c.is_cad && !c.points.is_empty())
                             .filter_map(|(j, _)| self.cloud_real_min_z(j))
-                            .fold(f64::MAX, f64::min);
-                        if target_cloud_z.is_finite() && ui.button("К низу облака").clicked() {
-                            self.set_cloud_real_min_z(idx, target_cloud_z);
+                            .reduce(f64::min);
+                        if let Some(tz) = target_cloud_z.filter(|z| z.is_finite()) {
+                            if ui.button("К низу облака").clicked() {
+                                self.set_cloud_real_min_z(idx, tz);
+                            }
                         }
                     }
                     ui.separator();

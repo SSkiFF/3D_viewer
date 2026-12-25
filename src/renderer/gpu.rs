@@ -706,11 +706,21 @@ impl RenderState {
         };
         let v: Vec<LineVertex> = lines
             .iter()
-            // Ни одна координата вершины не должна быть NaN/inf (КПТ/битые файлы).
-            .filter(|l| {
-                l.start.iter().all(|c| c.is_finite()) && l.end.iter().all(|c| c.is_finite())
+            // Ни одна координата вершины не должна быть NaN/inf (КПТ/битые
+            // файлы): битую координату обнуляем, линию не выбрасываем —
+            // иначе импортированный плоский чертёж пропадал из сцены целиком.
+            .map(|l| {
+                let san = |p: [f32; 3]| -> [f32; 3] {
+                    [
+                        if p[0].is_finite() { p[0] } else { 0.0 },
+                        if p[1].is_finite() { p[1] } else { 0.0 },
+                        if p[2].is_finite() { p[2] } else { 0.0 },
+                    ]
+                };
+                (san(l.start), san(l.end), l.color)
             })
-            .map(|l| seg(Vec3::from(l.start), Vec3::from(l.end), brighten(l.color)))
+            .filter(|(a, b, _)| a != b)
+            .map(|(a, b, c)| seg(Vec3::from(a), Vec3::from(b), brighten(c)))
             .collect();
         if i < self.cloud_lines.len() { self.cloud_lines[i] = self.lines_buf(&v); }
     }

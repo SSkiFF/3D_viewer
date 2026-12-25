@@ -1159,8 +1159,10 @@ impl App {
         let Some(cur) = self.cloud_real_min_z(i) else { return; };
         if !target.is_finite() { return; }
         let delta = target - cur;
-        if delta.abs() < 1e-9 { return; }
+        // Сдвиг обязан быть конечным и вменяемым: иначе z уезжает в inf.
+        if !delta.is_finite() || delta.abs() < 1e-9 || delta.abs() > 1.0e9 { return; }
         let df = delta as f32;
+        if !df.is_finite() { return; }
         let plan = self.active == i && !self.auto_plan.plan_lines.is_empty();
         self.record_z_undo(i, df, plan, "Сдвиг по высоте Z");
         self.shift_cloud_z(i, df, plan);
@@ -1169,6 +1171,7 @@ impl App {
     /// Сдвигает облако/чертёж по Z (общая часть правки и отмены).
     pub fn shift_cloud_z(&mut self, i: usize, df: f32, plan: bool) {
         if i >= self.clouds.len() || i >= self.full.len() { return; }
+        if !df.is_finite() || df.abs() > 1.0e6 { return; }
         for c in [&mut self.clouds[i], &mut self.full[i]] {
             for p in &mut c.points { p.position[2] += df; }
             for l in &mut c.lines {
@@ -1192,10 +1195,17 @@ impl App {
 
     /// Автоподтяжка плоского DWG/DXF к нижней отметке облака точек.
     pub fn auto_align_cad_z(&mut self) {
-        let target = self.clouds.iter().enumerate()
+        // Цель — подошва облака точек. Если облака нет (загружен только
+        // КПТ/CAD), выравнивать не по чему: fold(f64::MAX) раньше давал
+        // delta = f64::MAX -> f32 inf, и весь чертёж уезжал в Z = inf.
+        let target = self
+            .clouds
+            .iter()
+            .enumerate()
             .filter(|(_, c)| !c.is_cad && !c.points.is_empty())
             .filter_map(|(i, _)| self.cloud_real_min_z(i))
-            .fold(f64::MAX, f64::min);
+            .reduce(f64::min);
+        let Some(target) = target else { return; };
         if !target.is_finite() { return; }
         for i in 0..self.clouds.len() {
             if self.clouds[i].is_cad && self.clouds[i].cad_auto_z {
@@ -1331,7 +1341,16 @@ impl App {
             mx = mx.max(c.bounds_max);
             any = true;
         }
-        if any { Some((mn, mx)) } else { None }
+        if !any { return None; }
+        // Камера/подложки не должны получать inf: битые габариты -> 0.
+        for a in 0..3 {
+            if !mn[a].is_finite() || !mx[a].is_finite() {
+                mn[a] = 0.0;
+                mx[a] = 0.0;
+            }
+            if mx[a] < mn[a] { mx[a] = mn[a]; }
+        }
+        Some((mn, mx))
     }
 
     pub fn fit_all_visible(&self) -> Option<(Vec3, f32)> {
