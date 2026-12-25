@@ -10,6 +10,7 @@ pub struct GeoPoint {
     pub target: [f64; 3],
     pub cloud: [f64; 3],
     pub has_cloud: bool,
+    pub has_target: bool,
     pub error: f64,
 }
 
@@ -20,6 +21,7 @@ impl GeoPoint {
             target: [0.0; 3],
             cloud: [0.0; 3],
             has_cloud: false,
+            has_target: false,
             error: 0.0,
         }
     }
@@ -60,6 +62,12 @@ pub struct GeorefState {
     pub active: usize,
     pub use_scale: bool,
     pub picking: bool,
+    /// Какой набор точек пишется кликом: false — исходные (облако), true — целевые.
+    pub pick_target: bool,
+    /// Привязка к вершинам/углам объектов DWG/DXF и точкам облака.
+    pub snap: bool,
+    /// Радиус привязки на экране, пиксели.
+    pub snap_radius: f32,
     pub fit: Option<Fit>,
     dirty: bool,
     pub status: String,
@@ -75,6 +83,9 @@ impl Default for GeorefState {
             active: 0,
             use_scale: true,
             picking: true,
+            pick_target: false,
+            snap: true,
+            snap_radius: 16.0,
             fit: None,
             dirty: true,
             status: String::new(),
@@ -88,7 +99,7 @@ impl GeorefState {
     pub fn pairs(&self) -> Vec<([f64; 3], [f64; 3])> {
         self.points
             .iter()
-            .filter(|p| p.has_cloud)
+            .filter(|p| p.has_cloud && p.has_target)
             .map(|p| (p.cloud, p.target))
             .collect()
     }
@@ -101,10 +112,21 @@ impl GeorefState {
         self.points[i].cloud = world;
         self.points[i].has_cloud = true;
         self.dirty = true;
-        self.advance();
+        self.advance(false);
     }
 
-    fn advance(&mut self) {
+    pub fn set_target_point(&mut self, world: [f64; 3]) {
+        if self.active >= self.points.len() {
+            self.active = 0;
+        }
+        let i = self.active;
+        self.points[i].target = world;
+        self.points[i].has_target = true;
+        self.dirty = true;
+        self.advance(true);
+    }
+
+    fn advance(&mut self, target: bool) {
         let n = self.points.len();
         if n == 0 {
             return;
@@ -112,7 +134,27 @@ impl GeorefState {
         let start = (self.active + 1) % n;
         for k in 0..n {
             let i = (start + k) % n;
-            if !self.points[i].has_cloud {
+            let filled = if target {
+                self.points[i].has_target
+            } else {
+                self.points[i].has_cloud
+            };
+            if !filled {
+                self.active = i;
+                return;
+            }
+        }
+    }
+
+    /// Переводит активную строку на первую незаполненную в текущем наборе.
+    pub fn focus_first_unfilled(&mut self, target: bool) {
+        for i in 0..self.points.len() {
+            let filled = if target {
+                self.points[i].has_target
+            } else {
+                self.points[i].has_cloud
+            };
+            if !filled {
                 self.active = i;
                 return;
             }
@@ -161,7 +203,7 @@ impl GeorefState {
             Some(f) => {
                 let mut k = 0;
                 for p in &mut self.points {
-                    if p.has_cloud {
+                    if p.has_cloud && p.has_target {
                         p.error = f.errors.get(k).copied().unwrap_or(0.0);
                         k += 1;
                     } else {
@@ -502,6 +544,7 @@ impl crate::app::App {
                     let mut p = GeoPoint::new(i + 1);
                     p.name = name;
                     p.target = t;
+                    p.has_target = true;
                     self.georef.points.push(p);
                 }
                 if self.georef.points.is_empty() {
@@ -665,50 +708,134 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
                 if ui.checkbox(&mut pick, "🖱 Указывать кликом").changed() {
                     app.georef.picking = pick;
                 }
+                let mut snap = app.georef.snap;
+                if ui
+                    .checkbox(&mut snap, "Привязка к объектам (вершины/углы)")
+                    .on_hover_text("Магнит к вершинам линий DWG/DXF и точкам облака")
+                    .changed()
+                {
+                    app.georef.snap = snap;
+                }
             });
-            ui.separator();
-
-            let header = ["№/Имя", "X цель", "Y цель", "Z цель", "X обл.", "Y обл.", "Z обл.", "Δ"];
-            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                egui::Grid::new("georef_grid").striped(true).num_columns(8).show(ui, |ui| {
-                    for h in header {
-                        ui.label(egui::RichText::new(h).strong());
-                    }
-                    ui.end_row();
-                    let mut changed = false;
-                    for i in 0..app.georef.points.len() {
-                        let active = app.georef.active == i;
-                        if ui.selectable_label(active, format!("{}", i + 1)).clicked() {
-                            app.georef.active = i;
-                        }
-                        let p = &mut app.georef.points[i];
-                        ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(70.0));
-                        for k in 0..3 {
-                            if ui
-                                .add(egui::DragValue::new(&mut p.target[k]).speed(0.01).max_decimals(4))
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                        }
-                        for k in 0..3 {
-                            if ui
-                                .add(egui::DragValue::new(&mut p.cloud[k]).speed(0.01).max_decimals(4))
-                                .changed()
-                            {
-                                p.has_cloud = true;
-                                changed = true;
-                            }
-                        }
-                        let err = if p.has_cloud { format!("{:.4}", p.error) } else { "—".into() };
-                        ui.label(err);
-                        ui.end_row();
-                    }
-                    if changed {
-                        app.georef.dirty = true;
+            if app.georef.picking {
+                ui.horizontal(|ui| {
+                    ui.label("Указывать кликом:");
+                    let mut pt = app.georef.pick_target;
+                    ui.radio_value(&mut pt, false, "Точки облака (исходные)");
+                    ui.radio_value(&mut pt, true, "Целевые точки (чертёж/эталон)");
+                    if pt != app.georef.pick_target {
+                        app.georef.pick_target = pt;
+                        app.georef.focus_first_unfilled(pt);
                     }
                 });
-            });
+            }
+            ui.separator();
+
+            let cw = 104.0;
+            let mut changed = false;
+
+            ui.label(egui::RichText::new("1. Исходные точки (Облако точек)").strong());
+            egui::ScrollArea::vertical()
+                .id_source("georef_src_scroll")
+                .max_height(190.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("georef_src")
+                        .striped(true)
+                        .num_columns(6)
+                        .min_col_width(88.0)
+                        .show(ui, |ui| {
+                            for h in ["№", "Имя", "X", "Y", "Z", "Δ"] {
+                                ui.label(egui::RichText::new(h).strong());
+                            }
+                            ui.end_row();
+                            for i in 0..app.georef.points.len() {
+                                let active = app.georef.active == i;
+                                if ui.selectable_label(active, format!("{}", i + 1)).clicked() {
+                                    app.georef.active = i;
+                                }
+                                {
+                                    let p = &mut app.georef.points[i];
+                                    ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(64.0));
+                                }
+                                {
+                                    let p = &mut app.georef.points[i];
+                                    for k in 0..3 {
+                                        if ui
+                                            .add_sized(
+                                                [cw, 18.0],
+                                                egui::DragValue::new(&mut p.cloud[k])
+                                                    .speed(0.01)
+                                                    .max_decimals(4),
+                                            )
+                                            .changed()
+                                        {
+                                            p.has_cloud = true;
+                                            changed = true;
+                                        }
+                                    }
+                                    let err = if p.has_cloud {
+                                        format!("{:.4}", p.error)
+                                    } else {
+                                        "—".into()
+                                    };
+                                    ui.label(err);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+
+            ui.separator();
+            ui.label(egui::RichText::new("2. Целевые точки (Чертёж / Эталон)").strong());
+            egui::ScrollArea::vertical()
+                .id_source("georef_dst_scroll")
+                .max_height(190.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("georef_dst")
+                        .striped(true)
+                        .num_columns(6)
+                        .min_col_width(88.0)
+                        .show(ui, |ui| {
+                            for h in ["№", "", "X", "Y", "Z", "Δ"] {
+                                ui.label(egui::RichText::new(h).strong());
+                            }
+                            ui.end_row();
+                            for i in 0..app.georef.points.len() {
+                                let active = app.georef.active == i;
+                                if ui.selectable_label(active, format!("{}", i + 1)).clicked() {
+                                    app.georef.active = i;
+                                }
+                                ui.label("");
+                                {
+                                    let p = &mut app.georef.points[i];
+                                    for k in 0..3 {
+                                        if ui
+                                            .add_sized(
+                                                [cw, 18.0],
+                                                egui::DragValue::new(&mut p.target[k])
+                                                    .speed(0.01)
+                                                    .max_decimals(4),
+                                            )
+                                            .changed()
+                                        {
+                                            p.has_target = true;
+                                            changed = true;
+                                        }
+                                    }
+                                    let err = if p.has_target {
+                                        format!("{:.4}", p.error)
+                                    } else {
+                                        "—".into()
+                                    };
+                                    ui.label(err);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            if changed {
+                app.georef.dirty = true;
+            }
 
             ui.separator();
             if let Some(fit) = &app.georef.fit {
@@ -742,13 +869,12 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
                 }
             });
             if app.georef.picking {
-                ui.label(
-                    egui::RichText::new(
-                        "Клик по облаку записывает ближайшую точку в активную строку (с подсветкой).",
-                    )
-                    .weak()
-                    .small(),
-                );
+                let hint = if app.georef.pick_target {
+                    "Режим «Целевые точки»: клик по DWG/DXF/эталону пишет целевую координату в активную строку."
+                } else {
+                    "Режим «Исходные точки»: клик по облаку пишет координату облака в активную строку."
+                };
+                ui.label(egui::RichText::new(hint).weak().small());
             }
         });
     app.georef.open = open;
@@ -759,6 +885,7 @@ fn draw_markers(app: &crate::app::App, ctx: &egui::Context) {
         egui::Order::Foreground,
         egui::Id::new("georef_labels"),
     ));
+    painter.set_clip_rect(ctx.available_rect());
     let m = glam::Mat4::from_cols_array_2d(&app.view_proj);
     let ppp = ctx.pixels_per_point().max(0.1);
     let w = app.screen_size[0] / ppp;
@@ -767,31 +894,59 @@ fn draw_markers(app: &crate::app::App, ctx: &egui::Context) {
         return;
     }
     let off = app.real_offset();
-    for (i, p) in app.georef.points.iter().enumerate() {
-        if !p.has_cloud {
-            continue;
-        }
+    // Та же матрица камеры и тот же global_offset, что и у рендера сцены.
+    let project = |world: [f64; 3]| -> Option<egui::Pos2> {
         let local = glam::Vec4::new(
-            (p.cloud[0] - off[0]) as f32,
-            (p.cloud[1] - off[1]) as f32,
-            (p.cloud[2] - off[2]) as f32,
+            (world[0] - off[0]) as f32,
+            (world[1] - off[1]) as f32,
+            (world[2] - off[2]) as f32,
             1.0,
         );
         let c = m * local;
         if c.w <= 0.0 {
-            continue;
+            return None;
         }
-        let x = (c.x / c.w * 0.5 + 0.5) * w;
-        let y = (1.0 - (c.y / c.w * 0.5 + 0.5)) * h;
-        let pos = egui::pos2(x, y);
-        painter.circle_stroke(pos, 8.0, egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 220, 60)));
-        painter.text(
-            pos + egui::vec2(10.0, -14.0),
-            egui::Align2::LEFT_BOTTOM,
-            format!("{}. {}", i + 1, p.name),
-            egui::FontId::proportional(14.0),
-            egui::Color32::from_rgb(255, 230, 120),
-        );
+        Some(egui::pos2(
+            (c.x / c.w * 0.5 + 0.5) * w,
+            (1.0 - (c.y / c.w * 0.5 + 0.5)) * h,
+        ))
+    };
+    for (i, p) in app.georef.points.iter().enumerate() {
+        if p.has_cloud {
+            if let Some(pos) = project(p.cloud) {
+                painter.circle_stroke(
+                    pos,
+                    8.0,
+                    egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 220, 60)),
+                );
+                painter.text(
+                    pos + egui::vec2(10.0, -14.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("{}. {}", i + 1, p.name),
+                    egui::FontId::proportional(14.0),
+                    egui::Color32::from_rgb(255, 230, 120),
+                );
+            }
+        }
+    }
+    for (i, p) in app.georef.points.iter().enumerate() {
+        if p.has_target {
+            if let Some(pos) = project(p.target) {
+                let col = egui::Color32::from_rgb(90, 220, 255);
+                painter.rect_stroke(
+                    egui::Rect::from_center_size(pos, egui::vec2(13.0, 13.0)),
+                    1.0,
+                    egui::Stroke::new(2.0, col),
+                );
+                painter.text(
+                    pos + egui::vec2(10.0, 12.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("{}. {}", i + 1, p.name),
+                    egui::FontId::proportional(13.0),
+                    col,
+                );
+            }
+        }
     }
 }
 

@@ -408,7 +408,50 @@ impl State {
     best.map(|(d2, p)| (Vec3::from(p), d2))
 }
 
+    fn snap_georef(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
+        let vp = self.camera.build_view_projection_matrix();
+        let r = self.app.georef.snap_radius.max(1.0);
+        let r2 = r * r;
+        let mut best: Option<(f32, [f32; 3])> = None;
+        let consider = |pos: [f32; 3], best: &mut Option<(f32, [f32; 3])>| {
+            let clip = vp * Vec4::new(pos[0], pos[1], pos[2], 1.0);
+            if clip.w <= 0.0 {
+                return;
+            }
+            let px = (clip.x / clip.w * 0.5 + 0.5) * ww;
+            let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * wh;
+            let dx = px - sx as f32;
+            let dy = py - sy as f32;
+            let d2 = dx * dx + dy * dy;
+            if d2 <= r2 && best.map(|(b, _)| d2 < b).unwrap_or(true) {
+                *best = Some((d2, pos));
+            }
+        };
+        // Вершины линий/полилиний загруженных DWG/DXF (сцены, уже с global_offset).
+        for (i, c) in self.app.clouds.iter().enumerate() {
+            if !self.app.visible.get(i).copied().unwrap_or(true) {
+                continue;
+            }
+            for l in &c.lines {
+                consider(l.start, &mut best);
+                consider(l.end, &mut best);
+            }
+        }
+        // Ближайшая точка облака.
+        if let Some((p, d2)) = self.pick_point_d(sx, sy, ww, wh) {
+            if best.map(|(b, _)| d2 < b).unwrap_or(true) {
+                best = Some((d2, p.to_array()));
+            }
+        }
+        best.map(|(_, p)| Vec3::from(p))
+    }
+
     fn pick_georef_point(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Vec3 {
+        if self.app.georef.snap {
+            if let Some(p) = self.snap_georef(sx, sy, ww, wh) {
+                return p;
+            }
+        }
         if let Some((p, _)) = self.pick_point_d(sx, sy, ww, wh) {
             return p;
         }
@@ -641,6 +684,15 @@ impl ApplicationHandler for State {
                         ])
                     } else { None };
                     self.app.snap_marker = None;
+                    if self.app.georef.open && self.app.georef.picking {
+                        let snapped = if self.app.georef.snap {
+                            self.snap_georef(position.x as f64, position.y as f64, ww, wh)
+                        } else {
+                            self.pick_point_d(position.x as f64, position.y as f64, ww, wh)
+                                .map(|(p, _)| p)
+                        };
+                        self.app.snap_marker = snapped;
+                    }
                     if self.app.tool == Tool::Select && self.app.select_mode == SelectMode::Frame
                         && self.select_lmb_frame_drag {
                         self.app.select_update_preview(tool_pt);
@@ -669,8 +721,13 @@ impl ApplicationHandler for State {
                                     p.z as f64 + o[2],
                                 ];
                                 let row = self.app.georef.active + 1;
-                                self.app.georef.set_cloud_point(world);
-                                self.app.say(format!("Точка {} привязана к облаку", row));
+                                if self.app.georef.pick_target {
+                                    self.app.georef.set_target_point(world);
+                                    self.app.say(format!("Целевая точка {} записана", row));
+                                } else {
+                                    self.app.georef.set_cloud_point(world);
+                                    self.app.say(format!("Исходная точка {} записана", row));
+                                }
                             }
                             self.win().request_redraw();
                             return;
