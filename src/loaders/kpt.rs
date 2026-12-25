@@ -387,10 +387,10 @@ pub fn load_kpt_ctx_off(
                 .pts
                 .iter()
                 .map(|p| {
-                    let (sx, sy) = to_scene([p[0], p[1]]);
+                    let e = to_scene([p[0], p[1]]);
                     // Нет <z> (или он битый) — подставляем отметку облака / 0.0.
                     let z = if p[2].is_finite() { p[2] } else { z_default };
-                    [sx, sy, z]
+                    [e[0], e[1], z]
                 })
                 .collect();
             for w in pts.windows(2) {
