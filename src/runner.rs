@@ -1166,6 +1166,14 @@ impl ApplicationHandler for State {
                     if rs.pending() > 0 { self.win().request_redraw(); }
                 }
 
+                if self.app.mesh_dirty {
+                    let (tris, colors) = self.app.project_mesh_geometry();
+                    if let Some(rs) = &mut self.render_state {
+                        if tris.is_empty() { rs.clear_project_mesh(); } else { rs.set_project_mesh(&tris, &colors); }
+                    }
+                    self.app.mesh_dirty = false;
+                }
+
                 if self.app.smooth_preview_dirty {
                     if let Some(rs) = &mut self.render_state {
                         let mut mesh = self.app.smooth_preview_mesh.clone();

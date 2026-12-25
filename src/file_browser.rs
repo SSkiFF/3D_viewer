@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::app::App;
 
-const SUPPORTED_ALL: &[&str] = &["las", "laz", "txt", "xyz", "dwg", "dxf", "xml", "zip"];
+const SUPPORTED_ALL: &[&str] = &["las", "laz", "txt", "xyz", "dwg", "dxf", "xml", "zip", "stl", "obj", "ply"];
 const SUPPORTED_CAD: &[&str] = &["dwg", "dxf"];
 const SUPPORTED_LAS: &[&str] = &["las", "laz"];
 const SUPPORTED_TXT: &[&str] = &["txt", "xyz"];

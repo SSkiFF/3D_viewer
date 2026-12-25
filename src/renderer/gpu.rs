@@ -156,6 +156,8 @@ pub struct RenderState {
     overlay_line: Option<(Buffer, u32)>,
     preview_mesh: Option<(Buffer, u32)>,
     preview_edges: Option<(Buffer, u32)>,
+    /// Объединённая геометрия видимых 3D-мешей проекта (дерево «3D-модели»).
+    project_mesh: Option<(Buffer, u32)>,
     pub last_shown: u64,
     pub egui_renderer: egui_wgpu::Renderer,
     quad_corner_buffer: Buffer,
@@ -434,7 +436,7 @@ impl RenderState {
             section_line: None, section_preview_line: None,
             select_line: None, select_preview_line: None,
             marker_line: None, snap_line: None, overlay_line: None,
-            preview_mesh: None, preview_edges: None,
+            preview_mesh: None, preview_edges: None, project_mesh: None,
             cloud_lines: Vec::new(),
             last_shown: 0, egui_renderer,
             quad_corner_buffer,
@@ -590,6 +592,34 @@ impl RenderState {
         self.preview_mesh = None;
         self.preview_edges = None;
     }
+
+    /// Загружает объединённую геометрию видимых мешей проекта (мировые координаты).
+    pub fn set_project_mesh(&mut self, tris: &[Tri], colors: &[[f32; 3]]) {
+        if tris.is_empty() { self.project_mesh = None; return; }
+        let fallback = [0.80f32, 0.78, 0.74];
+        let per_vertex = colors.len() == tris.len() * 3;
+        let per_tri = colors.len() == tris.len();
+        let mut verts: Vec<[f32; 9]> = Vec::with_capacity(tris.len() * 3);
+        for (ti, t) in tris.iter().enumerate() {
+            let n = tri_normal(t);
+            for (vi, p) in [t.a, t.b, t.c].iter().enumerate() {
+                let c = if per_vertex {
+                    colors.get(ti * 3 + vi).copied().unwrap_or(fallback)
+                } else if per_tri {
+                    colors.get(ti).copied().unwrap_or(fallback)
+                } else {
+                    fallback
+                };
+                verts.push([p[0], p[1], p[2], n[0], n[1], n[2], c[0], c[1], c[2]]);
+            }
+        }
+        let mb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("project_mesh"), contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::VERTEX,
+        });
+        self.project_mesh = Some((mb, verts.len() as u32));
+    }
+
+    pub fn clear_project_mesh(&mut self) { self.project_mesh = None; }
 
     pub fn update_walls(&mut self, walls: &[WallPolyline]) {
         let v: Vec<LineVertex> = walls.iter().map(|w| seg(w.start, w.end, [1.0, 0.8, 0.0])).collect();
@@ -944,6 +974,11 @@ impl RenderState {
                 rp.draw(0..4, 0..*c);
             }
             if let Some((b, c)) = &self.preview_mesh {
+                rp.set_pipeline(&self.mesh_pipeline);
+                rp.set_vertex_buffer(0, b.slice(..));
+                rp.draw(0..*c, 0..1);
+            }
+            if let Some((b, c)) = &self.project_mesh {
                 rp.set_pipeline(&self.mesh_pipeline);
                 rp.set_vertex_buffer(0, b.slice(..));
                 rp.draw(0..*c, 0..1);

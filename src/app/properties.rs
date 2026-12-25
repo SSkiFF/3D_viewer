@@ -64,6 +64,56 @@ impl App {
                 });
                 ui.separator();
 
+                // Свойства активного 3D-меша проекта (дерево «3D-модели (меши)»).
+                if let Some(mi) = self.active_mesh {
+                    let info = self.project_meshes.get(mi).map(|m| {
+                        (m.name.clone(), m.source_kind.label().to_string(), m.triangle_count(),
+                         m.bounds_scene(), m.visible)
+                    });
+                    if let Some((name, kind, tri_n, bounds, visible)) = info {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Меш").weak());
+                            ui.label(egui::RichText::new(name).strong());
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Источник").weak());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(kind);
+                            });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Треугольников").weak());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(crate::app::fmt_tris(tri_n));
+                            });
+                        });
+                        if let Some((mn, mx)) = bounds {
+                            let d = [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]];
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Габариты").weak());
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(format!("{:.2} × {:.2} × {:.2} м", d[0], d[1], d[2]));
+                                });
+                            });
+                        }
+                        let mut vis = visible;
+                        if ui.checkbox(&mut vis, "Видимый в 3D-сцене").changed() {
+                            let smooth = self.project_meshes.get(mi).map(|m| m.source_kind) == Some(crate::app::MeshSourceKind::SmoothStl);
+                            if let Some(m) = self.project_meshes.get_mut(mi) { m.visible = vis; }
+                            if smooth {
+                                self.show_smooth_preview = vis;
+                                self.smooth_preview_dirty = true;
+                            }
+                            self.mesh_dirty = true;
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("🎯 Приблизиться").clicked() { self.focus_project_mesh(mi); }
+                            if ui.button("💾 STL").clicked() { self.export_project_mesh_stl(mi); }
+                        });
+                        ui.separator();
+                    }
+                }
+
                 let idx = self.active;
                 if idx >= self.clouds.len() {
                     ui.label("Нет активного облака.");

@@ -76,6 +76,9 @@ impl App {
         } else {
             ui.label(egui::RichText::new("Нет данных о стенах — запустите сегментацию").weak());
         }
+        if ui.add_enabled(self.seg_result.is_some(), egui::Button::new("👁 Показать модель стен в 3D (в проект)")).clicked() {
+            self.register_walls_mesh();
+        }
         if ui.button("💾 Сохранить стены в STL").clicked() {
             self.export_walls_stl();
         }

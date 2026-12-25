@@ -537,6 +537,56 @@ if let Some(i) = remove_inst {
     }
 }
 ui.separator();
+egui::CollapsingHeader::new(format!("3D-модели (меши): {}", self.project_meshes.len()))
+.default_open(true)
+.show(ui, |ui| {
+if self.project_meshes.is_empty() {
+ui.label(egui::RichText::new("(пусто — постройте STL или откройте .stl/.obj/.ply)").weak());
+}
+let mut clicked: Option<usize> = None;
+for i in 0..self.project_meshes.len() {
+// Безопасный доступ: меш мог быть удалён в этом же кадре.
+let Some((mut vis, name, kind)) = self.project_meshes.get(i)
+.map(|m| (m.visible, m.name.clone(), m.source_kind)) else { continue; };
+let active = self.active_mesh == Some(i);
+let row = ui.horizontal(|ui| {
+let changed = ui.checkbox(&mut vis, "")
+.on_hover_text("Показать/скрыть меш в 3D-сцене")
+.changed();
+if changed {
+if let Some(m) = self.project_meshes.get_mut(i) { m.visible = vis; }
+// Синхронизация с окном инструмента «Гладкий STL».
+if kind == crate::app::MeshSourceKind::SmoothStl {
+self.show_smooth_preview = vis;
+self.smooth_preview_dirty = true;
+}
+self.mesh_dirty = true;
+}
+let col = if active { egui::Color32::from_rgb(255, 200, 80) } else { egui::Color32::GRAY };
+if ui.selectable_label(active, egui::RichText::new(&name).color(col)).clicked() {
+clicked = Some(i);
+}
+});
+row.response.context_menu(|ui| {
+if ui.button("🎯 Приблизиться").clicked() {
+self.focus_project_mesh(i);
+ui.close_menu();
+}
+if ui.button("💾 Экспорт в STL...").clicked() {
+self.export_project_mesh_stl(i);
+ui.close_menu();
+}
+if ui.button("🗑 Удалить").clicked() {
+self.pending_mesh_delete = Some(i);
+ui.close_menu();
+}
+});
+}
+if let Some(i) = clicked { self.active_mesh = Some(i); }
+// Отложенное удаление — строго после обхода списка.
+self.apply_pending_mesh_delete();
+});
+ui.separator();
 ui.checkbox(&mut self.walls_visible, "Стены (линии)");
 let wall_off = self.real_offset();
 for (i, w) in self.walls.iter().enumerate() {

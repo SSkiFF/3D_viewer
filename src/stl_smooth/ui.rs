@@ -197,6 +197,8 @@ impl App {
             });
         if self.show_smooth_preview != prev_mesh_visible {
             self.smooth_preview_dirty = true;
+            // Галочка в дереве проекта и в окне инструмента должны совпадать.
+            self.sync_smooth_mesh_visibility();
         }
         self.show_smooth_panel = open;
     }

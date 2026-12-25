@@ -57,6 +57,74 @@ pub enum SectionAxis { X, Y, Horizontal }
 pub enum SectionState { None, Drawing(Vec<Vec3>), Closed(Vec<Vec3>), Frame { a: Vec3, b: Vec3 } }
 #[derive(Clone, PartialEq)]
 pub enum SelectState { None, Drawing(Vec<Vec3>), Closed(Vec<Vec3>), Frame { a: Vec3, b: Vec3 } }
+/// Источник 3D-меша в дереве проекта.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MeshSourceKind {
+    /// Меш из модуля «Гладкий STL».
+    SmoothStl,
+    /// Меш из модуля «Плиты STL» (стены для 3D-печати).
+    WallStl,
+    /// Импортированный файл .stl / .obj / .ply.
+    Imported,
+}
+
+impl MeshSourceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            MeshSourceKind::SmoothStl => "Гладкий STL",
+            MeshSourceKind::WallStl => "Плиты стен",
+            MeshSourceKind::Imported => "Импорт",
+        }
+    }
+}
+
+/// 3D-меш проекта: геометрия + флаг видимости + трансформация в координаты сцены.
+#[derive(Clone)]
+pub struct ProjectMeshItem {
+    pub id: u64,
+    pub name: String,
+    pub visible: bool,
+    pub source_kind: MeshSourceKind,
+    pub tris: Vec<crate::stl_walls::mesh::Tri>,
+    /// Цвета: либо по треугольнику, либо по вершине (3 на треугольник), либо пусто.
+    pub colors: Vec<[f32; 3]>,
+    /// Масштаб из координат меша в координаты сцены (мм -> м и т.п.).
+    pub scale: f32,
+    /// Сдвиг меша в координаты сцены.
+    pub offset: [f32; 3],
+}
+
+impl ProjectMeshItem {
+    pub fn triangle_count(&self) -> usize { self.tris.len() }
+
+    /// Габариты меша в координатах сцены: (min, max).
+    pub fn bounds_scene(&self) -> Option<([f32; 3], [f32; 3])> {
+        let mut mn = [f32::INFINITY; 3];
+        let mut mx = [f32::NEG_INFINITY; 3];
+        for t in &self.tris {
+            for p in [t.a, t.b, t.c] {
+                for a in 0..3 {
+                    let v = p[a] * self.scale + self.offset[a];
+                    if v < mn[a] { mn[a] = v; }
+                    if v > mx[a] { mx[a] = v; }
+                }
+            }
+        }
+        if mn[0].is_finite() { Some((mn, mx)) } else { None }
+    }
+}
+
+/// Форматирует количество с разделителем тысяч: 85420 -> "85 420".
+pub fn fmt_tris(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(' '); }
+        out.push(ch);
+    }
+    out
+}
+
 #[derive(Clone)]
 pub struct LoadedPoly { pub name: String, pub pts: Vec<(f32, f32)> }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -232,6 +300,19 @@ pub struct App {
     pub show_smooth_preview: bool,
     pub show_smooth_points: bool,
     pub smooth_preview_dirty: bool,
+    /// Все 3D-меши проекта (дерево «3D-модели (меши)»).
+    pub project_meshes: Vec<ProjectMeshItem>,
+    /// Активный (выделенный) меш проекта — для панели «Свойства».
+    pub active_mesh: Option<usize>,
+    /// Отложенное удаление меша (применяется после обхода дерева).
+    pub pending_mesh_delete: Option<usize>,
+    /// Геометрия мешей изменилась — нужно пересобрать буфер в рендере.
+    pub mesh_dirty: bool,
+    /// Идентификатор меша «Гладкий STL» и «Плиты стен» (для повторной генерации).
+    pub smooth_mesh_id: Option<u64>,
+    pub wall_mesh_id: Option<u64>,
+    pub(crate) mesh_seq: u64,
+    pub(crate) mesh_rx: Option<Receiver<(String, Result<Vec<crate::stl_walls::mesh::Tri>, String>)>>,
     pub smooth_preview_rx: Option<mpsc::Receiver<Result<(Vec<crate::stl_walls::mesh::Tri>, Vec<crate::stl_walls::mesh::Tri>, Vec<[f32; 3]>, f32, [f32; 3], [f32; 3], usize, String), String>>>,
     pub show_segment_panel: bool,
     pub temp_walls_ref: Option<Arc<Mutex<Vec<WallPolyline>>>>,
@@ -319,6 +400,8 @@ fn load_cloud(
         PointCloudFormat::Dxf => dxf::load_dxf_ctx_off(path, ctx.clone(), scene_offset),
         PointCloudFormat::Dwg => dwg::load_dwg_ctx_off(path, ctx.clone(), scene_offset),
         PointCloudFormat::Kpt => kpt::load_kpt_ctx_off(path, ctx.clone(), scene_offset),
+        PointCloudFormat::Mesh =>
+            Err(anyhow::anyhow!("Полигональный меш (.stl/.obj/.ply) загружается в «3D-модели (меши)»")),
         PointCloudFormat::Unknown => Err(anyhow::anyhow!("Неизвестный формат")),
     }.map_err(|e| {
         if e.to_string().contains("__CANCELLED__") { "__CANCELLED__".to_string() }
@@ -386,6 +469,8 @@ impl App {
             wall_patch_mode: false, wall_patch_thickness_mm: 3.0,
             wall_patch_points: Vec::new(), wall_patches: Vec::new(),
             show_smooth_preview: true, show_smooth_points: true, smooth_preview_dirty: false,
+            project_meshes: Vec::new(), active_mesh: None, pending_mesh_delete: None,
+            mesh_dirty: false, smooth_mesh_id: None, wall_mesh_id: None, mesh_seq: 0, mesh_rx: None,
             smooth_preview_rx: None,
             classify_rx: None, load_rx: None, egui_ctx: None, temp_walls_ref: None, temp_status_ref: None,
             magnifier: magnifier::MagnifierState::default(),
@@ -581,6 +666,172 @@ impl App {
         self.say(format!("Применено: сдвиг [{:.3} {:.3} {:.3}], масштаб {}", d[0], d[1], d[2], s));
     }
 
+    /// Добавляет меш в дерево проекта. Повторная генерация в том же сеансе
+    /// инструмента обновляет существующий элемент, а не создаёт новый.
+    pub fn add_project_mesh(
+        &mut self,
+        kind: MeshSourceKind,
+        name: String,
+        tris: Vec<crate::stl_walls::mesh::Tri>,
+        colors: Vec<[f32; 3]>,
+        scale: f32,
+        offset: [f32; 3],
+    ) {
+        if tris.is_empty() { return; }
+        let existing = match kind {
+            MeshSourceKind::SmoothStl => self.smooth_mesh_id,
+            MeshSourceKind::WallStl => self.wall_mesh_id,
+            MeshSourceKind::Imported => None,
+        };
+        if let Some(id) = existing {
+            if let Some(item) = self.project_meshes.iter_mut().find(|m| m.id == id) {
+                item.name = name;
+                item.tris = tris;
+                item.colors = colors;
+                item.scale = scale;
+                item.offset = offset;
+                self.mesh_dirty = true;
+                return;
+            }
+        }
+        self.mesh_seq += 1;
+        let id = self.mesh_seq;
+        match kind {
+            MeshSourceKind::SmoothStl => self.smooth_mesh_id = Some(id),
+            MeshSourceKind::WallStl => self.wall_mesh_id = Some(id),
+            MeshSourceKind::Imported => {}
+        }
+        self.project_meshes.push(ProjectMeshItem {
+            id, name, visible: true, source_kind: kind, tris, colors, scale, offset,
+        });
+        self.active_mesh = Some(self.project_meshes.len() - 1);
+        self.mesh_dirty = true;
+    }
+
+    /// Геометрия видимых мешей проекта в координатах сцены (для wgpu).
+    ///
+    /// Меш «Гладкий STL» рисуется отдельным путём предпросмотра (с подсветкой
+    /// выделенных треугольников и контуром заплаток), поэтому здесь пропускается.
+    pub fn project_mesh_geometry(&self) -> (Vec<crate::stl_walls::mesh::Tri>, Vec<[f32; 3]>) {
+        let mut tris: Vec<crate::stl_walls::mesh::Tri> = Vec::new();
+        let mut colors: Vec<[f32; 3]> = Vec::new();
+        let fallback = [0.80f32, 0.78, 0.74];
+        for m in self.project_meshes.iter().filter(|m| m.visible) {
+            if m.source_kind == MeshSourceKind::SmoothStl { continue; }
+            let per_vertex = m.colors.len() == m.tris.len() * 3;
+            let per_tri = m.colors.len() == m.tris.len();
+            for (ti, t) in m.tris.iter().enumerate() {
+                let xf = |p: [f32; 3]| [
+                    p[0] * m.scale + m.offset[0],
+                    p[1] * m.scale + m.offset[1],
+                    p[2] * m.scale + m.offset[2],
+                ];
+                tris.push(crate::stl_walls::mesh::Tri { a: xf(t.a), b: xf(t.b), c: xf(t.c) });
+                for vi in 0..3 {
+                    colors.push(if per_vertex {
+                        m.colors.get(ti * 3 + vi).copied().unwrap_or(fallback)
+                    } else if per_tri {
+                        m.colors.get(ti).copied().unwrap_or(fallback)
+                    } else {
+                        fallback
+                    });
+                }
+            }
+        }
+        (tris, colors)
+    }
+
+    /// Применяет отложенное удаление меша (строго после обхода дерева).
+    pub fn apply_pending_mesh_delete(&mut self) {
+        let Some(i) = self.pending_mesh_delete.take() else { return; };
+        let Some(item) = self.project_meshes.get(i) else { return; };
+        let id = item.id;
+        let kind = item.source_kind;
+        if self.smooth_mesh_id == Some(id) {
+            self.smooth_mesh_id = None;
+            self.show_smooth_preview = false;
+            self.smooth_preview_dirty = true;
+        }
+        if self.wall_mesh_id == Some(id) { self.wall_mesh_id = None; }
+        self.project_meshes.remove(i);
+        self.active_mesh = match self.active_mesh {
+            Some(a) if a == i => None,
+            Some(a) if a > i => Some(a - 1),
+            other => other,
+        };
+        self.mesh_dirty = true;
+        self.say(format!("Меш «{}» удалён из проекта", kind.label()));
+    }
+
+    /// Наводит камеру на центр меша.
+    pub fn focus_project_mesh(&mut self, i: usize) {
+        let Some(item) = self.project_meshes.get(i) else { return; };
+        let Some((mn, mx)) = item.bounds_scene() else { return; };
+        let c = [(mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5];
+        let d = glam::Vec3::new(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]);
+        self.view_cmd = Some(ViewCmd::FitBox(c, d.length().max(1.0)));
+    }
+
+    /// Экспортирует меш проекта в бинарный STL (в координатах меша).
+    pub fn export_project_mesh_stl(&mut self, i: usize) {
+        let Some(item) = self.project_meshes.get(i) else { return; };
+        let tris = item.tris.clone();
+        let base = item.name.replace(['(', ')'], "").trim().to_string();
+        let safe: String = base.chars().map(|c| if "/:*?\"<>|".contains(c) { '_' } else { c }).collect();
+        let Some(path) = crate::platform_io::FileDialog::new()
+            .set_file_name(format!("{}.stl", if safe.is_empty() { "mesh".to_string() } else { safe }))
+            .add_filter("STL (binary)", &["stl"])
+            .save_file() else { return; };
+        match crate::stl_walls::writer::write_binary_stl(&path, &tris) {
+            Ok(_) => self.say(format!("STL сохранён: {} треугольников — {}", tris.len(), path.display())),
+            Err(e) => self.say(format!("Ошибка записи STL: {}", e)),
+        }
+    }
+
+    /// Регистрирует (или обновляет) меш «Гладкий STL» в дереве проекта.
+    pub fn register_smooth_mesh(&mut self) {
+        if self.smooth_preview_mesh.is_empty() { return; }
+        let n = self.smooth_preview_mesh.len();
+        let name = format!("Гладкий STL ({} треуг.)", fmt_tris(n));
+        let tris = self.smooth_preview_mesh.clone();
+        let colors = self.smooth_preview_colors.clone();
+        let vis = self.show_smooth_preview;
+        self.add_project_mesh(MeshSourceKind::SmoothStl, name, tris, colors, 1.0, [0.0; 3]);
+        if let Some(id) = self.smooth_mesh_id {
+            if let Some(m) = self.project_meshes.iter_mut().find(|m| m.id == id) {
+                m.visible = vis;
+            }
+        }
+        self.mesh_dirty = true;
+    }
+
+    /// Синхронизирует флаг видимости меша «Гладкий STL» с деревом проекта.
+    pub fn sync_smooth_mesh_visibility(&mut self) {
+        if let Some(id) = self.smooth_mesh_id {
+            if let Some(m) = self.project_meshes.iter_mut().find(|m| m.id == id) {
+                m.visible = self.show_smooth_preview;
+            }
+        }
+        self.mesh_dirty = true;
+    }
+
+    /// Строит меш стен («Плиты STL») и добавляет его в дерево проекта.
+    pub fn register_walls_mesh(&mut self) {
+        let Some(seg) = self.seg_result.clone() else {
+            self.say("Сначала выполните сегментацию стен");
+            return;
+        };
+        if seg.walls.is_empty() { self.say("Стены не найдены"); return; }
+        let params = self.stl_params();
+        let mesh = crate::stl_walls::mesh::build_wall_mesh(&seg, &params);
+        if mesh.tris.is_empty() { self.say("Пустой меш стен"); return; }
+        let mm = params.mm_per_meter.max(1e-6);
+        let anchor = seg.walls.first().map(|w| w.start.to_array()).unwrap_or([0.0; 3]);
+        let name = format!("Плиты стен ({} треуг.)", fmt_tris(mesh.tris.len()));
+        self.add_project_mesh(MeshSourceKind::WallStl, name, mesh.tris, Vec::new(), 1.0 / mm, anchor);
+        self.say("Модель стен добавлена в «3D-модели (меши)»");
+    }
+
     pub fn request_load(&mut self, path: PathBuf) {
         if self.is_loading { self.say("Дождитесь загрузки..."); return; }
         self.is_loading = true;
@@ -597,6 +848,21 @@ impl App {
         // Якорь сцены передаём в загрузчик, чтобы DWG/DXF вычитали его в f64
         // до приведения координат к f32 (иначе шаг f32 даёт сдвиг ~0.16 м).
         let scene_offset = self.global_offset.map(|o| o.to_array());
+        let ext = path.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()).unwrap_or_default();
+        if matches!(ext.as_str(), "stl" | "obj" | "ply") {
+            // Полигональный меш попадает не в облака точек, а в «3D-модели (меши)».
+            drop(tx);
+            self.load_rx = None;
+            let (mtx, mrx) = mpsc::channel();
+            self.mesh_rx = Some(mrx);
+            let mesh_name = fname.clone();
+            std::thread::spawn(move || {
+                let res = crate::loaders::mesh::load_mesh_off(&path, scene_offset);
+                ctx2.tick(100);
+                let _ = mtx.send((mesh_name, res));
+            });
+            return;
+        }
         std::thread::spawn(move || {
             let res = load_cloud(&path, Some(ctx2.clone()), scene_offset);
             ctx2.tick(100);
@@ -629,6 +895,28 @@ impl App {
     }
 
     pub fn poll_load(&mut self) -> Option<Result<PointCloud, String>> {
+        if let Some(rx) = self.mesh_rx.take() {
+            match rx.try_recv() {
+                Ok((name, Ok(tris))) => {
+                    self.is_loading = false;
+                    self.task.finish();
+                    let n = tris.len();
+                    self.add_project_mesh(MeshSourceKind::Imported, format!("{} ({} треуг.)", name, fmt_tris(n)), tris, Vec::new(), 1.0, [0.0; 3]);
+                    self.say(format!("Меш загружен: {} — {} треугольников", name, n));
+                    if let Some(c) = &self.egui_ctx { c.request_repaint(); }
+                }
+                Ok((name, Err(e))) => {
+                    self.is_loading = false;
+                    self.task.finish();
+                    self.say(format!("{}: {}", name, e));
+                }
+                Err(mpsc::TryRecvError::Empty) => { self.mesh_rx = Some(rx); }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.is_loading = false;
+                    self.task.finish();
+                }
+            }
+        }
         let recv = {
             let Some(rx) = &self.load_rx else { return None; };
             match rx.try_recv() {
@@ -1637,6 +1925,7 @@ impl App {
                     self.smooth_preview_ready = !self.smooth_preview_mesh.is_empty();
                     self.smooth_preview_dirty = true;
                     self.smooth_open_edges = crate::stl_smooth::repair::count_open_edges(&self.smooth_stl_mesh);
+                    self.register_smooth_mesh();
                     self.say(msg);
                 }
                 Ok(Err(e)) => {

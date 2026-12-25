@@ -5,7 +5,8 @@ use anyhow::Result;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointCloudFormat {
-    Las, Laz, E57, Txt, Dxf, Dwg, Kpt, Unknown,
+    Las, Laz, E57, Txt, Dxf, Dwg, Kpt, /// Полигональный меш: STL / OBJ / PLY.
+    Mesh, Unknown,
 }
 
 pub fn detect_format(path: &Path) -> Result<PointCloudFormat> {
@@ -18,6 +19,8 @@ pub fn detect_format(path: &Path) -> Result<PointCloudFormat> {
         "dwg" => return Ok(PointCloudFormat::Dwg),
         // КПТ Росреестра: XML или ZIP с .xml/.sig
         "xml" | "zip" => return Ok(PointCloudFormat::Kpt),
+        // Полигональные меши грузятся не в облако, а в «3D-модели (меши)».
+        "stl" | "obj" | "ply" => return Ok(PointCloudFormat::Mesh),
         _ => {}
     }
 
