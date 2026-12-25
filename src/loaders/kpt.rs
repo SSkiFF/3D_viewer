@@ -238,7 +238,7 @@ fn read_xml_text(path: &Path, ctx: &Option<crate::task_guard::TaskCtx>) -> Resul
             let size = entry.size();
             let mut buf = Vec::new();
             entry.read_to_end(&mut buf)?;
-            let text = String::from_utf8_lossy(&buf).to_string();
+            let text = decode_kpt_bytes(&buf);
             // В архиве может быть несколько .xml — берём самый крупный (сам КПТ).
             if xml.as_ref().map(|(s, _)| size >= *s).unwrap_or(true) {
                 xml = Some((size, text));
@@ -248,30 +248,62 @@ fn read_xml_text(path: &Path, ctx: &Option<crate::task_guard::TaskCtx>) -> Resul
             .ok_or_else(|| anyhow::anyhow!("В архиве нет .xml КПТ"))
     } else {
         let bytes = std::fs::read(path)?;
-        Ok(String::from_utf8_lossy(&bytes).to_string())
+        Ok(decode_kpt_bytes(&bytes))
     }
 }
 
-/// Убирает `encoding="..."` из XML-декларации: файлы Росреестра часто в
-/// windows-1251, а мы читаем их как UTF-8 (lossy) — иначе roxmltree ругается.
-fn strip_encoding_decl(text: &str) -> String {
-    let Some(start) = text.find("<?xml") else { return text.to_string(); };
-    let Some(end_rel) = text[start..].find("?>") else { return text.to_string(); };
-    let end = start + end_rel;
-    let decl = &text[start..end];
-    let mut clean = decl.to_string();
-    if let Some(ep) = decl.find("encoding") {
-        let after = &decl[ep..];
-        if let Some(q1) = after.find(['"', '\'']) {
-            let quote = after.as_bytes()[q1] as char;
-            if let Some(q2) = after[q1 + 1..].find(quote) {
-                let a = ep + q1;
-                let b = ep + q1 + 1 + q2 + 1;
-                clean = format!("{}{}", &decl[..a], &decl[b..]);
-            }
+/// Декодирует байты КПТ в UTF-8: снимает UTF-8 BOM, а при невалидном
+/// UTF-8 декодирует как windows-1251 (выписки Росреестра часто в CP1251).
+fn decode_kpt_bytes(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => bytes.iter().map(|&b| windows1251_to_char(b)).collect(),
+    }
+}
+
+/// Один байт windows-1251 -> Unicode.
+fn windows1251_to_char(b: u8) -> char {
+    const TABLE: [u16; 64] = [
+        0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021, 0x20AC, 0x2030, 0x0409,
+        0x2039, 0x040A, 0x040C, 0x040B, 0x040F, 0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
+        0x2013, 0x2014, 0xFFFD, 0x2122, 0x0459, 0x203A, 0x045A, 0x045C, 0x045B, 0x045F, 0x00A0,
+        0x040E, 0x045E, 0x0408, 0x00A4, 0x0490, 0x00A6, 0x00A7, 0x0401, 0x00A9, 0x0404, 0x00AB,
+        0x00AC, 0x00AD, 0x00AE, 0x0407, 0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6,
+        0x00B7, 0x0451, 0x2116, 0x0454, 0x00BB, 0x0458, 0x0405, 0x0455, 0x0457,
+    ];
+    let code = match b {
+        0x00..=0x7F => return b as char,
+        0x80..=0xBF => TABLE[(b - 0x80) as usize] as u32,
+        _ => 0x0410 + (b as u32 - 0xC0),
+    };
+    char::from_u32(code).unwrap_or('\u{FFFD}')
+}
+
+/// Заменяет XML-декларацию на валидную и удаляет `encoding`: в выписках
+/// Росреестра она часто без кавычек (`<?xml version=1.0 encoding=UTF-8?>`),
+/// из-за чего строгий roxmltree падает с `expected a quote`.
+fn sanitize_xml_decl(text: &str) -> String {
+    let valid = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
+    let Some(start) = text.find("<?xml") else { return text.to_string() };
+    // Декларация допустима только в самое начало документа.
+    if !text[..start].trim().is_empty() {
+        return text.to_string();
+    }
+    match text[start..].find("?>") {
+        Some(end_rel) => {
+            let end = start + end_rel + 2;
+            format!("{}{}", valid, &text[end..])
+        }
+        None => {
+            // Незакрытая декларация — отбрасываем её до конца первой строки.
+            let line_end = text[start..]
+                .find(['\r', '\n'])
+                .map(|i| start + i)
+                .unwrap_or(text.len());
+            format!("{}{}", valid, &text[line_end..])
         }
     }
-    format!("{}{}{}", &text[..start], clean, &text[end..])
 }
 
 /// Загружает КПТ в сцену как векторный (CAD) объект со слоями.
@@ -285,7 +317,7 @@ pub fn load_kpt_ctx_off(
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "КПТ".into());
-    let text = strip_encoding_decl(&read_xml_text(path, &ctx)?);
+    let text = sanitize_xml_decl(&read_xml_text(path, &ctx)?);
     if let Some(c) = &ctx {
         c.tick(20);
     }
