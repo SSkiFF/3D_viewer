@@ -105,9 +105,13 @@ impl MapSource {
         Some(match self {
             MapSource::Off => return None,
             MapSource::Osm => format!("https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
-            MapSource::GoogleSat => format!("https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}"),
+            // Четыре зеркала Google: по одному запросу на хост быстрее и
+            // меньше шансов получить отказ по частоте.
+            MapSource::GoogleSat => {
+                format!("https://mt{}/vt/lyrs=s&x={x}&y={y}&z={z}", x % 4)
+            }
             MapSource::GoogleHybrid => {
-                format!("https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}")
+                format!("https://mt{}/vt/lyrs=y&x={x}&y={y}&z={z}", x % 4)
             }
             MapSource::EsriSat => format!(
                 "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"

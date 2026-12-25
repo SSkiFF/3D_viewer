@@ -1009,7 +1009,9 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
             {
                 continue;
             }
-            if requested >= MAX_REQUESTS {
+            // Ограничиваем не кадр, а число одновременных запросов: иначе за
+            // полсекунды улетают сотни запросов и сервер начинает отказывать.
+            if requested >= MAX_REQUESTS || map.pending.len() >= MAX_REQUESTS {
                 break;
             }
             if src.url(key.z, key.x, key.y).is_some() {
@@ -1248,7 +1250,7 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
             {
                 continue;
             }
-            if req >= MAX_REQUESTS {
+            if req >= MAX_REQUESTS || map.label_pending.len() >= MAX_REQUESTS {
                 break;
             }
             if let Some(url) = map.source.labels_url(lk.z, lk.x, lk.y) {
@@ -1309,7 +1311,7 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
             {
                 continue;
             }
-            if req >= MAX_REQUESTS {
+            if req >= MAX_REQUESTS || map.pkk_pending.len() >= MAX_REQUESTS {
                 break;
             }
             map.pkk_pending.insert(pk);
