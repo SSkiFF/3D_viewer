@@ -191,8 +191,9 @@ pub fn parse_dms(text: &str) -> Option<f64> {
 ///
 /// Данные сгенерированы из 449 файлов `.dam` архива Russia.zip без
 /// приблизительных формул: осевой меридиан, ложные смещения и параметры
-/// Гельмерта взяты из файлов. Параметры Гельмерта приведены к направлению
-/// «местная СК -> WGS84», в котором их применяет `proj_to_wgs84`.
+/// Гельмерта взяты из файлов; МСК-78 Санкт-Петербург добавлена вручную.
+/// Параметры Гельмерта приведены к направлению «местная СК -> WGS84»,
+/// в котором их применяет `proj_to_wgs84`.
 const RU_MSK_TABLE: &str = include_str!("russia_msk.tsv");
 
 fn region_label(code: &str) -> &'static str {
@@ -207,7 +208,7 @@ fn region_label(code: &str) -> &'static str {
 
 /// Полная библиотека СК России: СК-42, СК-42 (Trimble), СК-95 и МСК.
 pub fn builtin_msk() -> Vec<BuiltinCrs> {
-    let mut list = Vec::with_capacity(449);
+    let mut list = Vec::with_capacity(451);
     for line in RU_MSK_TABLE.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -645,68 +646,93 @@ fn parse_trimble(text: &str, path: &std::path::Path) -> Result<CustomCrs, String
     }
 
     let all = numbers_in(text);
-    // Позиционный формат DAM/CSD: [.., L0(рад), 0.0, FalseNorthing, FalseEasting, ..]
+    // Позиционный блок проекции идёт сразу за строкой геоида (.GGF / EGM08):
+    // порядок L0 (рад), [0.0], False Northing, False Easting, масштаб k0.
     if !has_l0 || !has_fn || !has_fe {
-        for i in 0..all.len().saturating_sub(3) {
-            let v = all[i];
-            if v.abs() > 0.03
-                && v.abs() < 3.2
-                && all[i + 1].abs() < 1e-6
-                && all[i + 2].abs() > 100_000.0
-                && all[i + 3].abs() > 100_000.0
-            {
-                if !has_l0 {
-                    p.lon0_deg = as_degrees(v);
-                    has_l0 = true;
+        let probe = |vals: &[f64]| -> Option<(f64, f64, f64, Option<f64>)> {
+            for i in 0..vals.len() {
+                let v = vals[i];
+                if !(v.abs() > 0.03 && v.abs() < 3.2) {
+                    continue;
                 }
-                if !has_fn {
-                    p.false_northing = all[i + 2];
-                    has_fn = true;
+                let mut j = i + 1;
+                while j < vals.len() && vals[j].abs() < 1e-6 {
+                    j += 1;
                 }
-                if !has_fe {
-                    p.false_easting = all[i + 3];
-                    has_fe = true;
+                if j + 1 < vals.len() && vals[j].abs() > 100_000.0 && vals[j + 1].abs() > 100_000.0 {
+                    // False Northing обычно отрицательный, False Easting — положительный.
+                    let (fn_c, fe_c) = if vals[j] >= 0.0 && vals[j + 1] < 0.0 {
+                        (vals[j + 1], vals[j])
+                    } else {
+                        (vals[j], vals[j + 1])
+                    };
+                    let k0 = vals.get(j + 2).copied().filter(|k| *k > 0.5 && *k < 2.0);
+                    return Some((as_degrees(v), fn_c, fe_c, k0));
                 }
-                break;
+            }
+            None
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        let anchor = lines.iter().position(|l| {
+            let u = l.to_uppercase();
+            u.contains(".GGF") || u.contains("EGM") || u.contains("GEOID") || u.contains("ГЕОИД")
+        });
+        let block = anchor
+            .and_then(|a| probe(&numbers_in(&lines[a..].join("\n"))))
+            .or_else(|| probe(&all));
+        if let Some((lon0, fn_c, fe_c, k0)) = block {
+            if !has_l0 {
+                p.lon0_deg = lon0;
+                has_l0 = true;
+            }
+            if !has_fn {
+                p.false_northing = fn_c;
+                has_fn = true;
+            }
+            if !has_fe {
+                p.false_easting = fe_c;
+                has_fe = true;
+            }
+            if let Some(k) = k0 {
+                p.k0 = k;
             }
         }
     }
-    // Позиционный Гельмерт: масштаб чуть больше 1.0, перед ним dx,dy,dz,rx,ry,rz.
+    // Блок 7 параметров Гельмерта: масштаб чуть больше 1.0 (напр. 1.00000104),
+    // перед ним dx, dy, dz (м) и wx, wy, wz (угл. сек.).
     if all.len() > 6 {
         for j in (6..all.len()).rev() {
             let sc = all[j];
-            if sc > 1.0 && sc < 1.001 {
-                p.helmert.dx = all[j - 6];
-                p.helmert.dy = all[j - 5];
-                p.helmert.dz = all[j - 4];
-                p.helmert.wx = all[j - 3];
-                p.helmert.wy = all[j - 2];
-                p.helmert.wz = all[j - 1];
-                p.helmert.m = (sc - 1.0) * 1_000_000.0;
-                helm_scale = Some((sc - 1.0) * 1_000_000.0);
+            if !(sc > 1.0 && sc < 1.001) {
+                continue;
+            }
+            let (dx, dy, dz) = (all[j - 6], all[j - 5], all[j - 4]);
+            let (wx, wy, wz) = (all[j - 3], all[j - 2], all[j - 1]);
+            // Сдвиги — десятки метров, повороты — единицы угловых секунд.
+            if dx.abs() < 1e4
+                && dy.abs() < 1e4
+                && dz.abs() < 1e4
+                && wx.abs() < 100.0
+                && wy.abs() < 100.0
+                && wz.abs() < 100.0
+            {
+                p.helmert = Helmert {
+                    dx,
+                    dy,
+                    dz,
+                    wx,
+                    wy,
+                    wz,
+                    m: (sc - 1.0) * 1_000_000.0,
+                };
                 break;
             }
         }
     }
+    // Параметры DAM заданы как прямой переход местная СК (Красовский / СК-42) ->
+    // WGS84 (Trimble 7-parameter Position Vector), поэтому используем их как есть.
     if let Some(m) = helm_scale {
         p.helmert.m = m;
-    }
-    // Параметры DAM заданы в направлении WGS -> СК, а приложение применяет их
-    // как СК -> WGS, поэтому по умолчанию меняем знак (кроме явного «В WGS»).
-    let low_all = text.to_lowercase();
-    let explicit_to_wgs = low_all.contains("в wgs")
-        || low_all.contains("to wgs")
-        || low_all.contains("wgs<-");
-    if !explicit_to_wgs {
-        p.helmert = Helmert {
-            dx: -p.helmert.dx,
-            dy: -p.helmert.dy,
-            dz: -p.helmert.dz,
-            wx: -p.helmert.wx,
-            wy: -p.helmert.wy,
-            wz: -p.helmert.wz,
-            m: -p.helmert.m,
-        };
     }
     if a.is_none() {
         a = all
@@ -727,7 +753,7 @@ fn parse_trimble(text: &str, path: &std::path::Path) -> Result<CustomCrs, String
         return Err("Не удалось распознать параметры СК в файле".to_string());
     }
     Ok(CustomCrs {
-        name: format!("{} (импорт)", file_name_of(path)),
+        name: format!("{} (из файла)", file_name_of(path)),
         proj: p,
     })
 }
@@ -880,7 +906,7 @@ mod tests {
     #[test]
     fn russia_library_contains_all_dam_entries() {
         let list = builtin_msk();
-        assert_eq!(list.len(), 449, "library size");
+        assert_eq!(list.len(), 451, "library size");
         let mck51 = list
             .iter()
             .find(|c| c.name == "MCK-51 Zone 1")
@@ -891,6 +917,30 @@ mod tests {
         assert!((mck51.proj.helmert.dx - 23.9).abs() < 1e-9);
         assert!((mck51.proj.helmert.dy + 141.3).abs() < 1e-9);
         assert!((mck51.proj.helmert.m + 0.12).abs() < 1e-9);
+    }
+
+    #[test]
+    fn spb_axis_order_and_msk_47_zone2() {
+        // scene_x — Easting, scene_y — Northing (CAD/LAS). FN вычитается из scene_y,
+        // FE — из scene_x, истинный север даёт широту, истинный восток — долготу.
+        let mut p = ProjParams::new(Ellipsoid::Krasovsky, 30.95, 2_250_000.0, 1.0);
+        p.false_northing = -6_211_057.628;
+        let (lat, lon) = proj_to_wgs84(&p, 2_215_000.0, 430_000.0);
+        assert!((59.8..=60.1).contains(&lat), "lat {lat}");
+        assert!((30.1..=30.6).contains(&lon), "lon {lon}");
+    }
+
+    #[test]
+    fn library_has_spb_and_msk_47_zone2() {
+        let list = builtin_msk();
+        assert!(list.iter().any(|c| c.name.starts_with("MCK-78")), "MCK-78");
+        let z = list
+            .iter()
+            .find(|c| c.name == "MCK-47 Zone 2")
+            .expect("MCK-47 Zone 2");
+        assert!((z.proj.lon0_deg - 30.95).abs() < 1e-6);
+        assert!((z.proj.false_easting - 2_250_000.0).abs() < 1e-6);
+        assert!((z.proj.false_northing + 6_211_057.628).abs() < 1e-6);
     }
 
     #[test]

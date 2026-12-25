@@ -243,7 +243,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             );
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Сдвиги dE/dN, м:");
+                            ui.label("False Easting FE / False Northing FN, м:");
                             ui.add(egui::DragValue::new(&mut p.false_easting).speed(1.0));
                             ui.add(egui::DragValue::new(&mut p.false_northing).speed(1.0));
                         });
@@ -271,7 +271,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                                     "WGS-84",
                                 );
                             });
-                        ui.label("Гельмерт (dx, dy, dz м; wx, wy, wz ″; m ppm):");
+                        ui.label("Гельмерт: сдвиги dx, dy, dz в м, повороты wx, wy, wz в угл. сек '', m в ppm:");
                         ui.horizontal(|ui| {
                             ui.add(egui::DragValue::new(&mut p.helmert.dx).speed(0.1).prefix("dx "));
                             ui.add(egui::DragValue::new(&mut p.helmert.dy).speed(0.1).prefix("dy "));
@@ -303,7 +303,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             }
 
             ui.horizontal(|ui| {
-                if ui.checkbox(&mut map.swap_xy, "X = север, Y = восток").changed() {
+                if ui
+                    .checkbox(&mut map.swap_xy, "Поменять оси X ↔ Y (геодезический порядок)")
+                    .on_hover_text(
+                        "Выкл.: X = Восток (Easting), Y = Север (Northing) — как в CAD/LAS. \
+                         Вкл.: X = Север, Y = Восток — геодезический порядок.",
+                    )
+                    .changed()
+                {
                     map.swap_manual = true;
                 }
                 ui.label(format!("Текущая: {}", map.crs_name()));
@@ -452,11 +459,13 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     map.graveyard.clear();
     let vp = Mat4::from_cols_array_2d(&view.vp);
 
-    // Автоопределение осей: в МСК СПб X ~ 1.4 млн (восток), Y ~ 6.4 млн (север).
+    // Автоопределение осей: Восток не превышает ~4.5 млн, Север (с учётом
+    // False Northing) бывает 6+ млн. Если X > 4.5 млн, а Y < 4.5 млн — в файле
+    // геодезический порядок (X = Север), включаем перестановку осей.
     if !map.swap_manual {
         let cx = (mn.x + mx.x) * 0.5;
         let cy = (mn.y + mx.y) * 0.5;
-        map.swap_xy = !(cx.abs() < 3.0e6 && cy.abs() > 3.0e6);
+        map.swap_xy = cx.abs() > 4_500_000.0 && cy.abs() < 4_500_000.0;
     }
 
     // Автоподбор False Northing: у местных СК север часто записан без префикса

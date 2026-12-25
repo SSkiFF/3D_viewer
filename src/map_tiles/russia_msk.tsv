@@ -1,4 +1,4 @@
-# Russia coordinate systems, generated from Russia.zip .dam files (449 entries).
+# Russia coordinate systems, generated from Russia.zip .dam files (451 entries).
 # code	name	lon0_deg	false_easting	false_northing	dx	dy	dz	wx	wy	wz	m_ppm
 # Helmert parameters are converted to the app convention (local CS -> WGS84).
 CK42	CK42 Zone 01 CM 3E	3.0	500000.0	0.0	23.9	-141.3	-80.9	0.0	-0.35	-0.82	-0.12
@@ -450,3 +450,5 @@ MCK	MCK-87 Zone 5(6)	168.4500000000001	5400000.0	-6212900.566	23.9	-141.3	-80.9	
 MCK	MCK-87 Zone 6(6)	174.4500000000001	6400000.0	-6212900.566	23.9	-141.3	-80.9	0.0	-0.35	-0.82	-0.12
 MCK	MCK-87 Zone 7(6)	-179.54999999999984	7400000.0	-6212900.566	23.9	-141.3	-80.9	0.0	-0.35	-0.82	-0.12
 MCK	MCK-87 Zone 8(6)	-173.54999999999984	8400000.0	-6212900.566	23.9	-141.3	-80.9	0.0	-0.35	-0.82	-0.12
+MCK	MCK-78 Saint Petersburg (FE 1450000)	30.0	1450000.0	0.0	23.9	-141.3	-80.9	0.0	-0.35	-0.82	-0.12
+MCK	MCK-78 Saint Petersburg (FN -6000000)	30.0	1250000.0	-6000000.0	23.9	-141.3	-80.9	0.0	-0.35	-0.82	-0.12

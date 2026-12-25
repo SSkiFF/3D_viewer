@@ -124,7 +124,8 @@ pub struct MapState {
     pub gsk_zone: i32,
     pub utm_zone: i32,
     pub utm_south: bool,
-    /// Геодезическая ось X — север (иначе восток).
+    /// Перестановка осей: `false` — X = Восток, Y = Север (CAD/LAS);
+    /// `true` — X = Север, Y = Восток (геодезический порядок).
     pub swap_xy: bool,
     pub custom: crs::CustomCrs,
     pub offset_east: f64,
@@ -168,7 +169,7 @@ pub struct MapState {
     pub failed: HashSet<TileKey>,
     /// Предупреждение о некорректном пересчёте координат.
     pub warn: Option<String>,
-    /// Пользователь вручную переключал «X = север».
+    /// Пользователь вручную переключал перестановку осей X ↔ Y.
     pub swap_manual: bool,
     /// Строка поиска по справочнику МСК / СК-63.
     pub msk_search: String,
@@ -202,7 +203,7 @@ impl MapState {
             gsk_zone: 6,
             utm_zone: 36,
             utm_south: false,
-            swap_xy: true,
+            swap_xy: false,
             custom: crs::CustomCrs::default(),
             offset_east: 0.0,
             offset_north: 0.0,
