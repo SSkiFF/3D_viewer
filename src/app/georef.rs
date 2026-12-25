@@ -61,6 +61,8 @@ pub struct GeorefState {
     pub points: Vec<GeoPoint>,
     pub active: usize,
     pub use_scale: bool,
+    /// Учитывать Z: false — плановая привязка X, Y (Z сдвигается единой константой).
+    pub use_z: bool,
     pub picking: bool,
     /// Какой набор точек пишется кликом: false — исходные (облако), true — целевые.
     pub pick_target: bool,
@@ -82,6 +84,7 @@ impl Default for GeorefState {
             points: vec![GeoPoint::new(1)],
             active: 0,
             use_scale: true,
+            use_z: false,
             picking: true,
             pick_target: false,
             snap: true,
@@ -199,7 +202,12 @@ impl GeorefState {
         }
         let src: Vec<[f64; 3]> = pairs.iter().map(|(a, _)| *a).collect();
         let dst: Vec<[f64; 3]> = pairs.iter().map(|(_, b)| *b).collect();
-        match fit_transform(&src, &dst, self.use_scale) {
+        let fitted = if self.use_z {
+            fit_transform(&src, &dst, self.use_scale)
+        } else {
+            fit_transform_2d(&src, &dst, self.use_scale)
+        };
+        match fitted {
             Some(f) => {
                 let mut k = 0;
                 for p in &mut self.points {
@@ -308,6 +316,84 @@ pub fn fit_transform(src: &[[f64; 3]], dst: &[[f64; 3]], use_scale: bool) -> Opt
         max = max.max(e);
     }
     fit.rmse = (sum / n as f64).sqrt();
+    fit.max_err = max;
+    Some(fit)
+}
+
+/// Плановая (2D) привязка: сдвиг X/Y, поворот в плоскости XY и опциональный
+/// масштаб. Высота не перекашивается — ко всему облаку применяется единый
+/// вертикальный сдвиг `dz` по первой паре с заданным целевым Z.
+pub fn fit_transform_2d(src: &[[f64; 3]], dst: &[[f64; 3]], use_scale: bool) -> Option<Fit> {
+    let n = src.len().min(dst.len());
+    if n < 3 {
+        return None;
+    }
+    let nf = n as f64;
+    let (mut csx, mut csy, mut cdx, mut cdy) = (0.0, 0.0, 0.0, 0.0);
+    for i in 0..n {
+        csx += src[i][0];
+        csy += src[i][1];
+        cdx += dst[i][0];
+        cdy += dst[i][1];
+    }
+    csx /= nf;
+    csy /= nf;
+    cdx /= nf;
+    cdy /= nf;
+
+    // Комплексное произведение b * conj(a) накапливает и поворот, и масштаб.
+    let (mut re, mut im, mut den) = (0.0, 0.0, 0.0);
+    for i in 0..n {
+        let ax = src[i][0] - csx;
+        let ay = src[i][1] - csy;
+        let bx = dst[i][0] - cdx;
+        let by = dst[i][1] - cdy;
+        re += ax * bx + ay * by;
+        im += ax * by - ay * bx;
+        den += ax * ax + ay * ay;
+    }
+    let (s, c) = im.atan2(re).sin_cos();
+    let scale = if use_scale && den > 1e-12 {
+        (re.hypot(im) / den).abs().max(1e-9)
+    } else {
+        1.0
+    };
+
+    let trans = [
+        cdx - scale * (c * csx - s * csy),
+        cdy - scale * (s * csx + c * csy),
+        0.0,
+    ];
+
+    let mut fit = Fit {
+        // rot[2][2] компенсирует масштаб: высота остаётся неизменной, кроме dz.
+        rot: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0 / scale]],
+        trans,
+        scale,
+        errors: Vec::with_capacity(n),
+        rmse: 0.0,
+        max_err: 0.0,
+    };
+
+    let mut dz = 0.0;
+    for i in 0..n {
+        if dst[i][2].abs() > 0.0 {
+            dz = dst[i][2] - src[i][2];
+            break;
+        }
+    }
+    fit.trans[2] = dz;
+
+    let mut sum = 0.0;
+    let mut max: f64 = 0.0;
+    for i in 0..n {
+        let p = fit.apply(src[i]);
+        let e = (p[0] - dst[i][0]).hypot(p[1] - dst[i][1]);
+        fit.errors.push(e);
+        sum += e * e;
+        max = max.max(e);
+    }
+    fit.rmse = (sum / nf).sqrt();
     fit.max_err = max;
     Some(fit)
 }
@@ -704,6 +790,15 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
                 }
                 ui.checkbox(&mut app.georef.use_scale, "Учитывать масштаб")
                     .on_hover_text("Выкл — только сдвиг и поворот");
+                let mut use_z = app.georef.use_z;
+                if ui
+                    .checkbox(&mut use_z, "Учитывать Z")
+                    .on_hover_text("Вкл — 3D-привязка по высоте. Выкл — плановая привязка X, Y")
+                    .changed()
+                {
+                    app.georef.use_z = use_z;
+                    app.georef.dirty = true;
+                }
                 let mut pick = app.georef.picking;
                 if ui.checkbox(&mut pick, "🖱 Указывать кликом").changed() {
                     app.georef.picking = pick;
@@ -717,52 +812,80 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
                     app.georef.snap = snap;
                 }
             });
-            if app.georef.picking {
-                ui.horizontal(|ui| {
-                    ui.label("Указывать кликом:");
-                    let mut pt = app.georef.pick_target;
-                    ui.radio_value(&mut pt, false, "Точки облака (исходные)");
-                    ui.radio_value(&mut pt, true, "Целевые точки (чертёж/эталон)");
-                    if pt != app.georef.pick_target {
-                        app.georef.pick_target = pt;
-                        app.georef.focus_first_unfilled(pt);
-                    }
-                });
-            }
             ui.separator();
 
+            let w_num = 28.0;
+            let w_name = 260.0;
             let cw = 104.0;
+            let w_err = 62.0;
+            let row_h = 20.0;
+            let use_z = app.georef.use_z;
             let mut changed = false;
+            let mut pick_src = !app.georef.pick_target;
+            let mut pick_dst = app.georef.pick_target;
 
-            ui.label(egui::RichText::new("1. Исходные точки (Облако точек)").strong());
             egui::ScrollArea::vertical()
                 .id_source("georef_src_scroll")
                 .max_height(190.0)
                 .show(ui, |ui| {
                     egui::Grid::new("georef_src")
                         .striped(true)
-                        .num_columns(6)
-                        .min_col_width(88.0)
+                        .min_col_width(0.0)
                         .show(ui, |ui| {
-                            for h in ["№", "Имя", "X", "Y", "Z", "Δ"] {
-                                ui.label(egui::RichText::new(h).strong());
+                            // Заголовок таблицы — он же переключатель активного набора.
+                            if ui
+                                .add_sized([w_num, row_h], egui::Checkbox::new(&mut pick_src, ""))
+                                .on_hover_text("Клики по сцене пишутся в исходные точки облака")
+                                .clicked()
+                            {
+                                app.georef.pick_target = false;
+                                app.georef.focus_first_unfilled(false);
                             }
+                            ui.add_sized(
+                                [w_name, row_h],
+                                egui::Label::new(
+                                    egui::RichText::new("1. Точки облака (исходные)").strong(),
+                                ),
+                            );
+                            for h in ["X", "Y"] {
+                                ui.add_sized(
+                                    [cw, row_h],
+                                    egui::Label::new(egui::RichText::new(h).strong()),
+                                );
+                            }
+                            if use_z {
+                                ui.add_sized(
+                                    [cw, row_h],
+                                    egui::Label::new(egui::RichText::new("Z").strong()),
+                                );
+                            }
+                            ui.add_sized(
+                                [w_err, row_h],
+                                egui::Label::new(egui::RichText::new("Δ").strong()),
+                            );
                             ui.end_row();
                             for i in 0..app.georef.points.len() {
                                 let active = app.georef.active == i;
-                                if ui.selectable_label(active, format!("{}", i + 1)).clicked() {
+                                if ui
+                                    .add_sized(
+                                        [w_num, row_h],
+                                        egui::SelectableLabel::new(active, format!("{}", i + 1)),
+                                    )
+                                    .clicked()
+                                {
                                     app.georef.active = i;
                                 }
                                 {
                                     let p = &mut app.georef.points[i];
-                                    ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(64.0));
-                                }
-                                {
-                                    let p = &mut app.georef.points[i];
-                                    for k in 0..3 {
+                                    ui.add_sized(
+                                        [w_name, row_h],
+                                        egui::TextEdit::singleline(&mut p.name),
+                                    );
+                                    let axes = if use_z { 3 } else { 2 };
+                                    for k in 0..axes {
                                         if ui
                                             .add_sized(
-                                                [cw, 18.0],
+                                                [cw, row_h],
                                                 egui::DragValue::new(&mut p.cloud[k])
                                                     .speed(0.01)
                                                     .max_decimals(4),
@@ -778,7 +901,7 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
                                     } else {
                                         "—".into()
                                     };
-                                    ui.label(err);
+                                    ui.add_sized([w_err, row_h], egui::Label::new(err));
                                 }
                                 ui.end_row();
                             }
@@ -786,32 +909,68 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
                 });
 
             ui.separator();
-            ui.label(egui::RichText::new("2. Целевые точки (Чертёж / Эталон)").strong());
             egui::ScrollArea::vertical()
                 .id_source("georef_dst_scroll")
                 .max_height(190.0)
                 .show(ui, |ui| {
                     egui::Grid::new("georef_dst")
                         .striped(true)
-                        .num_columns(6)
-                        .min_col_width(88.0)
+                        .min_col_width(0.0)
                         .show(ui, |ui| {
-                            for h in ["№", "", "X", "Y", "Z", "Δ"] {
-                                ui.label(egui::RichText::new(h).strong());
+                            if ui
+                                .add_sized([w_num, row_h], egui::Checkbox::new(&mut pick_dst, ""))
+                                .on_hover_text("Клики по сцене пишутся в целевые точки")
+                                .clicked()
+                            {
+                                app.georef.pick_target = true;
+                                app.georef.focus_first_unfilled(true);
                             }
+                            ui.add_sized(
+                                [w_name, row_h],
+                                egui::Label::new(
+                                    egui::RichText::new("2. Целевые точки (чертёж/эталон)")
+                                        .strong(),
+                                ),
+                            );
+                            for h in ["X", "Y"] {
+                                ui.add_sized(
+                                    [cw, row_h],
+                                    egui::Label::new(egui::RichText::new(h).strong()),
+                                );
+                            }
+                            if use_z {
+                                ui.add_sized(
+                                    [cw, row_h],
+                                    egui::Label::new(egui::RichText::new("Z").strong()),
+                                );
+                            }
+                            ui.add_sized(
+                                [w_err, row_h],
+                                egui::Label::new(egui::RichText::new("Δ").strong()),
+                            );
                             ui.end_row();
                             for i in 0..app.georef.points.len() {
                                 let active = app.georef.active == i;
-                                if ui.selectable_label(active, format!("{}", i + 1)).clicked() {
+                                if ui
+                                    .add_sized(
+                                        [w_num, row_h],
+                                        egui::SelectableLabel::new(active, format!("{}", i + 1)),
+                                    )
+                                    .clicked()
+                                {
                                     app.georef.active = i;
                                 }
-                                ui.label("");
                                 {
                                     let p = &mut app.georef.points[i];
-                                    for k in 0..3 {
+                                    ui.add_sized(
+                                        [w_name, row_h],
+                                        egui::Label::new(p.name.as_str()),
+                                    );
+                                    let axes = if use_z { 3 } else { 2 };
+                                    for k in 0..axes {
                                         if ui
                                             .add_sized(
-                                                [cw, 18.0],
+                                                [cw, row_h],
                                                 egui::DragValue::new(&mut p.target[k])
                                                     .speed(0.01)
                                                     .max_decimals(4),
@@ -827,7 +986,7 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
                                     } else {
                                         "—".into()
                                     };
-                                    ui.label(err);
+                                    ui.add_sized([w_err, row_h], egui::Label::new(err));
                                 }
                                 ui.end_row();
                             }
@@ -999,6 +1158,32 @@ mod tests {
         let fit = fit_transform(&src, &dst, false).expect("fit");
         assert!((fit.scale - 1.0).abs() < 1e-12);
         assert!(fit.rmse < 1e-6, "rmse {}", fit.rmse);
+    }
+
+    #[test]
+    fn planar_fit_keeps_single_vertical_shift() {
+        let src = [
+            [0.0, 0.0, 10.0],
+            [100.0, 0.0, 20.0],
+            [0.0, 100.0, 30.0],
+            [100.0, 100.0, 5.0],
+        ];
+        let (s, c) = 25f64.to_radians().sin_cos();
+        let dst: Vec<[f64; 3]> = src
+            .iter()
+            .map(|p| {
+                [
+                    1000.0 + c * p[0] - s * p[1],
+                    2000.0 + s * p[0] + c * p[1],
+                    p[2] + 5.0,
+                ]
+            })
+            .collect();
+        let fit = fit_transform_2d(&src, &dst, false).expect("fit");
+        assert!(fit.rmse < 1e-9, "rmse {}", fit.rmse);
+        assert!((fit.scale - 1.0).abs() < 1e-12);
+        // Высота не перекашивается: ко всем точкам прибавляется одна константа.
+        assert!((fit.apply(src[2])[2] - 35.0).abs() < 1e-9);
     }
 
     #[test]

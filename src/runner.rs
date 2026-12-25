@@ -19,6 +19,8 @@ use crate::app::{ViewCmd, Tool, SelectMode, SelectState, SectionState};
 use winit::platform::windows::WindowAttributesExtWindows;
 
 const GRID: f32 = 24.0;
+/// Экранный радиус выбора точки облака, пиксели.
+const PICK_RADIUS_PX: f32 = 12.0;
 
 #[cfg(target_os = "android")]
 #[derive(Default)]
@@ -385,30 +387,70 @@ impl State {
         Vec3::new(cx, cy, self.app.ground_z)
     }
 
+    /// Ближайшая к курсору точка облака. Точки всех видимых облаков
+    /// проецируются той же матрицей ViewProj и в том же (уже сдвинутом на
+    /// global_offset) пространстве, что и при рендере. Точки за камерой
+    /// отбрасываются, а среди попавших в экранный радиус выбирается самая
+    /// близкая по глубине — видимая поверхность облака под курсором.
     fn pick_point_d(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<(Vec3, f32)> {
-    let c = self.app.clouds.get(self.app.active)?;
-    if c.points.is_empty() { return None; }
-    let vp = self.camera.build_view_projection_matrix();
-    // Адаптивный шаг: для малых облаков — все точки, для больших — каждые 50_000
-    let step = if c.points.len() < 500_000 { 1 } else { (c.points.len() / 50_000).max(1) };
-    let mut best: Option<(f32, [f32; 3])> = None;
-    for p in c.points.iter().step_by(step) {
-        let clip = vp * Vec4::new(p.position[0], p.position[1], p.position[2], 1.0);
-        if clip.w <= 0.0 { continue; }
-        let px = (clip.x / clip.w * 0.5 + 0.5) * ww;
-        let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * wh;
-        let dx = px - sx as f32;
-        let dy = py - sy as f32;
-        let d2 = dx * dx + dy * dy;
-        // Радиус привязки: 20px (400 px²) — стандарт для CAD
-        if d2 < 400.0 && best.map(|(b, _)| d2 < b).unwrap_or(true) {
-            best = Some((d2, p.position));
-        }
+        self.pick_point_r(sx, sy, ww, wh, PICK_RADIUS_PX)
     }
-    best.map(|(d2, p)| (Vec3::from(p), d2))
-}
+
+    fn pick_point_r(&self, sx: f64, sy: f64, ww: f32, wh: f32, radius: f32) -> Option<(Vec3, f32)> {
+        let vp = self.camera.build_view_projection_matrix();
+        let fwd = (self.camera.target - self.camera.eye).normalize_or_zero();
+        let r2 = radius * radius;
+        let mut best: Option<(f32, f32, [f32; 3])> = None;
+        for (ci, c) in self.app.clouds.iter().enumerate() {
+            if !self.app.visible.get(ci).copied().unwrap_or(true) || c.points.is_empty() {
+                continue;
+            }
+            let step = if c.points.len() < 500_000 {
+                1
+            } else {
+                (c.points.len() / 50_000).max(1)
+            };
+            for p in c.points.iter().step_by(step) {
+                let pos = Vec3::from(p.position);
+                let clip = vp * Vec4::new(pos.x, pos.y, pos.z, 1.0);
+                if clip.w <= 0.0 || clip.z / clip.w < 0.0 {
+                    continue;
+                }
+                let depth = (pos - self.camera.eye).dot(fwd);
+                if depth <= 0.0 {
+                    continue;
+                }
+                let px = (clip.x / clip.w * 0.5 + 0.5) * ww;
+                let py = (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * wh;
+                let dx = px - sx as f32;
+                let dy = py - sy as f32;
+                let d2 = dx * dx + dy * dy;
+                if d2 > r2 {
+                    continue;
+                }
+                let better = match best {
+                    Some((bd2, bdepth, _)) => {
+                        depth < bdepth - 1e-3 || ((depth - bdepth).abs() <= 1e-3 && d2 < bd2)
+                    }
+                    None => true,
+                };
+                if better {
+                    best = Some((d2, depth, p.position));
+                }
+            }
+        }
+        best.map(|(d2, _, p)| (Vec3::from(p), d2))
+    }
 
     fn snap_georef(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Option<Vec3> {
+        let cloud = self.pick_point_d(sx, sy, ww, wh);
+        // В режиме исходных точек облако имеет приоритет: клик по облаку не
+        // должен «прилипать» к вершине чертежа на другой высоте.
+        if !self.app.georef.pick_target {
+            if let Some((p, _)) = cloud {
+                return Some(p);
+            }
+        }
         let vp = self.camera.build_view_projection_matrix();
         let r = self.app.georef.snap_radius.max(1.0);
         let r2 = r * r;
@@ -437,8 +479,7 @@ impl State {
                 consider(l.end, &mut best);
             }
         }
-        // Ближайшая точка облака.
-        if let Some((p, d2)) = self.pick_point_d(sx, sy, ww, wh) {
+        if let Some((p, d2)) = cloud {
             if best.map(|(b, _)| d2 < b).unwrap_or(true) {
                 best = Some((d2, p.to_array()));
             }
@@ -449,6 +490,13 @@ impl State {
     fn pick_georef_point(&self, sx: f64, sy: f64, ww: f32, wh: f32) -> Vec3 {
         if self.app.georef.snap {
             if let Some(p) = self.snap_georef(sx, sy, ww, wh) {
+                return p;
+            }
+        }
+        // В радиусе курсора точки нет — берём ближайшую точку облака с запасом,
+        // иначе координата «улетает» на плоскость земли.
+        if let Some((p, _)) = self.pick_point_r(sx, sy, ww, wh, PICK_RADIUS_PX * 3.0) {
+            if !self.app.georef.pick_target {
                 return p;
             }
         }
@@ -721,6 +769,7 @@ impl ApplicationHandler for State {
                                     p.z as f64 + o[2],
                                 ];
                                 let row = self.app.georef.active + 1;
+                                self.app.snap_marker = Some(p);
                                 if self.app.georef.pick_target {
                                     self.app.georef.set_target_point(world);
                                     self.app.say(format!("Целевая точка {} записана", row));
