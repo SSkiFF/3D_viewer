@@ -62,6 +62,8 @@ pub struct State {
     select_lmb_frame_drag: bool,
     last_select_redraw: Instant,
     georef_press: Option<(f64, f64)>,
+    /// Нажатие для выбора точки поиска тайлов кликом по сцене.
+    map_pt_press: Option<(f64, f64)>,
     #[cfg(target_os = "android")]
     touch: TouchTracker,
 }
@@ -101,6 +103,7 @@ impl State {
             select_lmb_frame_drag: false,
             last_select_redraw: Instant::now(),
             georef_press: None,
+            map_pt_press: None,
             #[cfg(target_os = "android")]
             touch: TouchTracker::default(),
         }
@@ -810,6 +813,33 @@ impl ApplicationHandler for State {
                 let pos = self.last_cursor;
                 if state == ElementState::Released {
                     if button == MouseButton::Left {
+                        if let Some(start) = self.map_pt_press.take() {
+                            let dx = pos.0 - start.0;
+                            let dy = pos.1 - start.1;
+                            if dx * dx + dy * dy < 25.0 {
+                                let p = self.pick_tool(pos.0, pos.1, ww, wh);
+                                let o = self.app.real_offset();
+                                let ex = p.x as f64 + o[0];
+                                let ny = p.y as f64 + o[1];
+                                let m = &mut self.app.map;
+                                m.coord_x = ex;
+                                m.coord_y = ny;
+                                let (lat, lon) = m.xy_to_latlon(ex, ny);
+                                m.coord_lat = lat;
+                                m.coord_lon = lon;
+                                m.pt_pick = false;
+                                m.status = Some(format!(
+                                    "Точка для тайлов: МСК X={:.2} Y={:.2}; WGS84 {:.6}, {:.6}",
+                                    ex, ny, lat, lon
+                                ));
+                                self.app.say(format!(
+                                    "Точка поиска тайлов: X={:.2}, Y={:.2} (WGS84 {:.6}, {:.6})",
+                                    ex, ny, lat, lon
+                                ));
+                            }
+                            self.win().request_redraw();
+                            return;
+                        }
                         if let Some(start) = self.georef_press.take() {
                             let dx = pos.0 - start.0;
                             let dy = pos.1 - start.1;
@@ -844,6 +874,11 @@ impl ApplicationHandler for State {
                     self.win().request_redraw();
                 }
                 if state == ElementState::Pressed {
+                    if button == MouseButton::Left && !egui_wants && self.app.map.pt_pick {
+                        self.map_pt_press = Some(pos);
+                        self.win().request_redraw();
+                        return;
+                    }
                     if button == MouseButton::Left
                         && !egui_wants
                         && self.app.georef.open

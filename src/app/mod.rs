@@ -1184,6 +1184,18 @@ impl App {
             }
         }
         Self::rebase_cloud(&mut cloud, offset);
+        // Габариты всегда конечны: плоские КПТ/чертежи без точек давали inf.
+        {
+            let mut mn = cloud.bounds_min;
+            let mut mx = cloud.bounds_max;
+            for a in 0..3 {
+                if !mn[a].is_finite() || mn[a].abs() > 1.0e30 { mn[a] = 0.0; }
+                if !mx[a].is_finite() || mx[a].abs() > 1.0e30 { mx[a] = 0.0; }
+                if mx[a] < mn[a] { mx[a] = mn[a]; }
+            }
+            cloud.bounds_min = mn;
+            cloud.bounds_max = mx;
+        }
         // Классическая нестыковка МСК: в одном файле Y = 6 644 000, в другом 644 000.
         // Если чертёж ушёл от сцены на ~6 млн (или 7.5 млн) — возвращаем на место.
         if cloud.is_cad && !cloud.lines.is_empty() {
@@ -1241,6 +1253,11 @@ impl App {
         self.class_visible = [true; 8];
         self.auto_align_cad_z();
         self.autoset_map_z();
+        // Первый объект в сцене — сразу кадрируем камеру на его габариты
+        // (КПТ квартала: центр и полный размер BoundingBox).
+        if self.clouds.len() == 1 {
+            self.view_cmd = Some(ViewCmd::FitCloud(0));
+        }
         (c, s)
     }
 

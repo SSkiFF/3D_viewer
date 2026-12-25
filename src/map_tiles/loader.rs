@@ -40,7 +40,7 @@ impl TileLoader {
         self.request_timeout(key, url, source_dir, ctx, 20);
     }
 
-    /// То же, но с явным таймаутом сети (ПКК Росреестра — 5 с).
+    /// То же, но с явным таймаутом сети (НСПД Росреестра — 5 с).
     pub fn request_timeout(
         &self,
         key: TileKey,
@@ -49,6 +49,20 @@ impl TileLoader {
         ctx: egui::Context,
         timeout_secs: u64,
     ) {
+        self.request_referer(key, url, source_dir, ctx, timeout_secs, None);
+    }
+
+    /// Запрос со своим заголовком `Referer` (портал НСПД требует
+    /// `Referer: https://nspd.gov.ru/map`, иначе отдаёт отказ).
+    pub fn request_referer(
+        &self,
+        key: TileKey,
+        url: String,
+        source_dir: &'static str,
+        ctx: egui::Context,
+        timeout_secs: u64,
+        referer: Option<String>,
+    ) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             if let Some(bytes) = cache::read_tile(source_dir, key.z, key.x, key.y) {
@@ -56,7 +70,7 @@ impl TileLoader {
                 ctx.request_repaint();
                 return;
             }
-            let result = download(&url, timeout_secs);
+            let result = download(&url, timeout_secs, referer.as_deref());
             if let Ok(bytes) = &result {
                 cache::write_tile(source_dir, key.z, key.x, key.y, bytes);
             }
@@ -82,12 +96,15 @@ impl TileLoader {
     }
 }
 
-fn download(url: &str, timeout_secs: u64) -> Result<Vec<u8>, String> {
-    let resp = ureq::get(url)
+fn download(url: &str, timeout_secs: u64, referer: Option<&str>) -> Result<Vec<u8>, String> {
+    let mut req = ureq::get(url)
         .set("User-Agent", USER_AGENT)
-        .timeout(std::time::Duration::from_secs(timeout_secs.max(1)))
-        .call()
-        .map_err(|e| format!("{e}"))?;
+        .set("Accept", "image/png,image/*;q=0.8,*/*;q=0.5")
+        .timeout(std::time::Duration::from_secs(timeout_secs.max(1)));
+    if let Some(r) = referer {
+        req = req.set("Referer", r);
+    }
+    let resp = req.call().map_err(|e| format!("{e}"))?;
     let mut buf = Vec::new();
     resp.into_reader()
         .take(8 * 1024 * 1024)

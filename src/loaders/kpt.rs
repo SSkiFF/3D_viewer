@@ -84,19 +84,24 @@ struct KptObject {
 /// Тег записи -> слой КПТ.
 fn layer_of_tag(tag: &str) -> Option<KptLayer> {
     let t = tag.to_ascii_lowercase();
-    if t.contains("land_record") || t == "parcel" {
+    // Порядок важен: `object_under_construction_records` содержит подстроку
+    // `construction_record`, а `cadastral_block` — подстроку `boundar`-подобных
+    // контейнеров. Сначала проверяем самые специфичные теги.
+    if t.contains("object_under_construction") {
+        Some(KptLayer::Oun)
+    } else if t.contains("land_record") || t == "parcel" {
         Some(KptLayer::Parcel)
-    } else if t.contains("build_record") || t == "building" {
+    } else if t.contains("build_record") || t == "building" || t.contains("buildings") {
         Some(KptLayer::Building)
     } else if t.contains("construction_record") || t == "construction" {
         Some(KptLayer::Construction)
-    } else if t.contains("object_under_construction") {
-        Some(KptLayer::Oun)
     } else if t.contains("cadastral_block") || t.contains("quarter") {
         Some(KptLayer::Quarter)
-    } else if t.contains("municipal_boundary")
-        || t.contains("zone")
+    } else if t.contains("zones_and_territories")
+        || t.contains("municipal_boundar")
+        || t.contains("inhabited_locality_boundar")
         || t.contains("boundar")
+        || t.contains("zone")
         || t.contains("territory")
     {
         Some(KptLayer::Boundary)
@@ -377,6 +382,44 @@ pub fn load_kpt_ctx_off(
     layers[label_layer as usize].count = cloud.texts.len();
     cloud.cad_layers = layers;
     cloud.recalc_bounds();
+    // КПТ плоский: габариты считаем по линиям/подписям, Z строго конечный (0),
+    // иначе в свойствах получаем Min/Max Z = inf/NaN.
+    {
+        let mut bmin = [f32::INFINITY; 3];
+        let mut bmax = [f32::NEG_INFINITY; 3];
+        for l in &cloud.lines {
+            for p in [l.start, l.end] {
+                for a in 0..2 {
+                    if p[a].is_finite() {
+                        bmin[a] = bmin[a].min(p[a]);
+                        bmax[a] = bmax[a].max(p[a]);
+                    }
+                }
+            }
+        }
+        for t in &cloud.texts {
+            for a in 0..2 {
+                let v = t.position[a];
+                if v.is_finite() {
+                    bmin[a] = bmin[a].min(v);
+                    bmax[a] = bmax[a].max(v);
+                }
+            }
+        }
+        for a in 0..2 {
+            if !bmin[a].is_finite() || !bmax[a].is_finite() {
+                bmin[a] = 0.0;
+                bmax[a] = 0.0;
+            }
+            if bmax[a] < bmin[a] {
+                bmax[a] = bmin[a];
+            }
+        }
+        bmin[2] = 0.0;
+        bmax[2] = 0.0;
+        cloud.bounds_min = glam::Vec3::from(bmin);
+        cloud.bounds_max = glam::Vec3::from(bmax);
+    }
     if let Some(c) = &ctx {
         c.tick(100);
     }

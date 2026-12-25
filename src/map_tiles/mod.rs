@@ -177,23 +177,18 @@ impl PkkLayer {
         }
     }
 
-    /// Сервис ArcGIS ПКК (EPSG:102100) и каталог дискового кэша.
-    pub fn service(self) -> &'static str {
+    /// Идентификатор слоя на портале НСПД (nspd.gov.ru).
+    pub fn nspd_id(self) -> u32 {
         match self {
-            PkkLayer::Parcels => "PKKBase/Parcels/MapServer",
-            PkkLayer::Buildings => "PKKBase/Buildings/MapServer",
-            PkkLayer::Quarters => "PKKBase/Quarters/MapServer",
-            PkkLayer::Borders => "PKKBase/Boundaries/MapServer",
+            PkkLayer::Parcels => 36048,
+            PkkLayer::Buildings => 36049,
+            PkkLayer::Quarters => 36071,
+            PkkLayer::Borders => 36940,
         }
     }
 
     pub fn dir(self) -> &'static str {
-        match self {
-            PkkLayer::Parcels => "pkk_parcels",
-            PkkLayer::Buildings => "pkk_buildings",
-            PkkLayer::Quarters => "pkk_quarters",
-            PkkLayer::Borders => "pkk_borders",
-        }
+        nspd_dir(self.nspd_id())
     }
 }
 
@@ -279,12 +274,16 @@ pub struct MapState {
     /// Прозрачный оверлей ПКК Росреестра поверх подложки.
     pub pkk: bool,
     pub pkk_layer: PkkLayer,
+    /// Текущий ID слоя НСПД (может быть введён вручную).
+    pub pkk_layer_id: u32,
     pub pkk_opacity: f32,
     pub pkk_textures: HashMap<TileKey, TextureHandle>,
     pub pkk_loaded: HashSet<TileKey>,
     pub pkk_pending: HashSet<TileKey>,
     pub pkk_failed: HashSet<TileKey>,
     pub pkk_error: Option<String>,
+    /// Ожидание клика по 3D-сцене, чтобы заполнить точку поиска тайлов.
+    pub pt_pick: bool,
     /// Область загрузки подложки и формат ручного ввода координаты.
     pub area_mode: AreaMode,
     pub coord_format: CoordFormat,
@@ -344,12 +343,14 @@ impl MapState {
             gpu_epoch: 1,
             pkk: false,
             pkk_layer: PkkLayer::Parcels,
+            pkk_layer_id: PkkLayer::Parcels.nspd_id(),
             pkk_opacity: 0.75,
             pkk_textures: HashMap::new(),
             pkk_loaded: HashSet::new(),
             pkk_pending: HashSet::new(),
             pkk_failed: HashSet::new(),
             pkk_error: None,
+            pt_pick: false,
             area_mode: AreaMode::Scene,
             coord_format: CoordFormat::Msk,
             coord_x: 0.0,
@@ -529,16 +530,26 @@ pub const PKK_SRC: u8 = 200;
 /// Ключ-источник тайлов отдельных подложек сцены (0..63 — id).
 pub const INSTANCE_SRC: u8 = 64;
 
-/// URL прозрачного тайла ПКК: ArcGIS Export, EPSG:102100 (Web Mercator), PNG32.
-pub fn pkk_tile_url(layer: PkkLayer, z: u8, x: u32, y: u32) -> String {
-    let (x0, y0, x1, y1) = tile_mercator_bounds(z, x, y);
+/// Каталог дискового кэша тайлов НСПД для слоя.
+pub fn nspd_dir(layer_id: u32) -> &'static str {
+    match layer_id {
+        36048 => "nspd_parcels",
+        36049 => "nspd_buildings",
+        36071 => "nspd_quarters",
+        36940 => "nspd_borders",
+        _ => "nspd_custom",
+    }
+}
+
+/// URL прозрачного тайла НСПД Росреестра: WMS 1.3.0, EPSG:3857, PNG.
+///
+/// `BBOX` передаётся в порядке min_x, min_y, max_x, max_y (метры EPSG:3857).
+/// Без заголовка `Referer: https://nspd.gov.ru/map` сервер отклоняет запрос.
+pub fn nspd_tile_url(layer_id: u32, z: u8, x: u32, y: u32) -> String {
+    let (min_x, min_y, max_x, max_y) = tile_mercator_bounds(z, x, y);
     format!(
-        "https://pkk.rosreestr.ru/arcgis/rest/services/{}/export?bbox={:.3},{:.3},{:.3},{:.3}         &bboxSR=102100&imageSR=102100&size=256,256&format=png32&transparent=true&f=image",
-        layer.service(),
-        x0,
-        y0,
-        x1,
-        y1
+        "https://nspd.gov.ru/api/aeggis/v3/{}/wms?REQUEST=GetMap&SERVICE=WMS&VERSION=1.3.0&FORMAT=image/png&TRANSPARENT=true&CRS=EPSG:3857&STYLES=&WIDTH=256&HEIGHT=256&BBOX={:.3},{:.3},{:.3},{:.3}",
+        layer_id, min_x, min_y, max_x, max_y
     )
 }
 

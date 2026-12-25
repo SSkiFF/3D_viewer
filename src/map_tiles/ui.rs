@@ -5,7 +5,7 @@ use glam::Mat4;
 use crate::app::App;
 use crate::map_tiles::loader::TileKey;
 use crate::map_tiles::{
-    cache, crs, pkk_tile_url, tile_mercator_bounds, AreaMode, CoordFormat, CrsKind, MapInstance,
+    cache, crs, nspd_dir, nspd_tile_url, tile_mercator_bounds, AreaMode, CoordFormat, CrsKind, MapInstance,
     MapSource, PkkLayer, TileMercator, INSTANCE_SRC, PKK_SRC,
 };
 
@@ -73,8 +73,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.horizontal_wrapped(|ui| {
                 let mut pkk = map.pkk;
                 if ui
-                    .checkbox(&mut pkk, "Слой Росреестра (ПКК)")
-                    .on_hover_text("Прозрачный оверлей ПКК поверх подложки (ArcGIS, png32)")
+                    .checkbox(&mut pkk, "Слой НСПД Росреестр")
+                    .on_hover_text("Прозрачный WMS-оверлей портала НСПД (nspd.gov.ru, EPSG:3857)")
                     .changed()
                 {
                     map.pkk = pkk;
@@ -82,22 +82,41 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
                 ui.add_enabled_ui(map.pkk, |ui| {
                     for (label, layer) in PkkLayer::ALL {
-                        if ui.selectable_label(map.pkk_layer == layer, label).clicked()
-                            && map.pkk_layer != layer
+                        if ui.selectable_label(map.pkk_layer_id == layer.nspd_id(), label).clicked()
+                            && map.pkk_layer_id != layer.nspd_id()
                         {
                             map.pkk_layer = layer;
+                            map.pkk_layer_id = layer.nspd_id();
                             map.reset_pkk();
                         }
                     }
-                    ui.add(egui::Slider::new(&mut map.pkk_opacity, 0.1..=1.0).text("ПКК"));
+                    ui.add(egui::Slider::new(&mut map.pkk_opacity, 0.1..=1.0).text("НСПД"));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("ID слоя НСПД:");
+                        let mut id = map.pkk_layer_id;
+                        if ui
+                            .add(egui::DragValue::new(&mut id).speed(1.0).clamp_range(1..=9_999_999u32))
+                            .changed()
+                            && id != map.pkk_layer_id
+                        {
+                            map.pkk_layer_id = id;
+                            map.reset_pkk();
+                        }
+                        if ui.small_button("↺").on_hover_text("Сбросить к «Земельные участки» (36048)").clicked() {
+                            map.pkk_layer = PkkLayer::Parcels;
+                            map.pkk_layer_id = PkkLayer::Parcels.nspd_id();
+                            map.reset_pkk();
+                        }
+                    });
                 });
             });
             if let Some(err) = &map.pkk_error {
                 ui.label(
-                    egui::RichText::new(format!("⚠ ПКК недоступна: {err}"))
+                    egui::RichText::new(format!("⚠ НСПД недоступен (слой {}): {err}", map.pkk_layer_id))
                         .color(egui::Color32::from_rgb(240, 170, 90))
                         .small(),
                 );
+                ui.label(egui::RichText::new("Карта продолжает работать без оверлея. Проверьте интернет/ID слоя.").weak().small());
             }
             ui.add(egui::Slider::new(&mut map.opacity, 0.0..=1.0).text("Прозрачность"));
             ui.horizontal(|ui| {
@@ -122,7 +141,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
             }
             ui.separator();
-            ui.label(egui::RichText::new("Область загрузки подложки").strong());
+            ui.label(egui::RichText::new("Поиск и создание тайлов по точке").strong());
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut map.area_mode, AreaMode::Scene, "По облаку / чертежу");
                 ui.selectable_value(&mut map.area_mode, AreaMode::Coord, "По координате и радиусу");
@@ -159,11 +178,28 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
+                    let picking = map.pt_pick;
+                    let label = if picking { "🎯 Кликните по сцене..." } else { "🎯 Указать на сцене" };
+                    if ui
+                        .add_enabled(!picking, egui::Button::new(label))
+                        .on_hover_text("Заполнить координаты точки кликом по 3D-сцене")
+                        .clicked()
+                    {
+                        map.pt_pick = true;
+                        map.status = Some("Укажите точку кликом по 3D-сцене (Esc — отмена)".to_string());
+                        ctx.request_repaint();
+                    }
+                    if picking && ui.small_button("✕").clicked() {
+                        map.pt_pick = false;
+                        map.status = Some("Выбор точки отменён".to_string());
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Радиус, м:");
-                    ui.add(egui::DragValue::new(&mut map.radius_m).speed(5.0).max_decimals(0));
+                    ui.add(egui::DragValue::new(&mut map.radius_m).speed(5.0).max_decimals(0).clamp_range(20.0..=20000.0));
                     let can = map.source != MapSource::Off;
                     if ui
-                        .add_enabled(can, egui::Button::new("📥 Загрузить подложку"))
+                        .add_enabled(can, egui::Button::new("📥 Создать подложку"))
                         .on_hover_text(
                             "Добавить отдельную подложку в дерево сцены (по центру и радиусу)",
                         )
@@ -900,8 +936,8 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
 
     // --- Оверлей ПКК Росреестра поверх подложки ---
     if map.pkk && !wanted.is_empty() {
-        let layer = map.pkk_layer;
-        let pkk_src = PKK_SRC + layer.id();
+        let layer_id = map.pkk_layer_id;
+        let pkk_src = PKK_SRC;
         let mut req = 0usize;
         for key in &wanted {
             let pk = TileKey { src: pkk_src, z: key.z, x: key.x, y: key.y };
@@ -916,12 +952,13 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
                 break;
             }
             map.pkk_pending.insert(pk);
-            map.loader.request_timeout(
+            map.loader.request_referer(
                 pk,
-                pkk_tile_url(layer, pk.z, pk.x, pk.y),
-                layer.dir(),
+                nspd_tile_url(layer_id, pk.z, pk.x, pk.y),
+                nspd_dir(layer_id),
                 ctx.clone(),
                 5,
+                Some("https://nspd.gov.ru/map".to_string()),
             );
             req += 1;
         }
