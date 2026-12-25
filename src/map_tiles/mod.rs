@@ -710,6 +710,15 @@ pub fn nspd_candidates(template: &str, layer_id: u32, z: u8, x: u32, y: u32) -> 
         out.push(format!(
             "https://nspd.gov.ru/api/geoportal/v2/tiles/{layer_id}/{z}/{x}/{y}"
         ));
+        // Вариант в градусах: часть WMS-сервисов публикует только EPSG:4326
+        // (в WMS 1.1.1 порядок осей — долгота, широта).
+        {
+            let (lat0, lon0) = crs::mercator_to_lonlat(min_x, min_y);
+            let (lat1, lon1) = crs::mercator_to_lonlat(max_x, max_y);
+            out.push(format!(
+                "https://nspd.gov.ru/api/aeggis/v3/{layer_id}/wms?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&FORMAT=image/png&TRANSPARENT=true&LAYERS={layer_id}&STYLES=&SRS=EPSG:4326&WIDTH=256&HEIGHT=256&BBOX={lon0:.7},{lat0:.7},{lon1:.7},{lat1:.7}"
+            ));
+        }
         // Последний резерв — растровые тайлы ПКК (ArcGIS) для участков.
         if layer_id == 36048 {
             out.push(format!(
