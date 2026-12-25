@@ -179,7 +179,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 ui.collapsing("Что ответил НСПД", |ui| {
                     ui.add(
                         egui::Label::new(egui::RichText::new(err.as_str()).small().monospace())
-                            .wrap(true)
+                            .wrap()
                             .selectable(true),
                     );
                     ui.horizontal(|ui| {
@@ -209,7 +209,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     let short: String = last.chars().take(70).collect();
                     ui.add(
                         egui::Label::new(egui::RichText::new(short).weak().small())
-                            .truncate(true),
+                            .truncate(),
                     )
                     .on_hover_text(last);
                 }
