@@ -1,0 +1,69 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [ ios ]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build IPA on iOS
+    runs-on: macos-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Rust toolchain (aarch64-apple-ios)
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-apple-ios
+
+    - name: Cache Rust (cargo + target)
+      uses: Swatinem/rust-cache@v2
+      with:
+        key: ios-aarch64
+
+    - name: Install xcodegen
+      run: brew install xcodegen
+
+    - name: Build Rust static library (aarch64-apple-ios)
+      run: cargo build --release --target aarch64-apple-ios --lib
+
+    - name: Verify static library
+      run: |
+        ls -lh target/aarch64-apple-ios/release/libviewer_3d.a
+        nm -gU target/aarch64-apple-ios/release/libviewer_3d.a | grep -i start_ios_app || true
+
+    - name: Generate Xcode project
+      run: xcodegen generate --spec ios_app/project.yml
+
+    - name: Build iOS app (unsigned)
+      run: |
+        xcodebuild -project ios_app/3DViewer.xcodeproj \
+          -scheme 3DViewer \
+          -sdk iphoneos \
+          -configuration Release \
+          CODE_SIGN_IDENTITY="" \
+          CODE_SIGNING_REQUIRED=NO \
+          CODE_SIGNING_ALLOWED=NO \
+          CONFIGURATION_BUILD_DIR=build/ios \
+          build
+
+    - name: Package unsigned IPA
+      run: |
+        rm -rf Payload 3D-Point-Cloud-Viewer-iOS.ipa
+        mkdir -p Payload
+        cp -R build/ios/3DViewer.app Payload/3DViewer.app
+        zip -r 3D-Point-Cloud-Viewer-iOS.ipa Payload
+        ls -lh 3D-Point-Cloud-Viewer-iOS.ipa
+
+    - name: Upload Artifact (3D-Point-Cloud-Viewer-iOS.ipa)
+      uses: actions/upload-artifact@v4
+      with:
+        name: viewer_3d-ios-ipa
+        path: 3D-Point-Cloud-Viewer-iOS.ipa
+        retention-days: 30
+        if-no-files-found: error

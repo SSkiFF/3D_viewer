@@ -225,7 +225,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
                 } else if ui.button("🔍 Автопоиск по всем дискам").clicked() {
                     start_search(&mut st);
                 }
-                #[cfg(not(target_os = "android"))]
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if ui.button("Системный диалог...").clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("Cloud/CAD", SUPPORTED_ALL).pick_file() {
                         picked = Some(p);
@@ -409,11 +409,11 @@ fn fmt_size(bytes: u64) -> String {
     else { format!("{} Б", bytes) }
 }
 fn initial_dir() -> PathBuf {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         return crate::platform_io::android_download_dir();
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         for cand in [
             std::env::var_os("USERPROFILE").map(PathBuf::from),
@@ -429,6 +429,13 @@ fn initial_dir() -> PathBuf {
 
 fn quick_roots() -> Vec<(String, PathBuf)> {
     let mut roots = Vec::new();
+    // iOS: локальные диски недоступны — только папка Documents приложения.
+    #[cfg(target_os = "ios")]
+    {
+        let d = crate::platform_io::android_download_dir();
+        if d.is_dir() { roots.push(("📄 Документы".to_string(), d)); }
+        return roots;
+    }
     #[cfg(target_os = "android")]
     {
         let mut seen: Vec<PathBuf> = Vec::new();
@@ -450,7 +457,7 @@ fn quick_roots() -> Vec<(String, PathBuf)> {
             }
         }
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         for letter in b'A'..=b'Z' {
             let p = PathBuf::from(format!("{}:\\", letter as char));

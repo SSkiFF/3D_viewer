@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Clone, Debug)]
 pub struct FileDialog {
     filters: Vec<(String, Vec<String>)>,
@@ -13,7 +13,7 @@ pub struct FileDialog {
     dir: Option<PathBuf>,
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl FileDialog {
     pub fn new() -> Self { Self { filters: Vec::new(), file_name: None, dir: None } }
     pub fn add_filter(mut self, name: impl Into<String>, exts: &[&str]) -> Self {
@@ -40,7 +40,7 @@ impl FileDialog {
 /// На Android без JNI-контекста нативный диалог показать нельзя; вместо этого
 /// используем папку загрузок («Загрузки» телефона): туда кладут исходники и туда
 /// же сохраняются результаты. Для чтения берём самый свежий подходящий файл.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 #[derive(Clone, Debug)]
 pub struct FileDialog {
     filters: Vec<(String, Vec<String>)>,
@@ -48,7 +48,7 @@ pub struct FileDialog {
     dir: Option<PathBuf>,
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 impl FileDialog {
     pub fn new() -> Self { Self { filters: Vec::new(), file_name: None, dir: None } }
     pub fn add_filter(mut self, name: impl Into<String>, exts: &[&str]) -> Self {
@@ -61,7 +61,7 @@ impl FileDialog {
     pub fn pick_file(self) -> Option<PathBuf> { android_pick(&self, false) }
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn android_base_dir(dlg: &FileDialog) -> PathBuf {
     if let Some(d) = &dlg.dir {
         if d.is_dir() { return d.clone(); }
@@ -69,7 +69,7 @@ fn android_base_dir(dlg: &FileDialog) -> PathBuf {
     android_download_dir()
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn android_pick(dlg: &FileDialog, save: bool) -> Option<PathBuf> {
     let base = android_base_dir(dlg);
     if save {
@@ -92,23 +92,39 @@ fn android_pick(dlg: &FileDialog, save: bool) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn android_download_dir() -> PathBuf {
-    for cand in ["/sdcard/Download", "/storage/emulated/0/Download", "/sdcard"] {
-        let p = PathBuf::from(cand);
-        if p.is_dir() { return p; }
+    // iOS: песочница приложения — папка Documents (видна в приложении «Файлы»).
+    #[cfg(target_os = "ios")]
+    {
+        if let Some(d) = dirs::document_dir() {
+            if d.is_dir() { return d; }
+        }
+        if let Some(h) = dirs::home_dir() {
+            let docs = h.join("Documents");
+            let _ = std::fs::create_dir_all(&docs);
+            return docs;
+        }
+        return std::env::temp_dir();
     }
-    std::env::temp_dir()
+    #[cfg(target_os = "android")]
+    {
+        for cand in ["/sdcard/Download", "/storage/emulated/0/Download", "/sdcard"] {
+            let p = PathBuf::from(cand);
+            if p.is_dir() { return p; }
+        }
+        std::env::temp_dir()
+    }
 }
 
 /// Диалог ошибки (на Android — просто пишем в лог, без нативного окна).
 pub fn show_error(title: &str, msg: &str) {
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error)
             .set_title(title).set_description(msg).show();
     }
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = title;
         eprintln!("{}: {}", title, msg);

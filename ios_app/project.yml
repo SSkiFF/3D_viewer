@@ -1,0 +1,71 @@
+# Спецификация XcodeGen: генерирует ios_app/3DViewer.xcodeproj
+# Цель связывается с Rust-библиотекой target/aarch64-apple-ios/release/libviewer_3d.a
+name: 3DViewer
+
+options:
+  bundleIdPrefix: com.sskiff
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    ENABLE_BITCODE: NO
+    ONLY_ACTIVE_ARCH: NO
+    CLANG_ENABLE_MODULES: YES
+
+targets:
+  3DViewer:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: main.m
+    settings:
+      base:
+        PRODUCT_NAME: 3DViewer
+        PRODUCT_BUNDLE_IDENTIFIER: com.sskiff.viewer3d
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_IDENTITY: ""
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGNING_ALLOWED: NO
+        ENABLE_BITCODE: NO
+        # Rust-библиотека: $(SRCROOT) = <repo>/ios_app
+        LIBRARY_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/../target/aarch64-apple-ios/release
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -lviewer_3d
+          - -ObjC
+    dependencies:
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreFoundation.framework
+      - sdk: CoreText.framework
+      - sdk: QuartzCore.framework
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: CoreVideo.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreMotion.framework
+      - sdk: AVFoundation.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: WebKit.framework
+      - sdk: IOKit.framework
+
+schemes:
+  3DViewer:
+    build:
+      targets:
+        3DViewer: all
+    run:
+      config: Release
+    archive:
+      config: Release

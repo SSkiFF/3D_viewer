@@ -22,7 +22,7 @@ const GRID: f32 = 24.0;
 /// Экранный радиус выбора точки облака, пиксели.
 const PICK_RADIUS_PX: f32 = 12.0;
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 #[derive(Default)]
 struct TouchTracker {
     points: Vec<(u64, (f64, f64))>,
@@ -30,7 +30,7 @@ struct TouchTracker {
 }
 
 pub struct State {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     android_first_resume: Option<std::time::Instant>,
     paused: bool,
     resume_frames: u32,
@@ -62,7 +62,7 @@ pub struct State {
     select_lmb_frame_drag: bool,
     last_select_redraw: Instant,
     georef_press: Option<(f64, f64)>,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     touch: TouchTracker,
 }
 
@@ -110,7 +110,7 @@ impl State {
         Self::base()
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub fn new_mobile() -> Self {
         Self::base()
     }
@@ -161,7 +161,7 @@ impl State {
         #[cfg(target_os = "windows")]
         apply_windows_icon(&window);
 
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             // Автоматическое масштабирование интерфейса под экран смартфона/планшета:
             // размеры egui задаются в логических точках (dp), поэтому подгоняем
@@ -187,7 +187,7 @@ impl State {
         self.window = Some(window);
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     fn handle_touch(&mut self, touch: &winit::event::Touch, egui_wants: bool) {
         use winit::event::TouchPhase;
         let pos = (touch.location.x, touch.location.y);
@@ -675,7 +675,7 @@ impl ApplicationHandler for State {
         let egui_wants = self.egui_context.wants_pointer_input();
         let (ww, wh) = { let s = self.win().inner_size(); (s.width as f32, s.height as f32) };
 
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         if let WindowEvent::Touch(touch) = &event {
             self.handle_touch(touch, egui_wants);
             self.win().request_redraw();
@@ -1432,6 +1432,15 @@ pub fn run_desktop() -> anyhow::Result<()> {
     let mut state = State::new_desktop();
     event_loop.run_app(&mut state)?;
     Ok(())
+}
+
+/// Точка входа iOS: вызывается из `ios_app/main.m` на главном потоке UIKit.
+/// Тот же мобильный интерфейс, что и на Android (safe area, тач-курсор, ViewCube).
+#[cfg(target_os = "ios")]
+pub fn run_ios() {
+    let event_loop = EventLoop::new().expect("event loop");
+    let mut state = State::new_mobile();
+    let _ = event_loop.run_app(&mut state);
 }
 
 /// Точка входа Android: вызывается android-activity на отдельном главном потоке.

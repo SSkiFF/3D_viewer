@@ -28,3 +28,11 @@ pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_native::store_app(app.clone());
     runner::run_mobile(app);
 }
+
+/// Точка входа iOS: экспортируется как `start_ios_app()` и вызывается из
+/// `ios_app/main.m` (Objective-C/C) на главном потоке после запуска UIKit.
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn start_ios_app() {
+    runner::run_ios();
+}

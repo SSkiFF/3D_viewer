@@ -38,6 +38,14 @@ pub fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
     let _ = ANDROID_APP.set(app);
 }
 
+/// Минимальные отступы iOS: статус-бар/вырез сверху, домашний индикатор снизу.
+#[cfg(target_os = "ios")]
+const IOS_MIN_TOP: f32 = 44.0;
+#[cfg(target_os = "ios")]
+const IOS_MIN_BOTTOM: f32 = 30.0;
+#[cfg(target_os = "ios")]
+const IOS_MIN_SIDE: f32 = 12.0;
+
 /// Текущие безопасные отступы экрана.
 ///
 /// На Android запрашивает системные insets (SystemBars + DisplayCutout) и гарантирует
@@ -47,7 +55,7 @@ pub fn screen_insets(ctx: &egui::Context) -> ScreenInsets {
     if !is_mobile(ctx) {
         return ScreenInsets::default();
     }
-    if !cfg!(target_os = "android") {
+    if !cfg!(any(target_os = "android", target_os = "ios")) {
         return ScreenInsets::default();
     }
     #[cfg(target_os = "android")]
@@ -85,7 +93,12 @@ pub fn screen_insets(ctx: &egui::Context) -> ScreenInsets {
         if ins.right > 0.0 { ins.right = ins.right.max(ANDROID_MIN_SIDE); }
         return ins;
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        // Safe Area iOS: вырез/статус-бар сверху и домашний индикатор снизу.
+        ScreenInsets { left: IOS_MIN_SIDE, top: IOS_MIN_TOP, right: IOS_MIN_SIDE, bottom: IOS_MIN_BOTTOM }
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         ScreenInsets::default()
     }
@@ -106,9 +119,9 @@ pub fn window_safe_rect(ctx: &egui::Context) -> egui::Rect {
     }
 }
 
-/// Определяет мобильный режим: Android всегда или узкий экран.
+/// Определяет мобильный режим: Android/iOS всегда или узкий экран.
 pub fn is_mobile(ctx: &egui::Context) -> bool {
-    if cfg!(target_os = "android") { return true; }
+    if cfg!(any(target_os = "android", target_os = "ios")) { return true; }
     ctx.screen_rect().width() < MOBILE_WIDTH
 }
 
@@ -123,7 +136,7 @@ pub fn apply_mobile_scale(ctx: &egui::Context) {
     // На Android подгоняем масштаб по короткой стороне (примерно 400 dp),
     // на десктопе с узким окном — компактный масштаб 0.82, чтобы кнопки
     // не наползали друг на друга и не вылезали за края экрана.
-    let zoom = if cfg!(target_os = "android") {
+    let zoom = if cfg!(any(target_os = "android", target_os = "ios")) {
         // Держим логическую ширину в портрете ~360–420 dp, без раздувания.
         (short / 390.0).clamp(0.55, 1.25)
     } else {

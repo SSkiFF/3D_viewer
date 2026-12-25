@@ -421,7 +421,7 @@ impl App {
             selected_cad_lines: Vec::new(),
             selected_cad_texts: Vec::new(),
             task_seq: 0,
-            is_mobile: cfg!(target_os = "android"),
+            is_mobile: cfg!(any(target_os = "android", target_os = "ios")),
             mobile_layers_open: false,
             mobile_props_open: false,
             cleanup_rx: None,
