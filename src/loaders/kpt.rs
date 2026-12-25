@@ -70,7 +70,7 @@ impl KptLayer {
 
 /// Контур объекта: внешний (`hole == false`) или вырез.
 struct Ring {
-    /// x — Север (Northing), y — Восток (Easting), z — отметка (NaN если нет).
+    /// x — Север (Northing), y — Восток (Easting), z — отметка (0.0 если нет).
     pts: Vec<[f64; 3]>,
     hole: bool,
 }
@@ -82,38 +82,69 @@ struct KptObject {
     rings: Vec<Ring>,
 }
 
-/// Тег записи -> слой КПТ.
+/// Тег записи -> слой КПТ. Сравниваем локальное имя (без префикса) целиком:
+/// подстрочные эвристики ошибочно уводили все записи в «Границы».
 fn layer_of_tag(tag: &str) -> Option<KptLayer> {
-    let t = tag.to_ascii_lowercase();
-    // Порядок важен: `object_under_construction_records` содержит подстроку
-    // `construction_record`, а `cadastral_block` — подстроку `boundar`-подобных
-    // контейнеров. Сначала проверяем самые специфичные теги.
-    if t.contains("object_under_construction") {
-        Some(KptLayer::Oun)
-    } else if t.contains("land_record") || t == "parcel" {
-        Some(KptLayer::Parcel)
-    } else if t.contains("build_record") || t == "building" || t.contains("buildings") {
-        Some(KptLayer::Building)
-    } else if t.contains("construction_record") || t == "construction" {
-        Some(KptLayer::Construction)
-    } else if t.contains("cadastral_block") || t.contains("quarter") {
-        Some(KptLayer::Quarter)
-    } else if t.contains("zones_and_territories")
-        || t.contains("municipal_boundar")
-        || t.contains("inhabited_locality_boundar")
-        || t.contains("boundar")
-        || t.contains("zone")
-        || t.contains("territory")
-    {
-        Some(KptLayer::Boundary)
-    } else {
-        None
+    let t = tag.rsplit(':').next().unwrap_or(tag).to_ascii_lowercase();
+    match t.as_str() {
+        "land_record" | "parcel" => Some(KptLayer::Parcel),
+        "build_record" | "building" => Some(KptLayer::Building),
+        "construction_record" | "construction" => Some(KptLayer::Construction),
+        "object_under_construction_record" | "object_under_construction" => Some(KptLayer::Oun),
+        "cadastral_block" => Some(KptLayer::Quarter),
+        "zones_and_territories_record" | "municipal_boundary" | "inhabited_locality_boundary" => {
+            Some(KptLayer::Boundary)
+        }
+        _ => None,
+    }
+}
+
+/// Ближайший предок-запись: слой + узел записи (для кадастрового номера).
+///
+/// Между записью (`land_record`) и координатой (`ordinate`) стоит десяток
+/// промежуточных тегов (`contours_location -> contours -> contour ->
+/// entity_spatial -> spatials_elements -> spatial_element -> ordinates`),
+/// поэтому слой определяем подъёмом по всем предкам.
+fn record_of<'a, 'i>(node: Node<'a, 'i>) -> Option<(KptLayer, Node<'a, 'i>)> {
+    for a in node.ancestors().filter(|a| a.is_element()) {
+        if let Some(layer) = layer_of_tag(a.tag_name().name()) {
+            return Some((layer, a));
+        }
+    }
+    None
+}
+
+/// Узел-контейнер координат (лист дерева, внутри уже нет таких же узлов).
+fn is_unit_node(n: &Node) -> bool {
+    const UNIT_TAGS: [&str; 3] = ["contour", "spelement_unit", "spatial_element"];
+    n.is_element() && UNIT_TAGS.contains(&n.tag_name().name())
+}
+
+/// Слот объекта (записи) в списке `objects`, заводит новый при первом контуре.
+fn object_slot(
+    layer: KptLayer,
+    record: Node,
+    objects: &mut Vec<KptObject>,
+    index: &mut Vec<(roxmltree::NodeId, usize)>,
+) -> usize {
+    let rid = record.id();
+    match index.iter().position(|(id, _)| *id == rid) {
+        Some(i) => i,
+        None => {
+            objects.push(KptObject { layer, cad_number: number_of(&record), rings: Vec::new() });
+            index.push((rid, objects.len() - 1));
+            objects.len() - 1
+        }
     }
 }
 
 fn number_of(node: &Node) -> String {
     // cad_number / cadastral_number / number_record — в тексте или атрибуте.
-    if let Some(v) = node.attribute("cad_number").or_else(|| node.attribute("cadastral_number")) {
+    if let Some(v) = node
+        .attribute("cad_number")
+        .or_else(|| node.attribute("cadastral_number"))
+        .or_else(|| node.attribute("reg_numb_border"))
+    {
         let v = v.trim();
         if !v.is_empty() {
             return v.to_string();
@@ -121,7 +152,7 @@ fn number_of(node: &Node) -> String {
     }
     for n in node.descendants().filter(|n| n.is_element()) {
         let t = n.tag_name().name();
-        if t == "cad_number" || t == "cadastral_number" || t == "number_record" {
+        if matches!(t, "cad_number" | "cadastral_number" | "number_record" | "reg_numb_border") {
             if let Some(text) = n.text() {
                 let text = text.trim();
                 if !text.is_empty() {
@@ -146,67 +177,8 @@ fn ordinate(node: &Node) -> Option<[f64; 3]> {
     }
     let x = x.filter(|v| v.is_finite())?;
     let y = y.filter(|v| v.is_finite())?;
-    // Отметки Z в КПТ обычно нет: помечаем NaN, ниже подставим cloud_min_z или 0.0.
-    Some([x, y, z.filter(|v| v.is_finite()).unwrap_or(f64::NAN)])
-}
-
-/// Все замкнутые контуры одной записи (с учётом внутренних вырезов).
-fn rings_of(record: &Node) -> Vec<Ring> {
-    // Ветки КПТ: contours_location -> contours -> contour ->
-    // entity_spatial -> spatials_elements -> spatial_element -> ordinates, а также
-    // entity_spatial -> spatial_element -> spelement_unit -> ordinate.
-    let by_name = |name: &'static str| -> Vec<Node> {
-        record
-            .descendants()
-            .filter(|n| n.is_element() && n.tag_name().name() == name)
-            .collect()
-    };
-    let mut units = by_name("contour");
-    if units.is_empty() {
-        units = by_name("spelement_unit");
-    }
-    if units.is_empty() {
-        units = by_name("spatial_element");
-    }
-    let mut out = Vec::new();
-    for unit in units {
-        let mut pts: Vec<[f64; 3]> = unit
-            .descendants()
-            .filter(|n| n.is_element() && n.tag_name().name() == "ordinate")
-            .filter_map(|n| ordinate(&n))
-            .collect();
-        if pts.len() < 3 {
-            continue;
-        }
-        // Замыкаем контур.
-        if pts.first() != pts.last() {
-            let first = pts[0];
-            pts.push(first);
-        }
-        // topology = 2 — внутренний контур (дырка).
-        let hole = unit
-            .descendants()
-            .filter(|n| n.is_element() && n.tag_name().name() == "topology")
-            .filter_map(|n| n.text())
-            .any(|t| t.trim() == "2");
-        out.push(Ring { pts, hole });
-    }
-    if out.is_empty() {
-        // Резерв: нестандартная вложенность — берём все ordinate записи подряд.
-        let mut pts: Vec<[f64; 3]> = record
-            .descendants()
-            .filter(|n| n.is_element() && n.tag_name().name() == "ordinate")
-            .filter_map(|n| ordinate(&n))
-            .collect();
-        if pts.len() >= 3 {
-            if pts.first() != pts.last() {
-                let first = pts[0];
-                pts.push(first);
-            }
-            out.push(Ring { pts, hole: false });
-        }
-    }
-    out
+    // Отметки Z в КПТ обычно нет: строго 0.0, иначе в свойствах будет inf/NaN.
+    Some([x, y, z.filter(|v| v.is_finite()).unwrap_or(0.0)])
 }
 
 /// Достаёт текст XML из файла или из zip-архива.
@@ -323,27 +295,54 @@ pub fn load_kpt_ctx_off(
     }
     let doc = Document::parse(&text).map_err(|e| anyhow::anyhow!("XML КПТ: {e}"))?;
 
-    // 1. Записи объектов по слоям.
+    // 1. Контуры по слоям: слой берём у ближайшего предка-записи, а не у самого
+    //    узла с координатами. Каждый <contour>/<spatial_element> — своя полилиния,
+    //    замкнутая только если первая и последняя точки совпадают.
+    let units: Vec<Node> = doc
+        .descendants()
+        .filter(|n| is_unit_node(n))
+        .filter(|n| !n.descendants().any(|d| is_unit_node(&d)))
+        .collect();
     let mut objects: Vec<KptObject> = Vec::new();
-    for node in doc.descendants().filter(|n| n.is_element()) {
-        let Some(layer) = layer_of_tag(node.tag_name().name()) else { continue };
-        // Обрабатываем только записи верхнего уровня (без вложенных записей).
-        if node
+    let mut index: Vec<(roxmltree::NodeId, usize)> = Vec::new();
+    for unit in &units {
+        let pts: Vec<[f64; 3]> = unit
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "ordinate")
+            .filter_map(|n| ordinate(&n))
+            .collect();
+        if pts.len() < 2 {
+            continue;
+        }
+        // topology = 2 — внутренний контур (дырка); тег лежит в ближайшем <contour>.
+        let scope = unit
             .ancestors()
-            .skip(1)
-            .any(|a| a.is_element() && layer_of_tag(a.tag_name().name()).is_some())
+            .filter(|a| a.is_element() && a.tag_name().name() == "contour")
+            .next()
+            .unwrap_or(*unit);
+        let hole = scope
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "topology")
+            .filter_map(|n| n.text())
+            .any(|t| t.trim() == "2");
+        let (layer, record) = record_of(*unit).unwrap_or((KptLayer::Boundary, *unit));
+        let slot = object_slot(layer, record, &mut objects, &mut index);
+        objects[slot].rings.push(Ring { pts, hole });
+    }
+    if units.is_empty() {
+        // Резерв: нестандартная вложенность — группируем все <ordinate> по записи.
+        for node in doc
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "ordinate")
         {
-            continue;
+            let Some(p) = ordinate(&node) else { continue };
+            let (layer, record) = record_of(node).unwrap_or((KptLayer::Boundary, node));
+            let slot = object_slot(layer, record, &mut objects, &mut index);
+            match objects[slot].rings.last_mut() {
+                Some(r) => r.pts.push(p),
+                None => objects[slot].rings.push(Ring { pts: vec![p], hole: false }),
+            }
         }
-        let rings = rings_of(&node);
-        if rings.is_empty() {
-            continue;
-        }
-        objects.push(KptObject {
-            layer,
-            cad_number: number_of(&node),
-            rings,
-        });
     }
     if objects.is_empty() {
         anyhow::bail!("В КПТ не найдено контуров");

@@ -994,7 +994,12 @@ impl RenderState {
             if let Some((b, c)) = &self.overlay_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
                         for (ci, cl) in self.cloud_lines.iter().enumerate() {
                 if !visible.get(ci).copied().unwrap_or(true) { continue; }
-                if let Some((b, c)) = cl { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
+                if let Some((b, c)) = cl {
+                    rp.set_vertex_buffer(0, b.slice(..));
+                    rp.draw(0..2, 0..*c);
+                    // CAD-сцены состоят из линий: без этого «Показано: 0».
+                    shown += (*c as u64) / 2;
+                }
             }
             if let Some((b, c)) = &self.measure_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }
             if let Some((b, c)) = &self.section_line { rp.set_vertex_buffer(0, b.slice(..)); rp.draw(0..2, 0..*c); }

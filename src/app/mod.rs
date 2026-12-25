@@ -1183,10 +1183,10 @@ impl App {
             // Якорь сцены обязан быть конечным: inf/NaN ломает f32-вершины и wgpu.
             Some(o) if o.is_finite() => o,
             _ => {
-                let mut o = Self::cloud_abs_center(&cloud);
-                if !o.is_finite() {
-                    o = DVec3::ZERO;
-                }
+                // Центр габаритов в f64 до перевода вершин в f32; z не должен быть inf.
+                let c = Self::cloud_abs_center(&cloud);
+                let fin = |v: f64| -> f64 { if v.is_finite() { v } else { 0.0 } };
+                let o = DVec3::new(fin(c.x), fin(c.y), fin(c.z));
                 self.global_offset = Some(o);
                 o
             }
@@ -1213,6 +1213,27 @@ impl App {
             }
             cloud.bounds_min = mn;
             cloud.bounds_max = mx;
+        }
+        // Плоские КПТ/чертежи: Z вершин и габаритов строго конечный (иначе в
+        // свойствах «Min/Max Z: inf» и «Z, м: inf»).
+        for l in &mut cloud.lines {
+            for v in [&mut l.start, &mut l.end] {
+                for a in 0..3 {
+                    if !v[a].is_finite() { v[a] = 0.0; }
+                }
+            }
+        }
+        for t in &mut cloud.texts {
+            for a in 0..3 {
+                if !t.position[a].is_finite() { t.position[a] = 0.0; }
+            }
+        }
+        if !cloud.bounds_min.z.is_finite()
+            || !cloud.bounds_max.z.is_finite()
+            || cloud.bounds_min.z > cloud.bounds_max.z
+        {
+            cloud.bounds_min.z = 0.0;
+            cloud.bounds_max.z = 0.0;
         }
         // Классическая нестыковка МСК: в одном файле Y = 6 644 000, в другом 644 000.
         // Если чертёж ушёл от сцены на ~6 млн (или 7.5 млн) — возвращаем на место.
