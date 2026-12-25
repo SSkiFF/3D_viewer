@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::map_tiles::loader::TileKey;
 use crate::map_tiles::{
     cache, crs, nspd_dir, nspd_tile_url, tile_mercator_bounds, AreaMode, CoordFormat, CrsKind, MapInstance,
-    MapSource, PkkLayer, TileMercator, INSTANCE_SRC, PKK_SRC,
+    MapSource, PkkLayer, TileMercator, INSTANCE_SRC, LABELS_SRC, PKK_SRC,
 };
 
 /// Максимум тайлов на один экран.
@@ -476,6 +476,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
                 ui.label(format!("Текущая: {}", map.crs_name()));
             });
+            if let Some(url) = &map.first_url {
+                ui.label(
+                    egui::RichText::new(format!("URL тайла: {url}"))
+                        .weak()
+                        .small(),
+                );
+            }
             if let Some(warn) = &map.warn {
                 ui.label(egui::RichText::new(format!("⚠ {warn}")).color(egui::Color32::LIGHT_RED));
             }
@@ -679,9 +686,15 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     // Только 4 угла габаритной коробки (f64) -> WGS84 -> Web Mercator.
     let mut m_min = (f64::INFINITY, f64::INFINITY);
     let mut m_max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let src_merc = map.source.mercator();
     for (x, y) in [(mn.x, mn.y), (mx.x, mn.y), (mx.x, mx.y), (mn.x, mx.y)] {
         let (lat, lon) = map.xy_to_latlon(x, y);
-        let (mx_, my_) = crs::lonlat_to_mercator(lat, lon);
+        // Номер тайла Яндекса считается в эллиптическом Меркаторе EPSG:3395,
+        // остальные источники — в сферическом Web Mercator.
+        let (mx_, my_) = match src_merc {
+            TileMercator::Elliptic => crs::lonlat_to_mercator_3395(lat, lon),
+            TileMercator::Web => crs::lonlat_to_mercator(lat, lon),
+        };
         m_min.0 = m_min.0.min(mx_);
         m_min.1 = m_min.1.min(my_);
         m_max.0 = m_max.0.max(mx_);
@@ -703,7 +716,7 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     map.warn = crs::validate_latlon(clat, clon);
 
     // Подбор уровня Z: не больше MAX_TILES тайлов.
-    let mut z = 19u8;
+    let mut z = map.source.max_zoom().max(2);
     let (mut tx0, mut tx1, mut ty0, mut ty1) = (0u32, 0u32, 0u32, 0u32);
     loop {
         let n = 2f64.powi(z as i32);
@@ -725,7 +738,6 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     }
 
     let src = map.source;
-    let dir = src.dir();
     let merc = src.mercator();
     let z_local = (map.z_height as f64 - offset[2]) as f32;
     map.last_zoom = z;
@@ -758,9 +770,12 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
             if requested >= MAX_REQUESTS {
                 break;
             }
-            if let Some(url) = src.url(key.z, key.x, key.y) {
+            if src.url(key.z, key.x, key.y).is_some() {
+                if map.first_url.is_none() {
+                    map.first_url = src.url(key.z, key.x, key.y);
+                }
                 map.pending.insert(*key);
-                map.loader.request(*key, url, dir, ctx.clone());
+                map.loader.request_map_tile(*key, src, ctx.clone());
                 requested += 1;
             }
         }
@@ -768,7 +783,22 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
 
     // Готовые тайлы -> текстуры. Ключ источника различает основную подложку,
     // оверлей ПКК и отдельные подложки сцены.
-    for (key, result) in map.loader.poll() {
+    for reply in map.loader.poll() {
+        let key = reply.key;
+        let result = reply.bytes;
+        let data_z = reply.data_z;
+        let url = reply.url;
+        if key.src == LABELS_SRC {
+            map.label_pending.remove(&key);
+            match result {
+                Ok(bytes) => match make_texture(ctx, &key, &bytes, "labels") {
+                    Ok(tex) => { map.label_textures.insert(key, tex); }
+                    Err(_) => { map.label_failed.insert(key); }
+                },
+                Err(_) => { map.label_failed.insert(key); }
+            }
+            continue;
+        }
         if key.src >= PKK_SRC {
             map.pkk_pending.remove(&key);
             match result {
@@ -812,9 +842,13 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
             continue;
         }
         map.pending.remove(&key);
+        map.tile_data_z.insert(key, data_z);
         match result {
             Ok(bytes) => match image::load_from_memory(&bytes) {
                 Ok(img) => {
+                    // Фолбэк по зуму: сервер отдал тайл z-1 — вырезаем нужную
+                    // четверть и растягиваем её на габариты запрошенного тайла.
+                    let img = if data_z < key.z { crop_fallback(img, key, data_z) } else { img };
                     let rgba = img.to_rgba8();
                     let size = [rgba.width() as usize, rgba.height() as usize];
                     map.loaded.insert(key);
@@ -840,13 +874,13 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
                 Err(e) => {
                     map.tiles_failed += 1;
                     map.failed.insert(key);
-                    map.last_error = Some(format!("Тайл: {e}"));
+                    map.last_error = Some(format!("Тайл: {e} — {url}"));
                 }
             },
             Err(e) => {
                 map.tiles_failed += 1;
                 map.failed.insert(key);
-                map.last_error = Some(e);
+                map.last_error = Some(format!("{e} — {url}"));
             }
         }
     }
@@ -932,6 +966,58 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         mesh.indices
             .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         painter.add(egui::Shape::mesh(mesh));
+    }
+
+    // --- Слой подписей и дорог «Яндекс Гибрид» ---
+    if map.source == MapSource::YandexHybrid && !wanted.is_empty() {
+        let mut req = 0usize;
+        for key in &wanted {
+            let lk = TileKey { src: LABELS_SRC, z: key.z, x: key.x, y: key.y };
+            if map.label_textures.contains_key(&lk)
+                || map.label_pending.contains(&lk)
+                || map.label_failed.contains(&lk)
+            {
+                continue;
+            }
+            if req >= 6 {
+                break;
+            }
+            if let Some(url) = map.source.labels_url(lk.z, lk.x, lk.y) {
+                map.label_pending.insert(lk);
+                let referer = map.source.referer().map(|r| r.to_string());
+                map.loader.request_referer(
+                    lk,
+                    url,
+                    "yandex_labels",
+                    ctx.clone(),
+                    20,
+                    referer,
+                );
+                req += 1;
+            }
+        }
+        for key in &wanted {
+            let lk = TileKey { src: LABELS_SRC, z: key.z, x: key.x, y: key.y };
+            if let Some(tex) = map.label_textures.get(&lk) {
+                draw_tile_mesh(
+                    &painter,
+                    rect,
+                    &vp,
+                    offset,
+                    z_local,
+                    TileMercator::Elliptic,
+                    &params,
+                    swap,
+                    nudge,
+                    1.0,
+                    &lk,
+                    tex,
+                );
+            }
+        }
+        if !map.label_pending.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
     }
 
     // --- Оверлей ПКК Росреестра поверх подложки ---
@@ -1081,7 +1167,20 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
                 }
                 if let Some(url) = src.url(key.z, key.x, key.y) {
                     inst.pending.insert(*key);
-                    app.map.loader.request(*key, url, src.dir(), ctx.clone());
+                    // Яндекс отдаёт тайлы только с Referer и «браузерным» UA.
+                    if src.is_yandex() {
+                        let referer = src.referer().map(|r| r.to_string());
+                        app.map.loader.request_referer(
+                            *key,
+                            url,
+                            src.dir(),
+                            ctx.clone(),
+                            20,
+                            referer,
+                        );
+                    } else {
+                        app.map.loader.request(*key, url, src.dir(), ctx.clone());
+                    }
                 }
                 req += 1;
             }
@@ -1112,6 +1211,28 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
 }
 
 /// Текстура тайла из PNG/JPEG-ответа сервера.
+/// Вырезает из родительского тайла (зум `data_z`) ту четверть, которая
+/// соответствует запрошенному тайлу `key`, и растягивает её до его размера.
+fn crop_fallback(
+    img: image::DynamicImage,
+    key: TileKey,
+    data_z: u8,
+) -> image::DynamicImage {
+    let dz = key.z.saturating_sub(data_z);
+    if dz == 0 || dz > 8 {
+        return img;
+    }
+    let n = 1u32 << dz;
+    let (w, h) = (img.width(), img.height());
+    let cw = (w / n).max(1);
+    let ch = (h / n).max(1);
+    let sx = (key.x % n) * cw;
+    let sy = (key.y % n) * ch;
+    let crop = img.crop_imm(sx.min(w.saturating_sub(1)), sy.min(h.saturating_sub(1)), cw, ch);
+    let resized = image::imageops::resize(&crop.to_rgba8(), w, h, image::imageops::FilterType::Triangle);
+    image::DynamicImage::ImageRgba8(resized)
+}
+
 fn make_texture(
     ctx: &egui::Context,
     key: &TileKey,

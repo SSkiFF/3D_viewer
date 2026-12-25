@@ -25,7 +25,14 @@ pub enum MapSource {
     YandexSat,
     /// Яндекс Схема — тайлы в эллиптическом Меркаторе (EPSG:3395).
     YandexMap,
+    /// Яндекс Гибрид — снимки (l=sat) + слой подписей и дорог (l=skl).
+    YandexHybrid,
 }
+
+/// User-Agent, с которым серверы Яндекса отдают тайлы (как в SAS.Planet).
+pub const YANDEX_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+/// Referer, обязательный для тайлов Яндекса.
+pub const YANDEX_REFERER: &str = "https://yandex.ru/maps/";
 
 /// Проекция тайлов источника: всё, кроме Яндекса, — сферический Web Mercator.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,7 +42,7 @@ pub enum TileMercator {
 }
 
 impl MapSource {
-    pub const ALL: [(&'static str, MapSource); 8] = [
+    pub const ALL: [(&'static str, MapSource); 9] = [
         ("🚫 Выкл", MapSource::Off),
         ("OpenStreetMap", MapSource::Osm),
         ("Google Спутник", MapSource::GoogleSat),
@@ -44,12 +51,15 @@ impl MapSource {
         ("OpenTopoMap", MapSource::OpenTopo),
         ("Яндекс Спутник", MapSource::YandexSat),
         ("Яндекс Схема", MapSource::YandexMap),
+        ("Яндекс Гибрид", MapSource::YandexHybrid),
     ];
 
     /// Проекция тайловых координат источника.
     pub fn mercator(self) -> TileMercator {
         match self {
-            MapSource::YandexSat | MapSource::YandexMap => TileMercator::Elliptic,
+            MapSource::YandexSat | MapSource::YandexMap | MapSource::YandexHybrid => {
+                TileMercator::Elliptic
+            }
             _ => TileMercator::Web,
         }
     }
@@ -73,6 +83,7 @@ impl MapSource {
             MapSource::OpenTopo => "opentopo",
             MapSource::YandexSat => "yandex_sat",
             MapSource::YandexMap => "yandex_map",
+            MapSource::YandexHybrid => "yandex_hybrid",
         }
     }
 
@@ -86,6 +97,7 @@ impl MapSource {
             MapSource::OpenTopo => 5,
             MapSource::YandexSat => 6,
             MapSource::YandexMap => 7,
+            MapSource::YandexHybrid => 8,
         }
     }
 
@@ -101,13 +113,53 @@ impl MapSource {
                 "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
             ),
             MapSource::OpenTopo => format!("https://a.tile.opentopomap.org/{z}/{x}/{y}.png"),
-            MapSource::YandexSat => {
-                format!("https://sat01.maps.yandex.net/tiles?l=sat&x={x}&y={y}&z={z}")
+            // SAS.Planet (YaSat.zmp): без протухающего параметра `v=`,
+            // с ротацией серверов sat01..sat04.
+            MapSource::YandexSat | MapSource::YandexHybrid => {
+                let n = (x + y) % 4 + 1;
+                format!("https://sat0{n}.maps.yandex.net/tiles?l=sat&x={x}&y={y}&z={z}&lang=ru_RU")
             }
             MapSource::YandexMap => format!(
-                "https://core-renderer-tiles.maps.yandex.net/tiles?l=map&x={x}&y={y}&z={z}"
+                "https://core-renderer-tiles.maps.yandex.net/tiles?l=map&x={x}&y={y}&z={z}&scale=1&lang=ru_RU"
             ),
         })
+    }
+
+    /// Максимальный зум источника: у Яндекса вне крупных городов снимки
+    /// заканчиваются на z = 18 (дальше сервер отдаёт 404).
+    pub fn max_zoom(self) -> u8 {
+        match self {
+            MapSource::YandexSat | MapSource::YandexMap | MapSource::YandexHybrid => 18,
+            _ => 19,
+        }
+    }
+
+    pub fn is_yandex(self) -> bool {
+        matches!(
+            self,
+            MapSource::YandexSat | MapSource::YandexMap | MapSource::YandexHybrid
+        )
+    }
+
+    /// Обязательный `Referer` для серверов Яндекса.
+    pub fn referer(self) -> Option<&'static str> {
+        if self.is_yandex() { Some(YANDEX_REFERER) } else { None }
+    }
+
+    /// «Браузерный» `User-Agent` для серверов Яндекса.
+    pub fn user_agent(self) -> Option<&'static str> {
+        if self.is_yandex() { Some(YANDEX_UA) } else { None }
+    }
+
+    /// Слой подписей и дорог для «Гибрида» (рисуется поверх снимков).
+    pub fn labels_url(self, z: u8, x: u32, y: u32) -> Option<String> {
+        if self == MapSource::YandexHybrid {
+            Some(format!(
+                "https://core-renderer-tiles.maps.yandex.net/tiles?l=skl&x={x}&y={y}&z={z}&scale=1&lang=ru_RU"
+            ))
+        } else {
+            None
+        }
     }
 }
 
@@ -282,6 +334,14 @@ pub struct MapState {
     pub pkk_pending: HashSet<TileKey>,
     pub pkk_failed: HashSet<TileKey>,
     pub pkk_error: Option<String>,
+    /// Фактический зум данных тайла (ниже запрошенного при 404-фолбэке).
+    pub tile_data_z: HashMap<TileKey, u8>,
+    /// Слой подписей «Яндекс Гибрид».
+    pub label_textures: HashMap<TileKey, TextureHandle>,
+    pub label_pending: HashSet<TileKey>,
+    pub label_failed: HashSet<TileKey>,
+    /// Первый запрошенный URL подложки — для диагностики в окне карты.
+    pub first_url: Option<String>,
     /// Ожидание клика по 3D-сцене, чтобы заполнить точку поиска тайлов.
     pub pt_pick: bool,
     /// Область загрузки подложки и формат ручного ввода координаты.
@@ -350,6 +410,11 @@ impl MapState {
             pkk_pending: HashSet::new(),
             pkk_failed: HashSet::new(),
             pkk_error: None,
+            tile_data_z: HashMap::new(),
+            label_textures: HashMap::new(),
+            label_pending: HashSet::new(),
+            label_failed: HashSet::new(),
+            first_url: None,
             pt_pick: false,
             area_mode: AreaMode::Scene,
             coord_format: CoordFormat::Msk,
@@ -418,6 +483,11 @@ impl MapState {
         self.gpu_epoch = self.gpu_epoch.wrapping_add(1);
         self.tiles_failed = 0;
         self.last_error = None;
+        self.tile_data_z.clear();
+        self.label_textures.clear();
+        self.label_pending.clear();
+        self.label_failed.clear();
+        self.first_url = None;
     }
 
     /// Сброс оверлея ПКК (смена слоя / включение-выключение).
@@ -529,6 +599,8 @@ pub fn tile_mercator_bounds(z: u8, x: u32, y: u32) -> (f64, f64, f64, f64) {
 pub const PKK_SRC: u8 = 200;
 /// Ключ-источник тайлов отдельных подложек сцены (0..63 — id).
 pub const INSTANCE_SRC: u8 = 64;
+/// Ключ-источник слоя подписей «Яндекс Гибрид».
+pub const LABELS_SRC: u8 = 201;
 
 /// Каталог дискового кэша тайлов НСПД для слоя.
 pub fn nspd_dir(layer_id: u32) -> &'static str {

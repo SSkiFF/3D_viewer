@@ -486,6 +486,8 @@ pub fn mercator_3395_to_lonlat(x: f64, y: f64) -> (f64, f64) {
     let lon = x / MERC_R * 180.0 / std::f64::consts::PI;
     let t = (-y / MERC_R).exp();
     let mut phi = std::f64::consts::PI / 2.0 - 2.0 * t.atan();
+    let eps = 1e-9f64;
+    phi = phi.clamp(-std::f64::consts::FRAC_PI_2 + eps, std::f64::consts::FRAC_PI_2 - eps);
     for _ in 0..15 {
         let es = e * phi.sin();
         let next = std::f64::consts::PI / 2.0
@@ -998,5 +1000,29 @@ mod tests {
         let text = serde_json::to_string(&c).unwrap();
         let back: CustomCrs = serde_json::from_str(&text).unwrap();
         assert_eq!(back, c);
+    }
+}
+
+#[cfg(test)]
+mod yandex_mercator_tests {
+    use super::*;
+
+    #[test]
+    fn mercator_3395_roundtrip() {
+        // Мурманск, Санкт-Петербург, Москва.
+        for (lat, lon) in [(68.97, 33.08), (59.94, 30.31), (55.75, 37.61)] {
+            let (x, y) = lonlat_to_mercator_3395(lat, lon);
+            let (la, lo) = mercator_3395_to_lonlat(x, y);
+            assert!((la - lat).abs() < 1e-7, "lat {la} != {lat}");
+            assert!((lo - lon).abs() < 1e-7, "lon {lo} != {lon}");
+        }
+    }
+
+    #[test]
+    fn mercator_3395_equals_web_on_equator() {
+        let (ax, ay) = lonlat_to_mercator(0.0, 45.0);
+        let (bx, by) = lonlat_to_mercator_3395(0.0, 45.0);
+        assert!((ax - bx).abs() < 1e-6);
+        assert!((ay - by).abs() < 1e-6);
     }
 }
