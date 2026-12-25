@@ -92,7 +92,7 @@ impl PointCloud {
         }
     }
     pub fn recalc_bounds(&mut self) {
-        if self.points.is_empty() && self.lines.is_empty() { return; }
+        if self.points.is_empty() && self.lines.is_empty() && self.texts.is_empty() { return; }
         let mut min = Vec3::splat(f32::MAX);
         let mut max = Vec3::splat(f32::MIN);
         for p in &self.points {
@@ -110,6 +110,12 @@ impl PointCloud {
             let p = Vec3::from(t.position);
             min = min.min(p);
             max = max.max(p);
+        }
+        // Пустые/битые данные не должны давать f32::MAX/f32::MIN (в UI это inf).
+        for a in 0..3 {
+            if !min[a].is_finite() || min[a].abs() > 1.0e30 { min[a] = 0.0; }
+            if !max[a].is_finite() || max[a].abs() > 1.0e30 { max[a] = 0.0; }
+            if max[a] < min[a] { max[a] = min[a]; }
         }
         self.bounds_min = min;
         self.bounds_max = max;

@@ -965,6 +965,35 @@ impl App {
         }
     }
 
+    /// Конечные габариты и Z у CAD/КПТ: плоский чертёж без облака точек не должен
+    /// давать `inf`/`NaN` в bounds и, как следствие, «Показано: 0» при рендере.
+    fn sanitize_cad_z(cloud: &mut PointCloud) {
+        let z = |v: f32| -> f32 { if v.is_finite() { v } else { 0.0 } };
+        for l in &mut cloud.lines {
+            for p in [&mut l.start, &mut l.end] {
+                p[2] = z(p[2]);
+            }
+        }
+        for t in &mut cloud.texts {
+            t.position[2] = z(t.position[2]);
+        }
+        let (mut min_z, mut max_z) = (cloud.bounds_min.z, cloud.bounds_max.z);
+        if !min_z.is_finite() || !max_z.is_finite() || min_z > max_z {
+            min_z = 0.0;
+            max_z = 0.0;
+        }
+        cloud.bounds_min.z = min_z;
+        cloud.bounds_max.z = max_z;
+        // X/Y тоже обязаны быть конечными: иначе камера/каталог получают inf.
+        for a in 0..2 {
+            if !cloud.bounds_min[a].is_finite() { cloud.bounds_min[a] = 0.0; }
+            if !cloud.bounds_max[a].is_finite() { cloud.bounds_max[a] = 0.0; }
+            if cloud.bounds_max[a] < cloud.bounds_min[a] {
+                cloud.bounds_max[a] = cloud.bounds_min[a];
+            }
+        }
+    }
+
     fn cloud_abs_center(cloud: &PointCloud) -> DVec3 {
         let o = DVec3::new(cloud.origin[0], cloud.origin[1], cloud.origin[2]);
         if cloud.is_cad { return o; }
@@ -1132,12 +1161,15 @@ impl App {
     pub fn cloud_real_min_z(&self, i: usize) -> Option<f64> {
         let c = self.clouds.get(i)?;
         if c.points.is_empty() && c.lines.is_empty() { return None; }
-        Some(self.real_offset()[2] + c.bounds_min.z as f64)
+        let z = self.real_offset()[2] + c.bounds_min.z as f64;
+        // inf/NaN (например, нет облака точек и битые габариты) — не отдаём.
+        if z.is_finite() { Some(z) } else { None }
     }
 
     /// Сдвигает по Z только указанный чертёж/облако так, чтобы его минимум Z стал target.
     pub fn set_cloud_real_min_z(&mut self, i: usize, target: f64) {
         let Some(cur) = self.cloud_real_min_z(i) else { return; };
+        if !target.is_finite() { return; }
         let delta = target - cur;
         if delta.abs() < 1e-9 { return; }
         let df = delta as f32;
@@ -1216,25 +1248,7 @@ impl App {
         }
         // Плоские КПТ/чертежи: Z вершин и габаритов строго конечный (иначе в
         // свойствах «Min/Max Z: inf» и «Z, м: inf»).
-        for l in &mut cloud.lines {
-            for v in [&mut l.start, &mut l.end] {
-                for a in 0..3 {
-                    if !v[a].is_finite() { v[a] = 0.0; }
-                }
-            }
-        }
-        for t in &mut cloud.texts {
-            for a in 0..3 {
-                if !t.position[a].is_finite() { t.position[a] = 0.0; }
-            }
-        }
-        if !cloud.bounds_min.z.is_finite()
-            || !cloud.bounds_max.z.is_finite()
-            || cloud.bounds_min.z > cloud.bounds_max.z
-        {
-            cloud.bounds_min.z = 0.0;
-            cloud.bounds_max.z = 0.0;
-        }
+        Self::sanitize_cad_z(&mut cloud);
         // Классическая нестыковка МСК: в одном файле Y = 6 644 000, в другом 644 000.
         // Если чертёж ушёл от сцены на ~6 млн (или 7.5 млн) — возвращаем на место.
         if cloud.is_cad && !cloud.lines.is_empty() {

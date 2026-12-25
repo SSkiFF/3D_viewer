@@ -160,12 +160,29 @@ row(ui, "Тип", type_str);
                             let c = &self.clouds[idx];
                             (c.lines.len(), c.bounds_min, c.bounds_max)
                         };
-                        let real_min = [bmin.x as f64 + offset[0], bmin.y as f64 + offset[1], bmin.z as f64 + offset[2]];
-                        let real_max = [bmax.x as f64 + offset[0], bmax.y as f64 + offset[1], bmax.z as f64 + offset[2]];
+                        // inf/NaN (плоский CAD/КПТ без облака точек) показываем как 0.0.
+                        let fin = |v: f64| -> f64 { if v.is_finite() { v } else { 0.0 } };
+                        let mut real_min = [
+                            fin(bmin.x as f64 + offset[0]),
+                            fin(bmin.y as f64 + offset[1]),
+                            fin(bmin.z as f64 + offset[2]),
+                        ];
+                        let mut real_max = [
+                            fin(bmax.x as f64 + offset[0]),
+                            fin(bmax.y as f64 + offset[1]),
+                            fin(bmax.z as f64 + offset[2]),
+                        ];
+                        for a in 0..3 {
+                            if real_max[a] < real_min[a] { real_max[a] = real_min[a]; }
+                        }
+                        if !real_min[2].is_finite() || !real_max[2].is_finite() || real_min[2] > real_max[2] {
+                            real_min[2] = 0.0;
+                            real_max[2] = 0.0;
+                        }
                         row(ui, "Линий/примитивов", format!("{}", nlines));
                         row(ui, "Min X/Y/Z", format!("{:.3}  {:.3}  {:.3}", real_min[0], real_min[1], real_min[2]));
                         row(ui, "Max X/Y/Z", format!("{:.3}  {:.3}  {:.3}", real_max[0], real_max[1], real_max[2]));
-                        let cur_z = self.cloud_real_min_z(idx).unwrap_or(0.0);
+                        let cur_z = self.cloud_real_min_z(idx).filter(|z| z.is_finite()).unwrap_or(0.0);
                         let mut z_val = cur_z;
                         ui.horizontal(|ui| {
                             ui.label("Z, м");
