@@ -43,6 +43,7 @@ pub struct State {
     last_middle: Option<Instant>,
     last_left: Option<Instant>,
     last_cursor: (f64, f64),
+    #[cfg(not(target_os = "ios"))]
     sys: sysinfo::System,
     last_stats: Instant,
     last_cursor_pick: Instant,
@@ -82,6 +83,7 @@ impl State {
             last_middle: None,
             last_left: None,
             last_cursor: (0.0, 0.0),
+            #[cfg(not(target_os = "ios"))]
             sys: sysinfo::System::new(),
             last_stats: Instant::now(),
             last_cursor_pick: Instant::now(),
@@ -956,8 +958,17 @@ impl ApplicationHandler for State {
                 let hw = self.render_state.as_ref().map(|r| r.hardware).unwrap_or(false);
                 let frac = if hw { 0.80 } else { 0.60 };
                 let cap = if hw { 500_000_000.0 } else { 100_000_000.0 };
-                let ram_pts = (self.sys.total_memory() as f64 * frac / 28.0) as f32;
-                self.budget = ram_pts.clamp(4_000_000.0, cap);
+                #[cfg(not(target_os = "ios"))]
+                {
+                    let ram_pts = (self.sys.total_memory() as f64 * frac / 28.0) as f32;
+                    self.budget = ram_pts.clamp(4_000_000.0, cap);
+                }
+                // iOS: песочница и общий лимит памяти Metal — фиксированный бюджет.
+                #[cfg(target_os = "ios")]
+                {
+                    let _ = (frac, cap);
+                    self.budget = 4_000_000.0;
+                }
                 
                 if !self.keys.is_empty() && !self.egui_context.wants_keyboard_input() {
                     let mut speed = (self.camera.distance * 1.5).clamp(0.5, 60.0);
@@ -973,12 +984,15 @@ impl ApplicationHandler for State {
                 
                 if self.last_stats.elapsed().as_millis() > 500 {
                     self.last_stats = Instant::now();
-                    self.sys.refresh_cpu_usage();
-                    self.sys.refresh_memory();
-                    let cpus = self.sys.cpus();
-                    self.app.cpu_usage = if cpus.is_empty() { 0.0 } else { cpus.iter().map(|c| c.cpu_usage()).sum::<f32>() / cpus.len() as f32 };
-                    self.app.mem_used = self.sys.used_memory();
-                    self.app.mem_total = self.sys.total_memory();
+                    #[cfg(not(target_os = "ios"))]
+                    {
+                        self.sys.refresh_cpu_usage();
+                        self.sys.refresh_memory();
+                        let cpus = self.sys.cpus();
+                        self.app.cpu_usage = if cpus.is_empty() { 0.0 } else { cpus.iter().map(|c| c.cpu_usage()).sum::<f32>() / cpus.len() as f32 };
+                        self.app.mem_used = self.sys.used_memory();
+                        self.app.mem_total = self.sys.total_memory();
+                    }
                 }
                 
                 if let Some(cmd) = self.app.view_cmd.take() {

@@ -291,7 +291,10 @@ mod imp {
         h.update(b"|");
         h.update(volume_serial().as_bytes());
         h.update(b"|");
+        #[cfg(not(target_os = "ios"))]
         h.update(sysinfo::System::host_name().unwrap_or_default().as_bytes());
+        #[cfg(target_os = "ios")]
+        h.update(b"ios");
         let d = h.finalize();
         let hex: String = d.iter().take(8).map(|b| format!("{:02X}", b)).collect();
         format!("{}-{}-{}-{}", &hex[0..4], &hex[4..8], &hex[8..12], &hex[12..16])

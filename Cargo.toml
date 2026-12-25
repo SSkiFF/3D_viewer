@@ -21,7 +21,6 @@ egui = "0.29"
 egui-wgpu = "0.29"
 egui-winit = "0.29"
 raw-window-handle = "0.6"
-sysinfo = "0.30"
 ico = "0.3"
 
 # Математика и оптимизация
@@ -62,6 +61,11 @@ png = "0.17"
 # браузер по папке приложения (Android — Download, iOS — Documents).
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 rfd = "0.15"
+
+# sysinfo 0.30 не поддерживает iOS (netlink-константы macOS), поэтому на iOS
+# статистика CPU/RAM не собирается.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+sysinfo = "0.30"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.52"
