@@ -22,16 +22,8 @@ fn exe_dir() -> std::path::PathBuf {
 
 /// Окно подложки и привязки.
 pub fn show(app: &mut App, ctx: &egui::Context) {
-    let cloud_min_z = app
-        .clouds
-        .iter()
-        .map(|c| c.bounds_min.z)
-        .fold(f32::INFINITY, f32::min);
-    let real_min_z = if cloud_min_z.is_finite() {
-        cloud_min_z + app.real_offset()[2] as f32
-    } else {
-        0.0
-    };
+    // Низ облака: отфильтрованный (нижний процентиль) минимум Z в реальных координатах.
+    let bottom_z = app.cloud_bottom_real_z();
     let now = ctx.input(|i| i.time);
     let map = &mut app.map;
 
@@ -63,17 +55,35 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     map.pending.clear();
                     map.failed.clear();
                     map.warn = None;
+                    // При включении подложки сразу подтягиваем её к низу облака.
+                    if map.auto_z {
+                        if let Some(z) = bottom_z {
+                            map.z_height = z as f32;
+                        }
+                    }
                 }
             });
             ui.add(egui::Slider::new(&mut map.opacity, 0.0..=1.0).text("Прозрачность"));
             ui.horizontal(|ui| {
                 ui.checkbox(&mut map.auto_z, "Z по низу облака");
                 ui.add_enabled_ui(!map.auto_z, |ui| {
-                    ui.add(egui::Slider::new(&mut map.z_height, -50.0..=50.0).text("Высота Z, м"));
+                    ui.label("Высота Z, м:");
+                    ui.add(egui::DragValue::new(&mut map.z_height).speed(0.5));
                 });
+                if ui
+                    .button("⤓ К низу облака")
+                    .on_hover_text("Поставить подложку на подошву облака точек")
+                    .clicked()
+                {
+                    if let Some(z) = bottom_z {
+                        map.z_height = z as f32;
+                    }
+                }
             });
             if map.auto_z {
-                map.z_height = real_min_z;
+                if let Some(z) = bottom_z {
+                    map.z_height = z as f32;
+                }
             }
             ui.separator();
 
@@ -452,12 +462,21 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
     let Some(view) = app.map_view else { return };
     let offset = app.real_offset();
     let Some((mn, mx)) = app.scene_bounds_real() else { return };
+    let auto_bottom = app.cloud_bottom_real_z();
 
     let rect = ctx.available_rect();
     let map = &mut app.map;
     // Освобождаем текстуры прошлого кадра: их меши уже отрисованы.
     map.graveyard.clear();
     let vp = Mat4::from_cols_array_2d(&view.vp);
+
+    // Подложка всегда подтягивается к низу облака (нижний процентиль Z, без
+    // шумовых выбросов вниз). Работает и при закрытом окне настроек.
+    if map.auto_z {
+        if let Some(z) = auto_bottom {
+            map.z_height = z as f32;
+        }
+    }
 
     // Автоопределение осей: Восток не превышает ~4.5 млн, Север (с учётом
     // False Northing) бывает 6+ млн. Если X > 4.5 млн, а Y < 4.5 млн — в файле

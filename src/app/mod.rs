@@ -764,6 +764,53 @@ impl App {
         self.global_offset.map(|v| v.to_array()).unwrap_or([0.0; 3])
     }
 
+    /// Нижняя граница облака точек в реальных координатах.
+    ///
+    /// Берётся нижний процентиль Z (а не абсолютный минимум), чтобы случайные
+    /// шумовые выбросы вниз не утянули подложку под облако. Если облака точек
+    /// нет — используется минимальный Z чертежа DWG/DXF. Учитывает global_offset.z.
+    pub fn cloud_bottom_real_z(&self) -> Option<f64> {
+        let mut best = f64::INFINITY;
+        let mut any = false;
+        for (i, c) in self.clouds.iter().enumerate() {
+            if !self.visible.get(i).copied().unwrap_or(true) || c.is_cad || c.points.is_empty() {
+                continue;
+            }
+            let step = (c.points.len() / 2_000).max(1);
+            let mut zs: Vec<f32> = c.points.iter().step_by(step).map(|p| p.position[2]).collect();
+            if zs.is_empty() {
+                continue;
+            }
+            zs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let idx = (zs.len() / 100).min(zs.len() - 1);
+            best = best.min(zs[idx] as f64);
+            any = true;
+        }
+        if !any {
+            for (i, c) in self.clouds.iter().enumerate() {
+                if self.visible.get(i).copied().unwrap_or(true) && c.is_cad {
+                    best = best.min(c.bounds_min.z as f64);
+                    any = true;
+                }
+            }
+        }
+        if any {
+            Some(best + self.real_offset()[2])
+        } else {
+            None
+        }
+    }
+
+    /// Подтягивает высоту подложки карты к низу облака (если включён режим «по низу»).
+    pub fn autoset_map_z(&mut self) {
+        if !self.map.auto_z {
+            return;
+        }
+        if let Some(z) = self.cloud_bottom_real_z() {
+            self.map.z_height = z as f32;
+        }
+    }
+
     /// Текущая реальная минимальная высота Z облака/чертежа (в мировых координатах).
     pub fn cloud_real_min_z(&self, i: usize) -> Option<f64> {
         let c = self.clouds.get(i)?;
@@ -890,6 +937,7 @@ impl App {
         self.classified = false; self.classes.clear(); self.class_counts = [0; 8];
         self.class_visible = [true; 8];
         self.auto_align_cad_z();
+        self.autoset_map_z();
         (c, s)
     }
 
