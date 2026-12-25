@@ -260,11 +260,13 @@ if shape_changed { self.rebuild_display(); }
                             .add(egui::Slider::new(&mut fix[3], -180.0..=180.0).text("поворот, °"))
                             .changed();
                         if changed {
+                            self.record_cad_fix_undo(self.active, "Юстировка чертежа");
                             self.clouds[self.active].cad_fix = fix;
                             if let Some(f) = self.full.get_mut(self.active) { f.cad_fix = fix; }
                             self.cad_lines_dirty = true;
                         }
                         if ui.button("↺ Сбросить юстировку").clicked() {
+                            self.record_cad_fix_undo(self.active, "Сброс юстировки чертежа");
                             self.clouds[self.active].cad_fix = [0.0; 4];
                             if let Some(f) = self.full.get_mut(self.active) { f.cad_fix = [0.0; 4]; }
                             self.cad_lines_dirty = true;

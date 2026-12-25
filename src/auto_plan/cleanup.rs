@@ -170,6 +170,7 @@ pub fn run_cleanup_on_active(app: &mut crate::app::App) {
         objects = count;
     }
 
+    app.record_cleanup_undo("Очистка от шумов");
     app.auto_plan.cleanup_hidden = hidden.clone();
     app.auto_plan.cleanup_cloud = Some(idx);
     app.cleanup_hidden = hidden.clone();
@@ -195,6 +196,7 @@ pub fn run_cleanup_on_active(app: &mut crate::app::App) {
 /// Полный сброс фильтра: возвращает все исходные точки активного облака.
 pub fn reset_cleanup_on_active(app: &mut crate::app::App) {
     let idx = app.active;
+    app.record_cleanup_undo("Сброс фильтра очистки");
     app.auto_plan.cleanup_hidden.clear();
     app.auto_plan.cleanup_cloud = None;
     app.cleanup_hidden.clear();

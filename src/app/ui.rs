@@ -168,6 +168,31 @@ return;
                 }
             });
 
+            let undo_text = match self.undo_label() {
+                Some(l) => format!("↶ Отменить (Ctrl+Z): {}", l),
+                None => "↶ Отменить (Ctrl+Z)".to_string(),
+            };
+            ui.menu_button("✏ Правка", |ui| {
+                ui.set_min_width(340.0);
+                if ui
+                    .add_enabled(self.can_undo(), egui::Button::new(undo_text))
+                    .on_hover_text("Отменить последнее действие редактирования (Ctrl+Z)")
+                    .clicked()
+                {
+                    self.undo_last();
+                    ui.close_menu();
+                }
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Шагов в истории: {} из {}",
+                        self.undo.len(),
+                        crate::app::undo::UNDO_LIMIT
+                    ))
+                    .weak()
+                    .small(),
+                );
+            });
+
             ui.menu_button("👁 Вид", |ui| {
                 ui.set_min_width(280.0);
                 if ui

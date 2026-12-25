@@ -149,6 +149,7 @@ pub fn delete_selected(app: &mut crate::app::App) {
         app.auto_plan.selected_line = None;
         return;
     }
+    app.record_plan_lines_undo("Автоплан: удаление элемента");
     app.auto_plan.plan_lines.remove(sel);
     recalc_counts(&mut app.auto_plan);
     app.auto_plan.selected_line = None;
@@ -160,6 +161,7 @@ pub fn delete_selected(app: &mut crate::app::App) {
 }
 
 pub fn clear_plan(app: &mut crate::app::App) {
+    app.record_plan_lines_undo("Автоплан: очистка плана");
     app.auto_plan.plan_lines.clear();
     app.auto_plan.selected_line = None;
     recalc_counts(&mut app.auto_plan);
@@ -218,6 +220,7 @@ pub fn on_click(app: &mut crate::app::App, sx: f32, sy: f32) -> bool {
         }
     }
     if let Some((_, idx, is_start)) = best_vertex {
+        app.record_plan_lines_undo("Автоплан: перемещение вершины");
         app.auto_plan.selected_line = Some(idx);
         app.auto_plan.drag_vertex = Some((idx, is_start));
         let msg = format!("Перетаскивание вершины #{}", idx + 1);

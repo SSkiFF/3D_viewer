@@ -11,6 +11,7 @@ pub mod ui_overlays;
 pub mod hcut;
 pub mod georef;
 pub mod license_ui;
+pub mod undo;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc::{self, Receiver}};
 use std::io::{BufWriter, Write};
@@ -140,6 +141,8 @@ pub struct SmoothSnapshot {
     pub colors: Vec<[f32; 3]>,
     pub open_edges: usize,
     pub ready: bool,
+    /// Ручные заплатки стен на момент снимка.
+    pub patches: Vec<crate::stl_smooth::wall_patch::WallPatch>,
 }
 
 pub struct App {
@@ -200,7 +203,8 @@ pub struct App {
     pub picks: Vec<Vec3>,
     pub measurements: Vec<(Vec3, Vec3)>,
     pub selection: Vec<usize>,
-    pub undo_stack: Vec<Vec<Point>>,
+    /// Единая история отмены действий (Ctrl+Z).
+    pub undo: undo::UndoHistory,
     pub selection_dirty: bool,
     pub measure_dirty: bool,
     pub cloud_dirty: bool,
@@ -275,8 +279,6 @@ pub struct App {
     pub selected_triangles: Vec<usize>,
     pub smooth_heal_after_delete: bool,
     pub smooth_auto_stitch: bool,
-    /// История правок сетки (до 30 шагов).
-    pub smooth_undo: Vec<SmoothSnapshot>,
     pub stitch_rx: Option<mpsc::Receiver<Result<(Vec<crate::stl_walls::mesh::Tri>, Vec<crate::stl_walls::mesh::Tri>, Vec<[f32; 3]>, usize), String>>>,
     pub repair_rx: Option<mpsc::Receiver<Result<(Vec<crate::stl_walls::mesh::Tri>, Vec<crate::stl_walls::mesh::Tri>, Vec<[f32; 3]>, usize), String>>>,
     pub smooth_inflate_mm: f32,
@@ -437,7 +439,7 @@ impl App {
             select_preview: None, select_preview_dirty: false, select_line_dirty: false,
             select_points: Vec::new(), loaded_polys: Vec::new(),
             picks: Vec::new(), measurements: Vec::new(),
-            selection: Vec::new(), undo_stack: Vec::new(), selection_dirty: false, measure_dirty: false,
+            selection: Vec::new(), undo: undo::UndoHistory::default(), selection_dirty: false, measure_dirty: false,
             cloud_dirty: false, replan_all: false,
             show_state: false, show_legend: true, show_color_menu: false,
             color_mode: ColorMode::Rgb,
@@ -465,7 +467,7 @@ impl App {
             stl_base_plate: true, stl_base_thickness: 1.6,
             show_smooth_panel: false, smooth_resolution: 192, smooth_level: 5, smooth_iso_radius: 0.95, smooth_fill_inside: true, smooth_fill_radius: 6,
             smooth_open_edges: 0, repair_rx: None,
-            selected_triangles: Vec::new(), smooth_heal_after_delete: true, smooth_auto_stitch: false, smooth_undo: Vec::new(), stitch_rx: None,
+            selected_triangles: Vec::new(), smooth_heal_after_delete: true, smooth_auto_stitch: false, stitch_rx: None,
             smooth_inflate_mm: 0.0, smooth_target_mm: 0.0, smooth_scale_denom: 100.0,
             smooth_stl_mesh: Vec::new(), smooth_preview_mesh: Vec::new(),
             smooth_preview_colors: Vec::new(), smooth_preview_ready: false,
@@ -524,34 +526,19 @@ impl App {
 
     pub fn say(&mut self, m: impl Into<String>) { self.status_message = m.into(); }
 
-    /// Сохраняет текущую сетку в историю (не более 30 шагов).
+    /// Сохраняет текущую сетку в общую историю отмены (Ctrl+Z).
     pub fn push_smooth_undo(&mut self) {
-        if self.smooth_preview_mesh.is_empty() && self.smooth_stl_mesh.is_empty() { return; }
-        self.smooth_undo.push(SmoothSnapshot {
+        if self.smooth_preview_mesh.is_empty() && self.smooth_stl_mesh.is_empty()
+            && self.wall_patches.is_empty() { return; }
+        let snapshot = SmoothSnapshot {
             stl: self.smooth_stl_mesh.clone(),
             world: self.smooth_preview_mesh.clone(),
             colors: self.smooth_preview_colors.clone(),
             open_edges: self.smooth_open_edges,
             ready: self.smooth_preview_ready,
-        });
-        while self.smooth_undo.len() > 30 { self.smooth_undo.remove(0); }
-    }
-
-    /// Откат на один шаг назад (Ctrl+Z).
-    pub fn undo_smooth(&mut self) -> bool {
-        let Some(s) = self.smooth_undo.pop() else {
-            self.say("История отмены пуста");
-            return false;
+            patches: self.wall_patches.clone(),
         };
-        self.smooth_stl_mesh = s.stl;
-        self.smooth_preview_mesh = s.world;
-        self.smooth_preview_colors = s.colors;
-        self.smooth_open_edges = s.open_edges;
-        self.smooth_preview_ready = s.ready;
-        self.selected_triangles.clear();
-        self.smooth_preview_dirty = true;
-        self.say(format!("Отменено. Осталось шагов: {}", self.smooth_undo.len()));
-        true
+        self.undo.push("Правка сетки STL", undo::UndoAction::Smooth(Box::new(snapshot)));
     }
     
     pub(crate) fn sync_log(&mut self) {
@@ -660,6 +647,7 @@ impl App {
         let s = self.scale_val;
         if !s.is_finite() || s.abs() < 1e-6 { self.say("Масштаб должен быть > 0"); return; }
         let d = self.shift_vals;
+        self.record_shift_undo(idx, d, s, "Сдвиг и масштаб облака");
         for p in self.full[idx].points.iter_mut() {
             p.position[0] = p.position[0] * s + d[0];
             p.position[1] = p.position[1] * s + d[1];
@@ -1173,6 +1161,14 @@ impl App {
         let delta = target - cur;
         if delta.abs() < 1e-9 { return; }
         let df = delta as f32;
+        let plan = self.active == i && !self.auto_plan.plan_lines.is_empty();
+        self.record_z_undo(i, df, plan, "Сдвиг по высоте Z");
+        self.shift_cloud_z(i, df, plan);
+    }
+
+    /// Сдвигает облако/чертёж по Z (общая часть правки и отмены).
+    pub fn shift_cloud_z(&mut self, i: usize, df: f32, plan: bool) {
+        if i >= self.clouds.len() || i >= self.full.len() { return; }
         for c in [&mut self.clouds[i], &mut self.full[i]] {
             for p in &mut c.points { p.position[2] += df; }
             for l in &mut c.lines {
@@ -1183,7 +1179,7 @@ impl App {
             c.bounds_min.z += df;
             c.bounds_max.z += df;
         }
-        if self.active == i && self.auto_plan.plan_lines.iter().any(|_| true) {
+        if plan {
             for l in &mut self.auto_plan.plan_lines {
                 l.start[2] += df;
                 l.end[2] += df;
@@ -1464,9 +1460,13 @@ impl App {
     pub fn crop_keep(&mut self) {
         if self.selection.is_empty() { return; }
         let idx = self.active;
-        self.undo_push();
         let poly = self.cut_region();
         if poly.len() < 3 { self.say("Сначала постройте контур"); return; }
+        let removed: Vec<(usize, Point)> = self.full[idx].points.iter().enumerate()
+            .filter(|(_, p)| !dxf_reader::point_in_polygon_2d(p.position[0], p.position[1], &poly))
+            .map(|(i, p)| (i, *p))
+            .collect();
+        self.record_points_undo(idx, removed, "Оставить только выделенное");
         let new: Vec<Point> = self.full[idx].points.iter()
             .filter(|p| dxf_reader::point_in_polygon_2d(p.position[0], p.position[1], &poly))
             .copied().collect();
@@ -1479,30 +1479,19 @@ impl App {
         self.say("Оставлено только выделенное");
     }
 
-    pub fn undo(&mut self) {
-        if let Some(v) = self.undo_stack.pop() {
-            let idx = self.active;
-            self.full[idx].points = v;
-            self.full[idx].recalc_bounds();
-            self.selection.clear(); self.select_points.clear();
-            self.selection_dirty = true;
-            self.classified = false; self.classes.clear();
-            self.rebuild_display();
-            self.say("Отменено");
-        } else { self.say("Нечего отменять"); }
-    }
-
-    fn undo_push(&mut self) {
-        self.undo_stack.push(self.full[self.active].points.clone());
-        if self.undo_stack.len() > 3 { self.undo_stack.remove(0); }
-    }
+    /// Отмена последнего действия (точка входа для клавиатуры и меню).
+    pub fn undo(&mut self) { self.undo_last(); }
 
     pub fn crop_remove(&mut self) {
         if self.selection.is_empty() { return; }
         let idx = self.active;
-        self.undo_push();
         let poly = self.cut_region();
         if poly.len() < 3 { self.say("Сначала постройте контур"); return; }
+        let removed: Vec<(usize, Point)> = self.full[idx].points.iter().enumerate()
+            .filter(|(_, p)| dxf_reader::point_in_polygon_2d(p.position[0], p.position[1], &poly))
+            .map(|(i, p)| (i, *p))
+            .collect();
+        self.record_points_undo(idx, removed, "Удаление выделенных точек");
         self.full[idx].points.retain(|p| !dxf_reader::point_in_polygon_2d(p.position[0], p.position[1], &poly));
         self.full[idx].recalc_bounds();
         self.selection.clear(); self.select_points.clear();
@@ -1881,10 +1870,11 @@ impl App {
 
     /// Опрашивает фоновые задачи (STL, очистка) и завершает прогресс при готовности.
     pub fn poll_tasks(&mut self, ctx: &egui::Context) {
+        // Глобальная отмена действия (Ctrl+Z) для всех модулей редактирования.
         if !ctx.wants_keyboard_input()
             && ctx.input(|i| i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::Z))
         {
-            self.undo_smooth();
+            self.undo_last();
         }
         if let Some(rx) = self.stitch_rx.take() {
             match rx.try_recv() {
@@ -2024,6 +2014,7 @@ impl App {
                     self.task.finish();
                     match res {
                         Ok((hidden, noise_points, objects)) if idx < self.full.len() && idx < self.clouds.len() => {
+                            self.record_cleanup_undo("Очистка от шумов");
                             self.auto_plan.cleanup_hidden = hidden.clone();
                             self.auto_plan.cleanup_cloud = Some(idx);
                             self.cleanup_hidden = hidden.clone();
@@ -2120,7 +2111,11 @@ impl App {
         rm.extend(self.select_points.iter().copied());
         rm.retain(|&i| i < self.full[idx].points.len());
         if rm.is_empty() { self.say("Нечего удалять — нет выделенных точек"); return; }
-        self.undo_push();
+        let removed: Vec<(usize, Point)> = self.full[idx].points.iter().enumerate()
+            .filter(|(i, _)| rm.contains(i))
+            .map(|(i, p)| (i, *p))
+            .collect();
+        self.record_points_undo(idx, removed, "Удаление точек облака");
         let total = self.full[idx].points.len();
         let mut k = 0usize;
         let old = self.full[idx].points.clone();
@@ -2157,6 +2152,15 @@ impl App {
         texts.retain(|&i| i < self.full[idx].texts.len());
         let n_lines = lines.len();
         let n_texts = texts.len();
+        let removed_lines: Vec<(usize, crate::data::point_cloud::CadLine, u16)> = self.full[idx].lines.iter().enumerate()
+            .filter(|(i, _)| lines.contains(i))
+            .map(|(i, l)| (i, *l, self.full[idx].line_layers.get(i).copied().unwrap_or(0)))
+            .collect();
+        let removed_texts: Vec<(usize, crate::data::point_cloud::CadText, u16)> = self.full[idx].texts.iter().enumerate()
+            .filter(|(i, _)| texts.contains(i))
+            .map(|(i, t)| (i, t.clone(), self.full[idx].text_layers.get(i).copied().unwrap_or(0)))
+            .collect();
+        self.record_cad_undo(idx, removed_lines, removed_texts, "Удаление объектов чертежа");
         for c in [&mut self.full[idx], &mut self.clouds[idx]] {
             let old_layers = std::mem::take(&mut c.line_layers);
             let old_text_layers = std::mem::take(&mut c.text_layers);

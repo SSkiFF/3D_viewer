@@ -217,7 +217,7 @@ pub struct GeorefState {
     /// Учитывать Z: false — плановая привязка X, Y (Z сдвигается единой константой).
     pub use_z: bool,
     pub picking: bool,
-    /// Какой набор точек пишется кликом: false — исходные (облако), true — целевые.
+    /// Какой набор точек пишется кликом: false — определяемые (облако), true — целевые.
     pub pick_target: bool,
     /// Привязка к вершинам/углам объектов DWG/DXF и точкам облака.
     pub snap: bool,
@@ -348,11 +348,11 @@ impl GeorefState {
         self.dirty = true;
     }
 
-    /// Автоматическое сопоставление порядка исходных и целевых точек.
+    /// Автоматическое сопоставление порядка определяемых и целевых точек.
     ///
     /// Ищет перестановку целевых точек с минимальным плановым СКО после
     /// жёсткого сдвига + поворота (правая ориентация, без отражения),
-    /// затем переписывает целевые координаты строго напротив исходных.
+    /// затем переписывает целевые координаты строго напротив определяемых.
     pub fn match_order(&mut self) -> Result<f64, String> {
         let src_rows: Vec<usize> = (0..self.points.len())
             .filter(|&i| self.points[i].has_cloud)
@@ -361,7 +361,7 @@ impl GeorefState {
             .filter(|&i| self.points[i].has_target)
             .collect();
         if src_rows.len() < 3 || dst_rows.len() < 3 {
-            return Err("Нужно минимум 3 исходных и 3 целевых точки".into());
+            return Err("Нужно минимум 3 определяемых и 3 целевых точки".into());
         }
         let n = src_rows.len().min(dst_rows.len());
         let src: Vec<[f64; 2]> = src_rows
@@ -494,7 +494,7 @@ pub fn fit_transform(src: &[[f64; 3]], dst: &[[f64; 3]], use_scale: bool) -> Opt
         [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)],
     ];
 
-    // Вырожденность: все исходные точки в одной точке/на линии — масштаб
+    // Вырожденность: все определяемые точки в одной точке/на линии — масштаб
     // и поворот не определены, вместо NaN возвращаем отказ.
     let mut spread = 0.0;
     for i in 0..n {
@@ -1099,6 +1099,11 @@ impl crate::app::App {
         self.georef.status = "Применение привязки: 0%".to_string();
     }
 
+    /// Применена ли привязка (есть параметры для обратного преобразования).
+    pub fn georef_can_reset(&self) -> bool {
+        self.georef.snapshot.is_some()
+    }
+
     /// Сброс привязки: обратное преобразование в фоне (без копий облака).
     pub fn georef_reset(&mut self) {
         if self.georef_job_rx.is_some() || self.task.active {
@@ -1218,6 +1223,7 @@ impl crate::app::App {
                     } else {
                         self.georef.pending_snapshot = None;
                     }
+                    self.record_georef_undo("Привязка по точкам");
                     self.georef.status = format!("Применено (СКО {:.4})", res.rmse);
                     self.say(format!(
                         "Трансформация применена (СКО {:.3}, масштаб {:.6})",
@@ -1325,7 +1331,7 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
                             // Заголовок таблицы — он же переключатель активного набора.
                             if ui
                                 .add_sized([w_num, row_h], egui::Checkbox::new(&mut pick_src, ""))
-                                .on_hover_text("Клики по сцене пишутся в исходные точки облака")
+                                .on_hover_text("Клики по сцене пишутся в определяемые точки (облако)")
                                 .clicked()
                             {
                                 app.georef.pick_target = false;
@@ -1334,7 +1340,7 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
                             ui.add_sized(
                                 [w_name, row_h],
                                 egui::Label::new(
-                                    egui::RichText::new("1. Точки облака (исходные)").strong(),
+                                    egui::RichText::new("1. Определяемые точки (облако)").strong(),
                                 ),
                             );
                             for h in ["X", "Y"] {
@@ -1549,7 +1555,7 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
                         egui::Button::new("🔗 Сопоставить"),
                     )
                     .on_hover_text(
-                        "Автоматически сопоставить порядок исходных и целевых точек \
+                        "Автоматически сопоставить порядок определяемых и целевых точек \
                          (минимальное плановое СКО)",
                     )
                     .clicked()
@@ -1569,7 +1575,7 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
                 let hint = if app.georef.pick_target {
                     "Режим «Целевые точки»: клик по DWG/DXF/эталону пишет целевую координату в активную строку."
                 } else {
-                    "Режим «Исходные точки»: клик по облаку пишет координату облака в активную строку."
+                    "Режим «Определяемые точки (облако)»: клик по облаку пишет координату облака в активную строку."
                 };
                 ui.label(egui::RichText::new(hint).weak().small());
             }

@@ -46,6 +46,7 @@ impl App {
             let mut quad = [[0.0f32; 3]; 4];
             for i in 0..4 { quad[i] = self.wall_patch_points[i]; }
             let patch = WallPatch { quad, thickness_mm: self.wall_patch_thickness_mm.max(0.2) };
+            self.push_smooth_undo();
             self.wall_patches.push(patch);
             self.wall_patch_points.clear();
             self.say(format!("Заплатка добавлена (всего: {})", self.wall_patches.len()));
@@ -56,11 +57,13 @@ impl App {
     }
 
     pub fn remove_last_wall_patch(&mut self) {
+        self.push_smooth_undo();
         self.wall_patches.pop();
         self.smooth_preview_dirty = true;
     }
 
     pub fn clear_wall_patches(&mut self) {
+        self.push_smooth_undo();
         self.wall_patches.clear();
         self.wall_patch_points.clear();
         self.smooth_preview_dirty = true;

@@ -34,6 +34,7 @@ impl App {
 
     pub fn apply_segmentation(&mut self, res: SegResult) {
         self.seg_processing = false;
+        self.record_seg_undo("Классификация и сшивка стен");
         self.seg_show_walls = true;
         self.seg_show_floor = true;
         self.seg_show_ceiling = true;

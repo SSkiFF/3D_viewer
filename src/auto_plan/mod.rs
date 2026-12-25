@@ -217,6 +217,7 @@ impl AutoPlanState {
 /// Записывает найденные линии плана в активное облако и сразу отправляет в GPU.
 pub fn set_plan_lines(app: &mut crate::app::App, idx: usize, lines: Vec<crate::data::point_cloud::CadLine>) {
     if idx >= app.clouds.len() { return; }
+    app.record_plan_lines_undo("Автоплан: линии плана");
     app.auto_plan.plan_lines = lines.into_iter().map(edit::PlanLine::from_cad).collect();
     app.auto_plan.selected_line = None;
     edit::sync_plan(app, idx);
