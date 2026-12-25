@@ -1,6 +1,6 @@
 //! Плавающее окно «Подложка карты и привязка СК» и отрисовка тайлов в сцене.
 
-use glam::{Mat4, Vec3};
+use glam::Mat4;
 
 use crate::app::App;
 use crate::map_tiles::loader::TileKey;

@@ -881,7 +881,7 @@ pub fn show(app: &mut crate::app::App, ctx: &egui::Context) {
 }
 
 fn draw_markers(app: &crate::app::App, ctx: &egui::Context) {
-    let painter = ctx.layer_painter(egui::LayerId::new(
+    let mut painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
         egui::Id::new("georef_labels"),
     ));
@@ -917,7 +917,7 @@ fn draw_markers(app: &crate::app::App, ctx: &egui::Context) {
                 painter.circle_stroke(
                     pos,
                     8.0,
-                    egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 220, 60)),
+                    egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(255, 220, 60)),
                 );
                 painter.text(
                     pos + egui::vec2(10.0, -14.0),
@@ -936,7 +936,7 @@ fn draw_markers(app: &crate::app::App, ctx: &egui::Context) {
                 painter.rect_stroke(
                     egui::Rect::from_center_size(pos, egui::vec2(13.0, 13.0)),
                     1.0,
-                    egui::Stroke::new(2.0, col),
+                    egui::Stroke::new(2.0_f32, col),
                 );
                 painter.text(
                     pos + egui::vec2(10.0, 12.0),
