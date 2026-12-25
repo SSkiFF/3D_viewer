@@ -35,6 +35,11 @@ pub fn read_tile(source: &str, z: u8, x: u32, y: u32) -> Option<Vec<u8>> {
     std::fs::read(tile_path(source, z, x, y)).ok().filter(|b| !b.is_empty())
 }
 
+/// Удаляет тайл из кэша (битый ответ: HTML/JSON вместо картинки).
+pub fn remove_tile(source: &str, z: u8, x: u32, y: u32) {
+    let _ = std::fs::remove_file(tile_path(source, z, x, y));
+}
+
 /// Записывает тайл в кэш (ошибки игнорируются — кэш не критичен).
 pub fn write_tile(source: &str, z: u8, x: u32, y: u32, bytes: &[u8]) {
     let path = tile_path(source, z, x, y);

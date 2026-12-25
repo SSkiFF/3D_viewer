@@ -120,6 +120,17 @@ fn is_unit_node(n: &Node) -> bool {
     n.is_element() && UNIT_TAGS.contains(&n.tag_name().name())
 }
 
+/// Точка внутри «скелета» подписи (`<skel>`/`<skel_element>`).
+///
+/// Скелет — это линия размещения подписи, а не граница объекта. Его ординаты
+/// не должны попадать в контур: именно они давали «левые» длинные линии,
+/// пересекающие квартал.
+fn under_skel(n: &Node) -> bool {
+    n.ancestors().any(|a| {
+        a.is_element() && matches!(a.tag_name().name(), "skel" | "skel_element")
+    })
+}
+
 /// Слот объекта (записи) в списке `objects`, заводит новый при первом контуре.
 fn object_slot(
     layer: KptLayer,
@@ -309,6 +320,7 @@ pub fn load_kpt_ctx_off(
         let pts: Vec<[f64; 3]> = unit
             .descendants()
             .filter(|n| n.is_element() && n.tag_name().name() == "ordinate")
+            .filter(|n| !under_skel(n))
             .filter_map(|n| ordinate(&n))
             .collect();
         if pts.len() < 2 {
@@ -334,6 +346,7 @@ pub fn load_kpt_ctx_off(
         for node in doc
             .descendants()
             .filter(|n| n.is_element() && n.tag_name().name() == "ordinate")
+            .filter(|n| !under_skel(n))
         {
             let Some(p) = ordinate(&node) else { continue };
             let (layer, record) = record_of(node).unwrap_or((KptLayer::Boundary, node));

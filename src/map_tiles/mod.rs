@@ -340,6 +340,8 @@ pub struct MapState {
     pub pkk_pending: HashSet<TileKey>,
     pub pkk_failed: HashSet<TileKey>,
     pub pkk_error: Option<String>,
+    /// Диагностика последнего ответа НСПД: статус/размер/URL.
+    pub pkk_last: Option<String>,
     /// Фактический зум данных тайла (ниже запрошенного при 404-фолбэке).
     pub tile_data_z: HashMap<TileKey, u8>,
     /// Слой подписей «Яндекс Гибрид».
@@ -422,6 +424,7 @@ impl MapState {
             pkk_pending: HashSet::new(),
             pkk_failed: HashSet::new(),
             pkk_error: None,
+            pkk_last: None,
             tile_data_z: HashMap::new(),
             label_textures: HashMap::new(),
             label_pending: HashSet::new(),
@@ -508,6 +511,7 @@ impl MapState {
         self.pkk_pending.clear();
         self.pkk_failed.clear();
         self.pkk_error = None;
+        self.pkk_last = None;
     }
 
     /// Сброс оверлея ПКК (смена слоя / включение-выключение).
@@ -517,6 +521,7 @@ impl MapState {
         self.pkk_pending.clear();
         self.pkk_failed.clear();
         self.pkk_error = None;
+        self.pkk_last = None;
     }
 
     /// Шаблон WMS слоя НСПД: пользовательский или встроенный.
@@ -690,6 +695,34 @@ pub fn nspd_tile_url_tpl(template: &str, layer_id: u32, z: u8, x: u32, y: u32) -
 /// URL прозрачного тайла НСПД Росреестра по встроенному шаблону.
 pub fn nspd_tile_url(layer_id: u32, z: u8, x: u32, y: u32) -> String {
     nspd_tile_url_tpl(NSPD_WMS_TEMPLATE, layer_id, z, x, y)
+}
+
+/// Варианты URL тайла НСПД: сначала пользовательский/встроенный шаблон, затем
+/// запасные форматы того же портала (WMS 1.3.0 с `CRS` и растровые тайлы
+/// `/api/geoportal/v2/tiles/...`). Первый отдавший PNG и выигрывает.
+pub fn nspd_candidates(template: &str, layer_id: u32, z: u8, x: u32, y: u32) -> Vec<String> {
+    let mut out = vec![nspd_tile_url_tpl(template, layer_id, z, x, y)];
+    if template.trim().is_empty() {
+        let (min_x, min_y, max_x, max_y) = tile_mercator_bounds(z, x, y);
+        out.push(format!(
+            "https://nspd.gov.ru/api/aeggis/v3/{layer_id}/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&FORMAT=image/png&TRANSPARENT=true&LAYERS={layer_id}&STYLES=&CRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX={min_x:.3},{min_y:.3},{max_x:.3},{max_y:.3}"
+        ));
+        out.push(format!(
+            "https://nspd.gov.ru/api/geoportal/v2/tiles/{layer_id}/{z}/{x}/{y}"
+        ));
+        // Последний резерв — растровые тайлы ПКК (ArcGIS) для участков.
+        if layer_id == 36048 {
+            out.push(format!(
+                "https://pkk.rosreestr.ru/arcgis/rest/services/PKKBase/Parcels/MapServer/tile/{z}/{y}/{x}"
+            ));
+        }
+    }
+    out
+}
+
+/// PNG ли это (сигнатура файла): WAF иногда отдаёт HTML/JSON с кодом 200.
+pub fn is_png(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x89, b'P', b'N', b'G'])
 }
 
 /// Номер тайла по долготе/широте.

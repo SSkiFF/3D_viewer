@@ -23,12 +23,12 @@ const NSPD_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537
 const NSPD_REFERER: &str = "https://nspd.gov.ru/map";
 const NSPD_ORIGIN: &str = "https://nspd.gov.ru";
 
-/// Максимум одновременных запросов тайлов за кадр: при ручном зуме 17..19 на
-/// большой площади нельзя просить тысячи тайлов — грузим окно вокруг центра.
-pub const MAX_PARALLEL_REQUESTS: usize = 12;
+/// Максимум одновременных запросов тайлов за кадр.
+pub const MAX_PARALLEL_REQUESTS: usize = 16;
 
-/// Максимум тайлов, которые запрашиваются за один проход при ручном зуме.
-pub const MAX_TILES_PER_PASS: usize = 144;
+/// Бюджет тайлов на всю площадь квартала (22 x 22): больше — «кусок» карты
+/// вокруг центра вместо полного покрытия, плюс сотни МБ GPU-памяти.
+pub const MAX_TILES_PER_PASS: usize = 484;
 
 /// Ответ загрузчика тайла.
 pub struct TileReply {
@@ -186,6 +186,10 @@ fn fetch_map_tile(src: MapSource, key: TileKey) -> (Result<Vec<u8>, String>, u8,
 }
 
 /// Скачивает прозрачный тайл WMS НСПД с автопонижением зума.
+///
+/// Пробует пользовательский шаблон, затем запасные форматы портала. Кэш
+/// проверяется по сигнатуре PNG: WAF умеет отдавать HTML с кодом 200, и такой
+/// файл раньше «залипал» в кэше навсегда.
 fn fetch_nspd_tile(
     template: &str,
     layer_id: u32,
@@ -195,29 +199,43 @@ fn fetch_nspd_tile(
     let mut z = key.z.min(crate::map_tiles::NSPD_MAX_ZOOM);
     let mut x = key.x >> (key.z - z);
     let mut y = key.y >> (key.z - z);
+    let mut last_err = String::new();
     let mut last_url = String::new();
     loop {
-        let url = crate::map_tiles::nspd_tile_url_tpl(template, layer_id, z, x, y);
-        last_url = url.clone();
         if let Some(bytes) = cache::read_tile(dir, z, x, y) {
-            return (Ok(bytes), z, url);
-        }
-        match download_nspd(&url) {
-            Ok(bytes) => {
-                cache::write_tile(dir, z, x, y, &bytes);
+            if crate::map_tiles::is_png(&bytes) {
+                let url = crate::map_tiles::nspd_candidates(template, layer_id, z, x, y)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
                 return (Ok(bytes), z, url);
             }
-            Err(e) => {
-                // НСПД на высоких зумах отдаёт пустые/403/404 тайлы.
-                if soft_failure(&e) && z > 12 {
-                    z -= 1;
-                    x /= 2;
-                    y /= 2;
-                    continue;
+            // Битый кэш (HTML/JSON вместо PNG) — удаляем и качаем заново.
+            cache::remove_tile(dir, z, x, y);
+        }
+        for url in crate::map_tiles::nspd_candidates(template, layer_id, z, x, y) {
+            last_url = url.clone();
+            match download_nspd(&url) {
+                Ok(bytes) if crate::map_tiles::is_png(&bytes) => {
+                    cache::write_tile(dir, z, x, y, &bytes);
+                    return (Ok(bytes), z, url);
                 }
-                return (Err(e), z, url);
+                Ok(bytes) => {
+                    let head: String = String::from_utf8_lossy(&bytes[..bytes.len().min(120)])
+                        .replace(['\n', '\r'], " ");
+                    last_err = format!("не PNG ({} байт): {head}", bytes.len());
+                }
+                Err(e) => last_err = e,
             }
         }
+        // НСПД на высоких зумах отдаёт пустые/403/404 тайлы.
+        if soft_failure(&last_err) && z > 12 {
+            z -= 1;
+            x /= 2;
+            y /= 2;
+            continue;
+        }
+        return (Err(last_err), z, last_url);
     }
 }
 
@@ -315,14 +333,30 @@ fn download_nspd(url: &str) -> Result<Vec<u8>, String> {
             .timeout(std::time::Duration::from_secs(TIMEOUT))
     };
     let read = |req: ureq::Request| -> Result<Vec<u8>, String> {
-        let resp = req.call().map_err(|e| format!("{e}"))?;
+        let resp = match req.call() {
+            Ok(r) => r,
+            // Сервер ответил кодом ошибки: показываем статус и начало тела,
+            // чтобы в панели было видно, что именно ответил НСПД (403/WAF и т.п.).
+            Err(ureq::Error::Status(code, resp)) => {
+                let ct = resp.header("content-type").unwrap_or("").to_string();
+                let mut body = String::new();
+                let _ = resp.into_reader().take(4096).read_to_string(&mut body);
+                let body: String = body.chars().take(140).collect();
+                return Err(format!(
+                    "HTTP {code} ({ct}): {}",
+                    body.replace(['\n', '\r'], " ")
+                ));
+            }
+            Err(e) => return Err(format!("{e}")),
+        };
+        let ct = resp.header("content-type").unwrap_or("").to_string();
         let mut buf = Vec::new();
         resp.into_reader()
             .take(8 * 1024 * 1024)
             .read_to_end(&mut buf)
             .map_err(|e| format!("{e}"))?;
         if buf.is_empty() {
-            return Err("пустой ответ".to_string());
+            return Err(format!("пустой ответ ({ct})"));
         }
         Ok(buf)
     };

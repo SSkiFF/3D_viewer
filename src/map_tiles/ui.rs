@@ -8,10 +8,9 @@ use crate::map_tiles::loader::{MAX_PARALLEL_REQUESTS, MAX_TILES_PER_PASS};
 use crate::map_tiles::{
     cache, crs, tile_mercator_bounds, AreaMode, CoordFormat, CrsKind, MapInstance, MapSource,
     PkkLayer, TileMercator, INSTANCE_SRC, LABELS_SRC, NSPD_MAX_ZOOM, NSPD_WMS_TEMPLATE, PKK_SRC,
-    ZOOM_WINDOW_TILES,
 };
 
-/// Максимум тайлов на один проход (окно вокруг центра при ручном зуме).
+/// Бюджет тайлов на всю площадь квартала (22 x 22 = 484).
 const MAX_TILES: usize = MAX_TILES_PER_PASS;
 /// Максимум новых запросов за кадр.
 const MAX_REQUESTS: usize = MAX_PARALLEL_REQUESTS;
@@ -46,9 +45,15 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .open(&mut open)
         .collapsible(true)
         .resizable(true)
-        .default_width(420.0)
+        // Уже и выше: узкая колонка не закрывает сцену, а контент идёт вниз.
+        .default_width(340.0)
+        .min_width(300.0)
+        .max_width(400.0)
+        .default_height(760.0)
+        .min_height(420.0)
+        .vscroll(true)
         // Ниже верхней панели инструментов и правее окна привязки по точкам.
-        .default_pos([460.0, 96.0])
+        .default_pos([420.0, 96.0])
         // Непрозрачный фон: карта и кнопки тулбара не просвечивают сквозь текст.
         .frame(egui::Frame::window(&ctx.style()).fill(egui::Color32::from_rgb(28, 31, 38)))
         .show(ctx, |ui| {
@@ -160,6 +165,22 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 );
                 ui.label(egui::RichText::new("Карта продолжает работать без оверлея. Проверьте интернет/ID слоя.").weak().small());
             }
+            if map.pkk {
+                let done = map.pkk_loaded.len();
+                let pend = map.pkk_pending.len();
+                let fail = map.pkk_failed.len();
+                ui.label(
+                    egui::RichText::new(format!(
+                        "НСПД: загружено {done}, в очереди {pend}, ошибок {fail}"
+                    ))
+                    .weak()
+                    .small(),
+                );
+                if let Some(last) = &map.pkk_last {
+                    let short: String = last.chars().take(160).collect();
+                    ui.label(egui::RichText::new(short).weak().small());
+                }
+            }
             ui.add(egui::Slider::new(&mut map.opacity, 0.0..=1.0).text("Прозрачность"));
             ui.separator();
             ui.label(egui::RichText::new("Чёткость / Зум тайлов").strong());
@@ -202,6 +223,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 ))
                 .small(),
             );
+            // Реальный зум мог быть понижен, чтобы покрыть весь квартал целиком.
+            if map.last_zoom < active_z.min(19) {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Зум понижен до Z = {} — иначе весь квартал не влез бы в {} тайлов (был бы «кусок» карты).",
+                        map.last_zoom, MAX_TILES
+                    ))
+                    .weak()
+                    .small(),
+                );
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .button("🔄 Обновить тайлы")
@@ -852,26 +884,27 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
 
     let src = map.source;
     let max_z = src.max_zoom().max(2);
-    // Авто-подбор: максимальный зум, при котором вся площадь влезает в MAX_TILES.
-    let mut z_auto = max_z;
-    while z_auto > 2 {
-        let (_, _, _, _, count) = tiles_at(z_auto);
-        if count <= MAX_TILES as f64 {
-            break;
+    // Полное покрытие квартала важнее сверхдетализации: если на запрошенном
+    // зуме площадь не влезает в бюджет тайлов, зум понижается — иначе на
+    // экране оказывается «кусок» карты вокруг центра, а не весь квартал.
+    let fit_zoom = |z_req: u8| -> u8 {
+        let mut z = z_req;
+        while z > 2 {
+            if tiles_at(z).4 <= MAX_TILES as f64 { break; }
+            z -= 1;
         }
-        z_auto -= 1;
-    }
-    // Ручной зум: детальные читаемые тайлы (сетка ограничивается окном ниже).
-    let z = if map.zoom_auto { z_auto } else { map.zoom_manual.clamp(12, max_z) };
-    let (tx0, tx1, ty0, ty1, _area_count) = tiles_at(z);
+        z
+    };
+    let z_req = if map.zoom_auto { max_z } else { map.zoom_manual.clamp(12, max_z) };
+    let z = fit_zoom(z_req);
+    let z_auto = fit_zoom(max_z);
+    let (tx0, tx1, ty0, ty1, area_count) = tiles_at(z);
 
     let merc = src.mercator();
     let z_local = (map.z_height as f64 - offset[2]) as f32;
     map.last_zoom = z;
 
-    // Окно подгрузки: не более ZOOM_WINDOW_TILES x ZOOM_WINDOW_TILES тайлов
-    // вокруг центра области, от центра к краям (при ручном зуме 17..19 на
-    // большой площади иначе получились бы тысячи запросов).
+    // Подгрузка: тайлы идут от центра взгляда камеры к краям.
     let mut requested = 0usize;
     // Окно вокруг центра взгляда камеры (или центра области, если камера вне
     // габаритов): при сдвиге камеры догружаются новые тайлы.
@@ -892,22 +925,20 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
             }
         }
     }
-    let half = ZOOM_WINDOW_TILES / 2;
-    let wx0 = tx0.max(cx_tile.saturating_sub(half));
-    let wx1 = tx1.min(cx_tile.saturating_add(half));
-    let wy0 = ty0.max(cy_tile.saturating_sub(half));
-    let wy1 = ty1.min(cy_tile.saturating_add(half));
+    // Весь квартал, а не окно вокруг центра: тайлы обходятся от центра взгляда
+    // камеры к краям, поэтому первым приходит то, что видно на экране.
     let mut cells: Vec<(u32, u32, u32)> = Vec::new();
-    for ty in wy0..=wy1 {
-        for tx in wx0..=wx1 {
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
             let d = (tx as i64 - cx_tile as i64).abs() + (ty as i64 - cy_tile as i64).abs();
             cells.push((d as u32, tx, ty));
         }
     }
     cells.sort_by_key(|c| c.0);
+    let budget = (MAX_TILES as f64).min(area_count).max(1.0) as usize;
     let wanted: Vec<TileKey> = cells
         .iter()
-        .take(MAX_TILES)
+        .take(budget)
         .map(|(_, tx, ty)| TileKey { src: src.id(), z, x: *tx, y: *ty })
         .collect();
     map.tiles_wanted = wanted.len();
@@ -917,7 +948,7 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         .count();
     // Защита от переполнения GPU-памяти: при сотнях тайлов (частые смены зума)
     // сбрасываем набор и перечитываем видимое окно из дискового кэша.
-    if map.gpu && map.loaded.len() + map.pkk_loaded.len() > 500 {
+    if map.gpu && map.loaded.len() + map.pkk_loaded.len() > 2 * MAX_TILES + 64 {
         map.reset_tiles();
         map.reset_pkk();
         ctx.request_repaint();
@@ -965,6 +996,10 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
         }
         if key.src >= PKK_SRC {
             map.pkk_pending.remove(&key);
+            map.pkk_last = Some(match &result {
+                Ok(bytes) => format!("OK {:.0} КБ · z{} {}/{} · {}", bytes.len() as f64 / 1024.0, key.z, key.x, key.y, url),
+                Err(e) => format!("ERR z{} {}/{} · {e}", key.z, key.x, key.y),
+            });
             match result {
                 // Прозрачный PNG НСПД: альфа-канал сохраняется в RGBA-текстуре.
                 Ok(bytes) => match image::load_from_memory(&bytes) {
@@ -1166,7 +1201,7 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
             {
                 continue;
             }
-            if req >= 6 {
+            if req >= MAX_REQUESTS {
                 break;
             }
             if let Some(url) = map.source.labels_url(lk.z, lk.x, lk.y) {
@@ -1227,7 +1262,7 @@ pub fn draw_scene(app: &mut App, ctx: &egui::Context) {
             {
                 continue;
             }
-            if req >= 6 {
+            if req >= MAX_REQUESTS {
                 break;
             }
             map.pkk_pending.insert(pk);
